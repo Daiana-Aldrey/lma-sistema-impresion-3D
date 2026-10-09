@@ -1,5 +1,6 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use crate::server::logger::log_error;
 
 pub struct Server{
     address: String,
@@ -28,11 +29,11 @@ impl Server {
                 Ok(mut tcp_stram) => {
                     // Se procesa cada cliente individualmente
                     if let Err(err) = self.handle_stream(&mut tcp_stram, &mut callback) {
-                        eprintln!("[ERROR] Failed tohandle stream: {}", err);
+                        log_error(&format!("[ERROR] Failed tohandle stream: {}", err));
                     }
                 }
                 Err(err) => {
-                    eprintln!("[ERROR] Connection failed: {}", err);
+                    log_error(&format!("[ERROR] Connection failed: {}", err));
                 }
             }
         }

@@ -2,12 +2,14 @@ mod aplication_error;
 mod config;
 mod server;
 
+use aplication_error::ApplicationError;
 use config::ServerConfiguration;
+use server::logger::{LogLevel, Logger};
+use server::{handle_health_check_request, log_error, log_info, Server};
 
-use server::{handle_health_check_request, log_info, Server};
+fn main() -> Result<(), ApplicationError> {
+    Logger::init(LogLevel::Info);
 
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
     log_info("Initializing LMA Server Application..");
 
     let configuration = ServerConfiguration::load_from_environment_variables();
@@ -17,8 +19,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let server = Server::new(&server_address);
 
-    server.listen(|request|  handle_health_check_request(&request))?;
+    // Mapea el error de i/o a nuestro ApplicationError
+    server
+        .listen(|request| handle_health_check_request(&request))
+        .map_err(|err| {
+            log_error(&format!("Fatal error running server: {}", err));
+            ApplicationError::from(err)
+        })?;
 
     Ok(())
-
 }

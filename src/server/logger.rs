@@ -7,6 +7,7 @@ use chrono::Utc;
 /// con partialeq y eq puedo comparar los niveles de log
 /// partialord y ord hace que el orden haga que sean mayores. 
 /// Error > Warn > Info > Debug > Trace
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum LogLevel {
     Trace,
