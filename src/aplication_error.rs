@@ -1,0 +1,67 @@
+use std::fmt;
+
+#[derive(Debug)]
+pub enum ApplicationError {
+    NotFound(String),
+    InternalServerError(String),
+    BadRequest(String)
+
+}
+
+
+impl fmt::Display for ApplicationError{
+    fn fmt (&self, formatter: &mut fmt::Formatter<'_> ) -> fmt::Result {
+        match self {
+            ApplicationError::NotFound(resource_name) => {
+                write!(formatter, "Resource not found: {}", resource_name)
+            }
+            ApplicationError::InternalServerError(details) => {
+                write!(formatter, "Internal server error: {}", details)
+            }
+            ApplicationError::BadRequest(reason) => {
+                write!(formatter, "Bad request: {}", reason)
+            }
+        }
+    }
+}
+
+
+impl std::error::Error for ApplicationError {}
+
+
+impl From<std::io::Error> for ApplicationError {
+    fn from(native_error: std::io::Error) -> Self {
+        ApplicationError::InternalServerError(native_error.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_not_found_display() {
+        let error = ApplicationError::NotFound("Printer 3D".to_string());
+        assert_eq!(format!("{}", error), "Resource not found: Printer 3D");
+    }
+
+    #[test]
+    fn test_internal_error_display() {
+        let error: ApplicationError = ApplicationError::InternalServerError("Database timeout".to_string());
+        assert_eq!(format!("{}", error), "Internal server error: Database timeout");
+    }
+
+
+    #[test]
+    fn test_io_error_conversion() {
+        let io_error = std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            String::from("File missing"),
+        );
+
+        let app_error = ApplicationError::from(io_error);
+
+        assert_eq!(
+            app_error.to_string(),"Internal server error: File missing");
+    }
+}
