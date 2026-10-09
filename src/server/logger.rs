@@ -18,7 +18,6 @@ pub enum LogLevel {
 }
 
 /// convierto el LogLevel en un string para controlar el formato 
-
 impl LogLevel {
     fn as_str(&self) -> &'static str {
         match self {
