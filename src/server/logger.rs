@@ -1,5 +1,5 @@
-use std::sync::{Mutex, OnceLock};
-use std::time::SystemTime;
+use std::sync::OnceLock;
+use chrono::Utc;
 
 
 // con derive le pido que cree traits:
@@ -7,6 +7,7 @@ use std::time::SystemTime;
 /// con partialeq y eq puedo comparar los niveles de log
 /// partialord y ord hace que el orden haga que sean mayores. 
 /// Error > Warn > Info > Debug > Trace
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum LogLevel {
     Trace,
@@ -17,7 +18,6 @@ pub enum LogLevel {
 }
 
 /// convierto el LogLevel en un string para controlar el formato 
-
 impl LogLevel {
     fn as_str(&self) -> &'static str {
         match self {
@@ -41,9 +41,9 @@ pub struct Logger {
 
 impl Logger {
     // inicializacion del logger --- se llama una sola vez al inicio
-    pub fn init(level: LogLevel, file_path: Option<&str>) {
+    pub fn init(level: LogLevel) {
 
-        let logger = Logger { level, file_output };
+        let logger = Logger {level};
         let _ = LOGGER_INSTANCE.set(logger);
     }
 
@@ -54,17 +54,28 @@ impl Logger {
                 return;
             }
 
-            let timestamp = SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-
+            let timestamp = Utc::now().format("%Y-%m-%d %H:%M:%S UTC");
+               
             // formato e impresion por consola
 
             let formatted = format!("[{}] [{}] {}\n", timestamp, level.as_str(), message);
 
-            print!("{}", formatted);
-
+            if level >= LogLevel::Error {
+                eprint!("{}", formatted);
+            } else {
+                print!("{}", formatted);
+            }
+        } else {
+            // En caso de que no se llame init()
+            println!("[{}] {}", level.as_str(), message);
         }
     }
+}
+
+pub fn log_info(message: & str) {
+    Logger::log(LogLevel::Info, message);
+}
+
+pub fn log_error(message: & str) {
+    Logger::log(LogLevel::Error, message);
 }
