@@ -1,4 +1,4 @@
-#compilacion
+# compilación
 FROM rust:1-slim-bookworm AS builder
 
 WORKDIR /app
@@ -9,7 +9,7 @@ COPY migrations ./migrations
 
 RUN cargo build --release
 
-#ejecucion
+#ejecución
 FROM debian:bookworm-slim
 
 RUN apt-get update \
@@ -19,6 +19,9 @@ RUN apt-get update \
 WORKDIR /app
 
 COPY --from=builder /app/target/release/proyecto-lma .
+
+# Carpeta donde se guarda el archivo de la base SQLite
+RUN mkdir -p /app/data
 
 EXPOSE 8080
 

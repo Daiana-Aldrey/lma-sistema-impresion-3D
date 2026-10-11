@@ -4,8 +4,7 @@ use std::env;
 pub struct ServerConfiguration {
     pub host: String,
     pub port: u16,
-    /// URL de conexión a PostgreSQL, por ejemplo postgres://usuario:clave@host:5432/base
-    pub database_url: Option<String>,
+    pub database_url: String,
 }
 
 
@@ -16,7 +15,7 @@ impl ServerConfiguration {
         let port = env::var("PORT").unwrap_or_else(|_| "8080".to_string()).parse::<u16>()
             .unwrap_or(8080);
 
-        let database_url = env::var("DATABASE_URL").ok();
+        let database_url = env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite://lma.db".to_string());
 
         ServerConfiguration { host, port, database_url }
     }
@@ -36,6 +35,7 @@ mod tests {
         let config = ServerConfiguration::load_from_environment_variables();
         assert_eq!(config.host, "0.0.0.0");
         assert_eq!(config.port, 8080);
+        assert_eq!(config.database_url, "sqlite://lma.db");
     }
 
     #[test]
@@ -43,7 +43,7 @@ mod tests {
         let config = ServerConfiguration {
             host: "127.0.0.1".to_string(),
             port: 3000,
-            database_url: None,
+            database_url: "sqlite://test.db".to_string(),
         };
         assert_eq!(config.get_address(), "127.0.0.1:3000")
     }

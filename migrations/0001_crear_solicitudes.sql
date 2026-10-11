@@ -1,7 +1,7 @@
 CREATE TABLE solicitudes (
-    id          BIGSERIAL   PRIMARY KEY,
-    nombre      TEXT        NOT NULL,
-    email       TEXT        NOT NULL,
-    descripcion TEXT        NOT NULL,
-    creada_en   TIMESTAMPTZ NOT NULL DEFAULT now()
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    nombre      TEXT    NOT NULL,
+    email       TEXT    NOT NULL,
+    descripcion TEXT    NOT NULL,
+    creada_en   TEXT    NOT NULL DEFAULT (datetime('now'))
 );

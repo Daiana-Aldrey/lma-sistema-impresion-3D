@@ -19,12 +19,7 @@ fn main() -> Result<(), ApplicationError> {
     let configuration = ServerConfiguration::load_from_environment_variables();
     let server_address = configuration.get_address();
 
-    let database_url = configuration.database_url.as_deref().ok_or_else(|| {
-        log_error("DATABASE_URL environment variable is not set");
-        ApplicationError::InternalServerError("DATABASE_URL is not set".to_string())
-    })?;
-
-    let database = Database::connect(database_url).map_err(|err| {
+    let database = Database::connect(&configuration.database_url).map_err(|err| {
         log_error(&format!("Could not connect to the database: {}", err));
         err
     })?;
