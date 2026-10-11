@@ -1,6 +1,8 @@
+mod api;
 mod aplication_error;
 mod config;
 mod database;
+mod print_request;
 mod server;
 
 use std::sync::Arc;
@@ -9,7 +11,7 @@ use aplication_error::ApplicationError;
 use config::ServerConfiguration;
 use database::Database;
 use server::logger::{LogLevel, Logger};
-use server::{handle_health_check_request, log_error, log_info, Server};
+use server::{log_error, log_info, Server};
 
 fn main() -> Result<(), ApplicationError> {
     Logger::init(LogLevel::Info);
@@ -36,9 +38,7 @@ fn main() -> Result<(), ApplicationError> {
     log_info(&format!("Server listening on http://{}", listening_address));
 
     server
-        .listen(move |request| {
-            handle_health_check_request(&request, || database.is_healthy())
-        })
+        .listen(move |request| api::handle_request(&request, &database))
         .map_err(|err| {
             log_error(&format!("Fatal error running server: {}", err));
             ApplicationError::from(err)

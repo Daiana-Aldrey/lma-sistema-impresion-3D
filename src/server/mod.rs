@@ -1,4 +1,5 @@
 pub mod healt_check;
+pub mod http;
 pub mod logger;
 pub mod tcp;
 

@@ -6,6 +6,12 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use tokio::runtime::Runtime;
 
 use crate::aplication_error::ApplicationError;
+use crate::print_request::{NewPrintRequest, PrintRequest};
+type PrintRequestRow = (i64, String, String, String, String);
+
+fn row_to_print_request((id, name, email, description, created_at): PrintRequestRow) -> PrintRequest {
+    PrintRequest { id, name, email, description, created_at }
+}
 
 const MAX_CONNECTIONS: u32 = 5;
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -42,24 +48,74 @@ impl Database {
             .block_on(sqlx::query("SELECT 1").execute(&self.pool))
             .is_ok()
     }
+
+    pub fn create_print_request(&self, new_request: &NewPrintRequest) -> Result<PrintRequest, ApplicationError> {
+        let row: PrintRequestRow = self.runtime.block_on(
+            sqlx::query_as(
+                "INSERT INTO print_requests (name, email, description) VALUES (?, ?, ?) \
+                 RETURNING id, name, email, description, created_at",
+            )
+            .bind(&new_request.name)
+            .bind(&new_request.email)
+            .bind(&new_request.description)
+            .fetch_one(&self.pool),
+        )?;
+        Ok(row_to_print_request(row))
+    }
+
+    pub fn list_print_requests(&self) -> Result<Vec<PrintRequest>, ApplicationError> {
+        let rows: Vec<PrintRequestRow> = self.runtime.block_on(
+            sqlx::query_as(
+                "SELECT id, name, email, description, created_at FROM print_requests ORDER BY id DESC",
+            )
+            .fetch_all(&self.pool),
+        )?;
+        Ok(rows.into_iter().map(row_to_print_request).collect())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn test_database() -> Database {
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let number = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let path = std::env::temp_dir().join(format!("lma-test-{}-{}.db", std::process::id(), number));
+        let _ = std::fs::remove_file(&path);
+        Database::connect(&format!("sqlite://{}", path.display())).unwrap()
+    }
 
     #[test]
     fn test_connect_creates_database_and_tables() {
-        let database = Database::connect("sqlite::memory:").unwrap();
+        let database = test_database();
         assert!(database.is_healthy());
 
         let tables: Vec<(String,)> = database
             .runtime
             .block_on(
-                sqlx::query_as("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'solicitudes'")
+                sqlx::query_as("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'print_requests'")
                     .fetch_all(&database.pool),
             )
             .unwrap();
         assert_eq!(tables.len(), 1);
+    }
+
+    #[test]
+    fn test_crear_y_list_print_requests() {
+        let database = test_database();
+        let new_request = NewPrintRequest {
+            name: "Ana".to_string(),
+            email: "ana@fi.uba.ar".to_string(),
+            description: "Engranaje".to_string(),
+        };
+
+        let created = database.create_print_request(&new_request).unwrap();
+        assert_eq!(created.name, "Ana");
+        assert!(created.id > 0);
+
+        let list = database.list_print_requests().unwrap();
+        assert_eq!(list, vec![created]);
     }
 }
