@@ -3,7 +3,9 @@ use std::env;
 #[derive(Debug)]
 pub struct ServerConfiguration {
     pub host: String,
-    pub port: u16
+    pub port: u16,
+    /// URL de conexión a PostgreSQL, por ejemplo postgres://usuario:clave@host:5432/base
+    pub database_url: Option<String>,
 }
 
 
@@ -14,7 +16,9 @@ impl ServerConfiguration {
         let port = env::var("PORT").unwrap_or_else(|_| "8080".to_string()).parse::<u16>()
             .unwrap_or(8080);
 
-        ServerConfiguration {host, port}
+        let database_url = env::var("DATABASE_URL").ok();
+
+        ServerConfiguration { host, port, database_url }
     }
 
 
@@ -39,6 +43,7 @@ mod tests {
         let config = ServerConfiguration {
             host: "127.0.0.1".to_string(),
             port: 3000,
+            database_url: None,
         };
         assert_eq!(config.get_address(), "127.0.0.1:3000")
     }

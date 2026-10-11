@@ -36,6 +36,18 @@ impl From<std::io::Error> for ApplicationError {
     }
 }
 
+impl From<sqlx::Error> for ApplicationError {
+    fn from(database_error: sqlx::Error) -> Self {
+        ApplicationError::InternalServerError(format!("Database error: {}", database_error))
+    }
+}
+
+impl From<sqlx::migrate::MigrateError> for ApplicationError {
+    fn from(migration_error: sqlx::migrate::MigrateError) -> Self {
+        ApplicationError::InternalServerError(format!("Migration error: {}", migration_error))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
