@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use crate::server::logger::log_error;
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_HEADER_SIZE: usize = 16 * 1024; 
+const MAX_HEADER_SIZE: usize = 16 * 1024;
 const MAX_BODY_SIZE: usize = 10 * 1024 * 1024; // 10 MB
 const HEADER_END: &[u8] = b"\r\n\r\n";
 
@@ -122,13 +122,13 @@ fn find_header_end(data: &[u8]) -> Option<usize> {
 
 fn parse_content_length(headers: &str) -> io::Result<usize> {
     for line in headers.lines().skip(1) {
-        if let Some((name, value)) = line.split_once(':') {
-            if name.trim().eq_ignore_ascii_case("content-length") {
-                return value
-                    .trim()
-                    .parse::<usize>()
-                    .map_err(|_| invalid_data("invalid Content-Length header"));
-            }
+        if let Some((name, value)) = line.split_once(':')
+            && name.trim().eq_ignore_ascii_case("content-length")
+        {
+            return value
+                .trim()
+                .parse::<usize>()
+                .map_err(|_| invalid_data("invalid Content-Length header"));
         }
     }
     Ok(0)
@@ -154,7 +154,10 @@ mod tests {
     fn test_parse_content_length() {
         let headers = "POST / HTTP/1.1\r\nHost: x\r\ncontent-length: 12";
         assert_eq!(parse_content_length(headers).unwrap(), 12);
-        assert_eq!(parse_content_length("GET / HTTP/1.1\r\nHost: x").unwrap(), 0);
+        assert_eq!(
+            parse_content_length("GET / HTTP/1.1\r\nHost: x").unwrap(),
+            0
+        );
         assert!(parse_content_length("POST / HTTP/1.1\r\nContent-Length: abc").is_err());
     }
 
@@ -173,7 +176,10 @@ mod tests {
 
     #[test]
     fn test_read_request_rejects_huge_body() {
-        let raw = format!("POST / HTTP/1.1\r\nContent-Length: {}\r\n\r\n", MAX_BODY_SIZE + 1);
+        let raw = format!(
+            "POST / HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
+            MAX_BODY_SIZE + 1
+        );
         assert!(read_request(&mut Cursor::new(raw)).is_err());
     }
 
@@ -182,9 +188,8 @@ mod tests {
         let server = Server::bind("127.0.0.1:0").unwrap();
         let address = server.local_addr().unwrap();
         thread::spawn(move || {
-            let _ = server.listen(|_request| {
-                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_string()
-            });
+            let _ = server
+                .listen(|_request| "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_string());
         });
 
         let mut slow_client = TcpStream::connect(address).unwrap();

@@ -11,7 +11,7 @@ use aplication_error::ApplicationError;
 use config::ServerConfiguration;
 use database::Database;
 use server::logger::{LogLevel, Logger};
-use server::{log_error, log_info, Server};
+use server::{Server, log_error, log_info};
 
 fn main() -> Result<(), ApplicationError> {
     Logger::init(LogLevel::Info);

@@ -1,10 +1,9 @@
-
 use crate::aplication_error::ApplicationError;
 use crate::database::Database;
+use crate::print_request::{NewPrintRequest, print_requests_to_json};
 use crate::server::handle_health_check_request;
-use crate::server::http::{json_error, json_response, parse_form, Request};
+use crate::server::http::{Request, json_error, json_response, parse_form};
 use crate::server::logger::log_error;
-use crate::print_request::{print_requests_to_json, NewPrintRequest};
 
 pub fn handle_request(raw_request: &str, database: &Database) -> String {
     let request = match Request::parse(raw_request) {
@@ -27,7 +26,10 @@ pub fn handle_request(raw_request: &str, database: &Database) -> String {
     }
 }
 
-fn create_print_request(request: &Request, database: &Database) -> Result<String, ApplicationError> {
+fn create_print_request(
+    request: &Request,
+    database: &Database,
+) -> Result<String, ApplicationError> {
     let form = parse_form(&request.body);
     let new_request = NewPrintRequest::from_form(&form)?;
     let created = database.create_print_request(&new_request)?;

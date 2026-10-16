@@ -7,19 +7,24 @@ pub struct ServerConfiguration {
     pub database_url: String,
 }
 
-
 impl ServerConfiguration {
     pub fn load_from_environment_variables() -> Self {
         let host = env::var("HOST").unwrap_or_else(|_| "0.0.0.0".to_string());
 
-        let port = env::var("PORT").unwrap_or_else(|_| "8080".to_string()).parse::<u16>()
+        let port = env::var("PORT")
+            .unwrap_or_else(|_| "8080".to_string())
+            .parse::<u16>()
             .unwrap_or(8080);
 
-        let database_url = env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite://lma.db".to_string());
+        let database_url =
+            env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite://lma.db".to_string());
 
-        ServerConfiguration { host, port, database_url }
+        ServerConfiguration {
+            host,
+            port,
+            database_url,
+        }
     }
-
 
     pub fn get_address(&self) -> String {
         format!("{}:{}", self.host, self.port)

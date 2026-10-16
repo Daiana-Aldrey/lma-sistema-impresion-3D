@@ -48,10 +48,16 @@ impl NewPrintRequest {
         let description = required_field(form, "description", MAX_DESCRIPTION)?;
 
         if !is_valid_email(&email) {
-            return Err(ApplicationError::BadRequest("el email no es válido".to_string()));
+            return Err(ApplicationError::BadRequest(
+                "el email no es válido".to_string(),
+            ));
         }
 
-        Ok(Self { name, email, description })
+        Ok(Self {
+            name,
+            email,
+            description,
+        })
     }
 }
 
@@ -63,7 +69,10 @@ fn required_field(
     let value = form.get(name).map(|value| value.trim()).unwrap_or("");
 
     if value.is_empty() {
-        return Err(ApplicationError::BadRequest(format!("falta el campo '{}'", name)));
+        return Err(ApplicationError::BadRequest(format!(
+            "falta el campo '{}'",
+            name
+        )));
     }
     if value.chars().count() > max_length {
         return Err(ApplicationError::BadRequest(format!(
@@ -77,7 +86,10 @@ fn required_field(
 fn is_valid_email(email: &str) -> bool {
     match email.split_once('@') {
         Some((user, domain)) => {
-            !user.is_empty() && domain.contains('.') && !domain.starts_with('.') && !domain.ends_with('.')
+            !user.is_empty()
+                && domain.contains('.')
+                && !domain.starts_with('.')
+                && !domain.ends_with('.')
         }
         None => false,
     }
@@ -88,7 +100,10 @@ mod tests {
     use super::*;
 
     fn form(pairs: &[(&str, &str)]) -> HashMap<String, String> {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     #[test]
@@ -104,7 +119,8 @@ mod tests {
 
     #[test]
     fn test_missing_field() {
-        let result = NewPrintRequest::from_form(&form(&[("name", "Ana"), ("email", "ana@fi.uba.ar")]));
+        let result =
+            NewPrintRequest::from_form(&form(&[("name", "Ana"), ("email", "ana@fi.uba.ar")]));
         assert!(result.is_err());
     }
 

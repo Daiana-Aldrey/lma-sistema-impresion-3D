@@ -9,8 +9,16 @@ use crate::aplication_error::ApplicationError;
 use crate::print_request::{NewPrintRequest, PrintRequest};
 type PrintRequestRow = (i64, String, String, String, String);
 
-fn row_to_print_request((id, name, email, description, created_at): PrintRequestRow) -> PrintRequest {
-    PrintRequest { id, name, email, description, created_at }
+fn row_to_print_request(
+    (id, name, email, description, created_at): PrintRequestRow,
+) -> PrintRequest {
+    PrintRequest {
+        id,
+        name,
+        email,
+        description,
+        created_at,
+    }
 }
 
 const MAX_CONNECTIONS: u32 = 5;
@@ -49,7 +57,10 @@ impl Database {
             .is_ok()
     }
 
-    pub fn create_print_request(&self, new_request: &NewPrintRequest) -> Result<PrintRequest, ApplicationError> {
+    pub fn create_print_request(
+        &self,
+        new_request: &NewPrintRequest,
+    ) -> Result<PrintRequest, ApplicationError> {
         let row: PrintRequestRow = self.runtime.block_on(
             sqlx::query_as(
                 "INSERT INTO print_requests (name, email, description) VALUES (?, ?, ?) \
@@ -82,7 +93,8 @@ mod tests {
     fn test_database() -> Database {
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
         let number = COUNTER.fetch_add(1, Ordering::SeqCst);
-        let path = std::env::temp_dir().join(format!("lma-test-{}-{}.db", std::process::id(), number));
+        let path =
+            std::env::temp_dir().join(format!("lma-test-{}-{}.db", std::process::id(), number));
         let _ = std::fs::remove_file(&path);
         Database::connect(&format!("sqlite://{}", path.display())).unwrap()
     }

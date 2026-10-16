@@ -11,7 +11,9 @@ pub struct Request {
 
 impl Request {
     pub fn parse(raw_request: &str) -> Result<Self, ApplicationError> {
-        let (head, body) = raw_request.split_once("\r\n\r\n").unwrap_or((raw_request, ""));
+        let (head, body) = raw_request
+            .split_once("\r\n\r\n")
+            .unwrap_or((raw_request, ""));
 
         let request_line = head.lines().next().unwrap_or("");
         let mut parts = request_line.split_whitespace();
@@ -19,7 +21,9 @@ impl Request {
         let target = parts.next().unwrap_or("");
 
         if method.is_empty() || !target.starts_with('/') {
-            return Err(ApplicationError::BadRequest("malformed request line".to_string()));
+            return Err(ApplicationError::BadRequest(
+                "malformed request line".to_string(),
+            ));
         }
 
         let path = target.split('?').next().unwrap_or(target);
@@ -31,7 +35,6 @@ impl Request {
         })
     }
 }
-
 
 pub fn response(status: u16, content_type: &str, body: &str) -> String {
     format!(
@@ -49,7 +52,10 @@ pub fn json_response(status: u16, json_body: &str) -> String {
 }
 
 pub fn json_error(status: u16, message: &str) -> String {
-    json_response(status, &format!("{{\"error\":\"{}\"}}", json_escape(message)))
+    json_response(
+        status,
+        &format!("{{\"error\":\"{}\"}}", json_escape(message)),
+    )
 }
 
 fn reason_phrase(status: u16) -> &'static str {
@@ -63,7 +69,6 @@ fn reason_phrase(status: u16) -> &'static str {
         _ => "Unknown",
     }
 }
-
 
 pub fn parse_form(body: &str) -> HashMap<String, String> {
     body.split('&')
@@ -159,7 +164,10 @@ mod tests {
 
     #[test]
     fn test_json_escape() {
-        assert_eq!(json_escape("dijo \"hola\"\nchau"), "dijo \\\"hola\\\"\\nchau");
+        assert_eq!(
+            json_escape("dijo \"hola\"\nchau"),
+            "dijo \\\"hola\\\"\\nchau"
+        );
     }
 
     #[test]
