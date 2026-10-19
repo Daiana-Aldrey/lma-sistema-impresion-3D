@@ -5,3 +5,12 @@ edition = "2024"
 
 [dependencies]
 chrono = { version = "0.4.45", features = ["clock"] }
+
+# Acceso a la base de datos SQLite. Solo activamos lo que usamos:
+# - runtime-tokio: sqlx necesita un entorno asíncrono para ejecutar las consultas
+# - sqlite: el driver de SQLite (incluye la propia biblioteca de SQLite, no hay que instalar nada)
+# - migrate + macros: para aplicar las migraciones de la carpeta migrations/
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
+
+# Entorno asíncrono, usado ÚNICAMENTE para ejecutar las consultas de sqlx.
+tokio = { version = "1", features = ["rt-multi-thread"] }

@@ -1,11 +1,15 @@
-version: "3.8"
-
 services:
   app:
     build: .
-    image: proyecto-lma:latest
-    container_name: proyecto-lma
-    working_dir: /app
+    container_name: lma-app
+    environment:
+      HOST: 0.0.0.0
+      PORT: 8080
+      DATABASE_URL: sqlite:///app/data/lma.db
+    ports:
+      - "${APP_PORT:-8080}:8080"
     volumes:
-      - .:/app
-    entrypoint: ["/app/target/debug/proyecto-lma"]
+      - lma-data:/app/data
+
+volumes:
+  lma-data:

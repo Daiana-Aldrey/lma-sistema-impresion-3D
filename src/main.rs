@@ -1,11 +1,17 @@
+mod api;
 mod aplication_error;
 mod config;
+mod database;
+mod print_request;
 mod server;
+
+use std::sync::Arc;
 
 use aplication_error::ApplicationError;
 use config::ServerConfiguration;
+use database::Database;
 use server::logger::{LogLevel, Logger};
-use server::{handle_health_check_request, log_error, log_info, Server};
+use server::{Server, log_error, log_info};
 
 fn main() -> Result<(), ApplicationError> {
     Logger::init(LogLevel::Info);
@@ -15,13 +21,24 @@ fn main() -> Result<(), ApplicationError> {
     let configuration = ServerConfiguration::load_from_environment_variables();
     let server_address = configuration.get_address();
 
-    log_info(&format!("Server listening on http://{}", server_address));
+    let database = Database::connect(&configuration.database_url).map_err(|err| {
+        log_error(&format!("Could not connect to the database: {}", err));
+        err
+    })?;
+    log_info("Connected to the database and migrations applied");
 
-    let server = Server::new(&server_address);
+    let database = Arc::new(database);
 
-    // Mapea el error de i/o a nuestro ApplicationError
+    let server = Server::bind(&server_address).map_err(|err| {
+        log_error(&format!("Could not bind to {}: {}", server_address, err));
+        ApplicationError::from(err)
+    })?;
+
+    let listening_address = server.local_addr()?;
+    log_info(&format!("Server listening on http://{}", listening_address));
+
     server
-        .listen(|request| handle_health_check_request(&request))
+        .listen(move |request| api::handle_request(&request, &database))
         .map_err(|err| {
             log_error(&format!("Fatal error running server: {}", err));
             ApplicationError::from(err)

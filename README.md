@@ -1,4 +1,4 @@
-# Taller de Programacion {Grupo}
+# Taller de Programacion {Rust Enjoyers}
 
 ## Integrantes
 
@@ -6,8 +6,342 @@
 
 A continuacion se detallan los pasos para compilar y ejecutar el programa.
 
-### Compilacion
+# Sistema Web para Gestión y Programación de Trabajos de Manufactura Aditiva
 
-### Como correr
+Sistema para el **Laboratorio de Manufactura Aditiva (LMA)** de la FIUBA, desarrollado por el equipo **Rust Enjoyers** para Taller de Programación I.
 
-## Como testear
+Esta versión es el **esqueleto funcional** del sistema: permite crear y listar solicitudes de impresión desde el navegador, conectando las tres capas de la aplicación.
+
+```
+Navegador (Leptos, puerto 3000) ──HTTP──► Backend (Rust, puerto 8080) ──► SQLite (lma.db)
+```
+
+---
+
+## Índice
+
+1. [Requisitos](#1-requisitos)
+2. [Instalación](#2-instalación)
+3. [Ejecutar el sistema](#3-ejecutar-el-sistema)
+4. [Probar el flujo completo](#4-probar-el-flujo-completo)
+5. [Tests automatizados](#5-tests-automatizados)
+6. [API](#6-api)
+7. [Configuración](#7-configuración)
+8. [Estructura del proyecto](#8-estructura-del-proyecto)
+9. [Decisiones técnicas](#9-decisiones-técnicas)
+10. [Problemas frecuentes](#10-problemas-frecuentes)
+
+---
+
+## 1. Requisitos
+
+Probado en **Ubuntu 24.04**.
+
+| Herramienta | Para qué se usa | ¿Obligatoria? |
+|---|---|---|
+| Rust (`rustc` y `cargo`) | Compilar el backend y el frontend | Sí |
+| Target `wasm32-unknown-unknown` | Compilar el frontend para el navegador | Sí |
+| Trunk | Compilar y servir el frontend | Sí |
+| Docker y Docker Compose | Ejecutar el backend en un contenedor | No (alternativa a `cargo run`) |
+| `sqlite3` | Consultar la base de datos a mano | No |
+
+## 2. Instalación
+
+### Rust
+
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+
+Elegir la opción por defecto. Después, **cerrar y volver a abrir la terminal** y verificar:
+
+```bash
+rustc --version
+cargo --version
+```
+
+Si al compilar aparece un error de *linker* o de `cc`:
+
+```bash
+sudo apt install build-essential
+```
+
+### Soporte para WebAssembly y Trunk (frontend)
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo install --locked trunk
+```
+
+La instalación de Trunk tarda varios minutos, porque se compila desde el código fuente.
+
+### Docker (opcional)
+
+Solo hace falta para ejecutar el backend dentro de un contenedor.
+
+```bash
+curl -fsSL https://get.docker.com | sh
+sudo usermod -aG docker $USER
+```
+
+Cerrar la sesión y volver a entrar para que se aplique el permiso. Verificar:
+
+```bash
+docker run hello-world
+docker compose version
+```
+
+> Si Docker se instaló desde los repositorios de Ubuntu y `docker compose version` dice que el comando no existe, instalar el plugin con `sudo apt install docker-compose-v2`.
+
+### SQLite (opcional)
+
+Para consultar la base de datos desde la terminal:
+
+```bash
+sudo apt install sqlite3
+```
+
+## 3. Ejecutar el sistema
+
+Se necesitan **dos terminales**: una para el backend y otra para el frontend.
+
+### Terminal 1: backend
+
+Desde la raíz del proyecto:
+
+```bash
+cargo run
+```
+
+Al arrancar, el backend crea el archivo de la base (`lma.db`) si no existe y aplica las migraciones. Cuando está listo, muestra:
+
+```
+[INFO] Connected to the database and migrations applied
+[INFO] Server listening on http://0.0.0.0:8080
+```
+
+<details>
+<summary><b>Alternativa: backend con Docker</b></summary>
+
+```bash
+docker compose up --build
+```
+
+La base se guarda en un volumen de Docker (`lma-data`), por lo que los datos se conservan al apagar el contenedor.
+
+- Apagar: `docker compose down`
+- Apagar y **borrar todos los datos**: `docker compose down -v`
+
+> Usar `cargo run` **o** Docker, no los dos a la vez: ambos usan el puerto 8080.
+
+</details>
+
+### Terminal 2: frontend
+
+```bash
+cd frontend
+trunk serve --open
+```
+
+La primera compilación tarda unos minutos. Después se abre el navegador en **http://localhost:3000**.
+
+Trunk reenvía al backend todos los pedidos que empiezan con `/api/` (configurado en `frontend/Trunk.toml`), así que **el backend tiene que estar corriendo** para que la página funcione.
+
+## 4. Probar el flujo completo
+
+### Desde el navegador
+
+1. Abrir **http://localhost:3000**.
+2. Completar el formulario y presionar **Enviar solicitud**.
+3. Debe aparecer el mensaje *"Solicitud #N creada."* y la solicitud en la lista.
+4. Probar un email inválido (por ejemplo, `hola@x`): debe mostrarse el error del backend.
+5. Recargar la página: las solicitudes siguen apareciendo, porque se leen de la base.
+
+### Verificar que los datos están en la base
+
+```bash
+sqlite3 -header -column lma.db "SELECT * FROM print_requests;"
+```
+
+### Verificar el backend con `curl`
+
+```bash
+# Estado del servidor y de la base
+curl http://localhost:8080/api/v1/health
+
+# Crear una solicitud
+curl -i -X POST http://localhost:8080/api/v1/print-requests \
+  --data-urlencode "name=Ana Pérez" \
+  --data-urlencode "email=ana@fi.uba.ar" \
+  --data-urlencode "description=Engranaje de prueba"
+
+# Listar las solicitudes
+curl http://localhost:8080/api/v1/print-requests
+
+# Error de validación (responde 400)
+curl -i -X POST http://localhost:8080/api/v1/print-requests -d "name=Ana&email=malo&description=X"
+```
+
+### Verificar la concurrencia
+
+**Varios clientes a la vez:** crear 20 solicitudes en paralelo. Todas deben responder `201`:
+
+```bash
+for i in $(seq 1 20); do
+  curl -s -o /dev/null -w "%{http_code} " -X POST http://localhost:8080/api/v1/print-requests \
+    -d "name=Prueba$i&email=p$i@fi.uba.ar&description=Concurrente$i" &
+done; wait; echo
+```
+
+Al listarlas, aparecen en un orden distinto al de envío, porque cada pedido se atendió en su propio hilo.
+
+**Un cliente lento no bloquea a los demás:** abrir una conexión que no envía nada (requiere `sudo apt install netcat-openbsd`):
+
+```bash
+nc localhost 8080
+```
+
+Mientras sigue abierta, en otra terminal, esta petición debe responder al instante:
+
+```bash
+curl http://localhost:8080/api/v1/health
+```
+
+## 5. Tests automatizados
+
+```bash
+# Backend (desde la raíz)
+cargo test
+
+# Frontend: lector de JSON, codificación de formularios y manejo de errores
+cd frontend
+cargo test
+```
+
+## 6. API
+
+Todas las rutas comienzan con `/api/v1`.
+
+| Método | Ruta | Descripción | Respuesta exitosa |
+|---|---|---|---|
+| `GET` | `/health` | Estado del servidor y de la base | `200` (texto) |
+| `POST` | `/print-requests` | Crea una solicitud de impresión | `201` (JSON) |
+| `GET` | `/print-requests` | Lista las solicitudes, de la más nueva a la más vieja | `200` (JSON) |
+
+### `POST /print-requests`
+
+El cuerpo se envía con formato de formulario (`Content-Type: application/x-www-form-urlencoded`):
+
+| Campo | Obligatorio | Largo máximo |
+|---|---|---|
+| `name` | Sí | 100 caracteres |
+| `email` | Sí (con formato válido) | 254 caracteres |
+| `description` | Sí | 2000 caracteres |
+
+Respuesta:
+
+```json
+{"id":1,"name":"Ana Pérez","email":"ana@fi.uba.ar","description":"Engranaje de prueba","created_at":"2026-10-11 21:19:17"}
+```
+
+> `created_at` se guarda en hora **UTC**.
+
+### Errores
+
+Todos los errores responden con el formato `{"error": "mensaje"}`:
+
+| Código | Cuándo |
+|---|---|
+| `400` | Datos inválidos o faltantes |
+| `404` | Ruta inexistente |
+| `500` | Error interno (el detalle queda en el log del servidor) |
+
+## 7. Configuración
+
+El backend se configura con variables de entorno. Todas tienen un valor por defecto, así que no es necesario definirlas para desarrollar.
+
+| Variable | Valor por defecto | Descripción |
+|---|---|---|
+| `HOST` | `0.0.0.0` | Dirección en la que escucha el servidor |
+| `PORT` | `8080` | Puerto del servidor |
+| `DATABASE_URL` | `sqlite://lma.db` | Ubicación del archivo de la base |
+
+Ejemplo: `PORT=9000 cargo run`
+
+Con Docker, el puerto publicado en la máquina se puede cambiar creando un archivo `.env` en la raíz con `APP_PORT=8081`. Ese archivo es personal y está excluido del repositorio.
+
+## 8. Estructura del proyecto
+
+```
+.
+├── Cargo.toml               Dependencias del backend
+├── build.rs                 Recompila el backend cuando cambian las migraciones
+├── Dockerfile               Imagen del backend
+├── docker-compose.yml       Backend + volumen para la base
+├── migrations/              Scripts SQL que crean y modifican las tablas
+├── src/                     Backend
+│   ├── main.rs              Punto de entrada: configuración, base y servidor
+│   ├── config.rs            Lectura de variables de entorno
+│   ├── aplication_error.rs  Tipos de error de la aplicación
+│   ├── database.rs          Acceso a SQLite
+│   ├── api.rs               Enrutador: asocia cada ruta con su función
+│   ├── print_request.rs     Modelo de la solicitud de impresión y validaciones
+│   └── server/
+│       ├── tcp.rs           Servidor TCP: un hilo por cliente
+│       ├── http.rs          Lectura de peticiones y armado de respuestas HTTP
+│       ├── healt_check.rs   Endpoint /health
+│       └── logger.rs        Registro de eventos
+└── frontend/                Frontend (proyecto independiente)
+    ├── Cargo.toml
+    ├── Trunk.toml           Puerto 3000 y reenvío de /api/ al backend
+    ├── index.html
+    ├── style.css
+    └── src/
+        ├── main.rs          Componentes de la página
+        ├── api.rs           Pedidos HTTP al backend
+        └── json.rs          Lector de JSON
+```
+
+## 9. Decisiones técnicas
+
+- **Servidor HTTP propio:** implementado con `std::net`, sin frameworks, según los lineamientos de la cátedra. Cada conexión se atiende en **un hilo propio** (`std::thread`), con lectura completa de la petición, límite de tamaño y tiempo máximo de espera.
+- **Base de datos SQLite:** se guarda en un único archivo, sin servidor aparte. Usa el modo **WAL**, que permite lecturas concurrentes mientras se escribe; las escrituras se ejecutan de a una, lo que resulta suficiente para el volumen del laboratorio.
+- **`sqlx` y `tokio`:** `sqlx` es asíncrono, por lo que el backend usa un entorno de `tokio` **únicamente para ejecutar las consultas a la base**. El servidor y los hilos son propios.
+- **Sin `serde`:** la lectura de formularios, la generación de JSON (backend) y la lectura de JSON (frontend) están implementadas con la biblioteca estándar.
+- **Formato de los datos:** el frontend envía los datos como formulario web (`clave=valor&...`) y el backend responde en JSON.
+- **Frontend en Leptos:** para hacer pedidos HTTP desde el navegador se usa `fetch` mediante `web-sys`, `wasm-bindgen` y `wasm-bindgen-futures`, bibliotecas que ya forman parte de Leptos.
+
+### Crates utilizados
+
+| Crate | Dónde | Uso |
+|---|---|---|
+| `chrono` | Backend | Fechas del logger |
+| `sqlx` | Backend | Acceso a SQLite y migraciones |
+| `tokio` | Backend | Entorno para ejecutar las consultas de `sqlx` |
+| `leptos` | Frontend | Interfaz web |
+| `web-sys`, `wasm-bindgen`, `wasm-bindgen-futures` | Frontend | Acceso a `fetch` del navegador (dependencias de Leptos) |
+
+## 10. Problemas frecuentes
+
+**`address already in use` al iniciar el backend o Docker**
+Otro programa usa el puerto 8080; por ejemplo, un `cargo run` que quedó abierto. Detenerlo con `Ctrl+C`, o identificarlo con:
+
+```bash
+sudo ss -ltnp | grep 8080
+```
+
+**La página muestra "no se pudo conectar con el servidor"**
+El backend no está corriendo. Iniciarlo con `cargo run` en la raíz del proyecto.
+
+**Los tests fallan con `no such table`, o el backend no arranca después de cambiar una migración**
+Una base creada con una versión anterior de las migraciones no es compatible. Borrarla y volver a intentar:
+
+```bash
+rm -f lma.db*
+docker compose down -v   # si se usó Docker
+```
+
+> Las migraciones que ya están en `main` **no se modifican**: para cambiar la estructura de la base, se agrega una migración nueva (`0002_...sql`, `0003_...sql`).
+
+**El editor marca en rojo `sqlx::migrate!` pero `cargo build` compila**
+Es un problema del editor. Reiniciar rust-analyzer: `Ctrl+Shift+P` → *rust-analyzer: Restart server*.

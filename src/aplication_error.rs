@@ -5,13 +5,11 @@ use std::fmt;
 pub enum ApplicationError {
     NotFound(String),
     InternalServerError(String),
-    BadRequest(String)
-
+    BadRequest(String),
 }
 
-
-impl fmt::Display for ApplicationError{
-    fn fmt (&self, formatter: &mut fmt::Formatter<'_> ) -> fmt::Result {
+impl fmt::Display for ApplicationError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ApplicationError::NotFound(resource_name) => {
                 write!(formatter, "Resource not found: {}", resource_name)
@@ -26,13 +24,23 @@ impl fmt::Display for ApplicationError{
     }
 }
 
-
 impl std::error::Error for ApplicationError {}
-
 
 impl From<std::io::Error> for ApplicationError {
     fn from(native_error: std::io::Error) -> Self {
         ApplicationError::InternalServerError(native_error.to_string())
+    }
+}
+
+impl From<sqlx::Error> for ApplicationError {
+    fn from(database_error: sqlx::Error) -> Self {
+        ApplicationError::InternalServerError(format!("Database error: {}", database_error))
+    }
+}
+
+impl From<sqlx::migrate::MigrateError> for ApplicationError {
+    fn from(migration_error: sqlx::migrate::MigrateError) -> Self {
+        ApplicationError::InternalServerError(format!("Migration error: {}", migration_error))
     }
 }
 
@@ -48,21 +56,21 @@ mod tests {
 
     #[test]
     fn test_internal_error_display() {
-        let error: ApplicationError = ApplicationError::InternalServerError("Database timeout".to_string());
-        assert_eq!(format!("{}", error), "Internal server error: Database timeout");
+        let error: ApplicationError =
+            ApplicationError::InternalServerError("Database timeout".to_string());
+        assert_eq!(
+            format!("{}", error),
+            "Internal server error: Database timeout"
+        );
     }
-
 
     #[test]
     fn test_io_error_conversion() {
-        let io_error = std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            String::from("File missing"),
-        );
+        let io_error =
+            std::io::Error::new(std::io::ErrorKind::NotFound, String::from("File missing"));
 
         let app_error = ApplicationError::from(io_error);
 
-        assert_eq!(
-            app_error.to_string(),"Internal server error: File missing");
+        assert_eq!(app_error.to_string(), "Internal server error: File missing");
     }
 }
