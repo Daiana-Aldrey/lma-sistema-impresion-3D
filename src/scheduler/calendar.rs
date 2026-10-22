@@ -1,69 +1,81 @@
-use chrono::{Datelike, DateTime, Duration, NaiveTime, Timelike, Utc, Weekday};
+use chrono::{DateTime, Datelike, Duration, NaiveTime, Utc};
 
-pub fn esta_en_horario_atencion(fecha_hora: &DateTime<Utc>) -> bool {
-    let hora = fecha_hora.time();
+use super::domain::TimeRange;
 
-    let inicio_l_m_j = NaiveTime::from_hms_opt(13, 0, 0).unwrap();
-    let fin_l_m_j = NaiveTime::from_hms_opt(22, 0, 0).unwrap();
-
-    let inicio_m_v = NaiveTime::from_hms_opt(14, 0, 0).unwrap();
-    let fin_m_v = NaiveTime::from_hms_opt(20, 0, 0).unwrap();
-
-    match fecha_hora.weekday() {
-        Weekday::Mon | Weekday::Wed | Weekday::Thu => hora >= inicio_l_m_j && hora <= fin_l_m_j,
-        Weekday::Tue | Weekday::Fri => hora >= inicio_m_v && hora <= fin_m_v,
-        Weekday::Sat | Weekday::Sun => false,
+pub fn find_available_slot(
+    current_time: DateTime<Utc>,
+    duration_minutes: u32,
+    active_days: &[bool; 7],
+    shift_start: NaiveTime,
+    shift_end: NaiveTime,
+    occupied_slots: &[TimeRange],
+) -> Option<TimeRange> {
+    let duration = Duration::minutes(i64::from(duration_minutes));
+    if duration_minutes == 0 || shift_start >= shift_end || shift_end - shift_start < duration {
+        return None;
     }
-}
 
-pub fn proximo_horario_atencion(fecha_hora: &DateTime<Utc>) -> DateTime<Utc> {
-    let mut actual = *fecha_hora;
+    let first_day = current_time.date_naive();
+    let latest_occupied_day = occupied_slots
+        .iter()
+        .filter_map(|slot| match slot {
+            TimeRange::Absoluto { fin, .. } => Some(fin.date_naive()),
+            TimeRange::SemanalRecurrente { .. } => None,
+        })
+        .max()
+        .unwrap_or(first_day)
+        .max(first_day);
+    let last_day = latest_occupied_day + Duration::days(7);
+    let mut day = first_day;
 
-    loop {
-        let hora = actual.time();
-        let dia = actual.weekday();
+    while day <= last_day {
+        if active_days[day.weekday().num_days_from_monday() as usize] {
+            let opening = day.and_time(shift_start).and_utc();
+            let closing = day.and_time(shift_end).and_utc();
+            let mut candidate_start = current_time.max(opening);
 
-        match dia {
-            Weekday::Mon | Weekday::Wed | Weekday::Thu => {
-                let inicio = NaiveTime::from_hms_opt(13, 0, 0).unwrap();
-                let fin = NaiveTime::from_hms_opt(22, 0, 0).unwrap();
-                if hora < inicio {
-                    return actual.with_hour(13).unwrap().with_minute(0).unwrap().with_second(0).unwrap();
-                } else if hora <= fin {
-                    return actual;
+            loop {
+                let candidate_end = candidate_start + duration;
+                if candidate_end > closing {
+                    break;
+                }
+
+                let overlapping_end = occupied_slots.iter().find_map(|slot| match slot {
+                    TimeRange::Absoluto { inicio, fin }
+                        if candidate_start < *fin && *inicio < candidate_end =>
+                    {
+                        Some(*fin)
+                    }
+                    TimeRange::SemanalRecurrente {
+                        dia,
+                        hora_inicio,
+                        hora_fin,
+                    } if day.weekday() == *dia
+                        && candidate_start.time() < *hora_fin
+                        && *hora_inicio < candidate_end.time() =>
+                    {
+                        Some(day.and_time(*hora_fin).and_utc())
+                    }
+                    _ => None,
+                });
+
+                match overlapping_end {
+                    Some(end) => candidate_start = end,
+                    None => {
+                        return Some(TimeRange::Absoluto {
+                            inicio: candidate_start,
+                            fin: candidate_end,
+                        });
+                    }
                 }
             }
-            Weekday::Tue | Weekday::Fri => {
-                let inicio = NaiveTime::from_hms_opt(14, 0, 0).unwrap();
-                let fin = NaiveTime::from_hms_opt(20, 0, 0).unwrap();
-                if hora < inicio {
-                    return actual.with_hour(14).unwrap().with_minute(0).unwrap().with_second(0).unwrap();
-                } else if hora <= fin {
-                    return actual;
-                }
-            }
-            Weekday::Sat | Weekday::Sun => {}
         }
 
-        actual = (actual + Duration::days(1))
-            .date_naive()
-            .and_hms_opt(0, 0, 0)
-            .unwrap()
-            .and_utc();
+        day += Duration::days(1);
     }
-}
 
-pub fn excede_corte_sabado(_inicio: &DateTime<Utc>, fin: &DateTime<Utc>) -> bool {
-    let limite_sabado = NaiveTime::from_hms_opt(12, 0, 0).unwrap();
-    
-    // Si el fin cae un sábado después de las 12:00 PM o cae en domingo
-    match fin.weekday() {
-        Weekday::Sat => fin.time() > limite_sabado,
-        Weekday::Sun => true,
-        _ => false,
-    }
+    None
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -71,20 +83,79 @@ mod tests {
     use chrono::TimeZone;
 
     #[test]
-    fn test_lunes_apertura() {
-        let fecha = Utc.with_ymd_and_hms(2026, 10, 26, 13, 0, 0).unwrap();
-        assert!(esta_en_horario_atencion(&fecha));
+    fn finds_next_open_day_after_hours() {
+        let current = Utc.with_ymd_and_hms(2026, 10, 30, 18, 0, 0).unwrap();
+        let mut active_days = [false; 7];
+        active_days[..5].fill(true);
+        let slot = find_available_slot(
+            current,
+            60,
+            &active_days,
+            NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
+            NaiveTime::from_hms_opt(17, 0, 0).unwrap(),
+            &[],
+        )
+        .unwrap();
+
+        assert_eq!(
+            slot,
+            TimeRange::Absoluto {
+                inicio: Utc.with_ymd_and_hms(2026, 11, 2, 9, 0, 0).unwrap(),
+                fin: Utc.with_ymd_and_hms(2026, 11, 2, 10, 0, 0).unwrap(),
+            }
+        );
     }
 
     #[test]
-    fn test_lunes_antes_de_apertura() {
-        let fecha = Utc.with_ymd_and_hms(2026, 10, 26, 12, 59, 59).unwrap();
-        assert!(!esta_en_horario_atencion(&fecha));
+    fn moves_candidate_past_overlapping_reservation() {
+        let current = Utc.with_ymd_and_hms(2026, 10, 26, 9, 0, 0).unwrap();
+        let occupied = [TimeRange::Absoluto {
+            inicio: current,
+            fin: Utc.with_ymd_and_hms(2026, 10, 26, 11, 0, 0).unwrap(),
+        }];
+        let slot = find_available_slot(
+            current,
+            60,
+            &[true; 7],
+            NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
+            NaiveTime::from_hms_opt(17, 0, 0).unwrap(),
+            &occupied,
+        )
+        .unwrap();
+
+        assert_eq!(
+            slot,
+            TimeRange::Absoluto {
+                inicio: Utc.with_ymd_and_hms(2026, 10, 26, 11, 0, 0).unwrap(),
+                fin: Utc.with_ymd_and_hms(2026, 10, 26, 12, 0, 0).unwrap(),
+            }
+        );
     }
 
     #[test]
-    fn test_domingo_cerrado() {
-        let fecha = Utc.with_ymd_and_hms(2026, 10, 25, 15, 0, 0).unwrap();
-        assert!(!esta_en_horario_atencion(&fecha));
+    fn skips_weekly_recurring_reservation() {
+        let current = Utc.with_ymd_and_hms(2026, 10, 26, 9, 0, 0).unwrap();
+        let occupied = [TimeRange::SemanalRecurrente {
+            dia: current.weekday(),
+            hora_inicio: NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
+            hora_fin: NaiveTime::from_hms_opt(11, 0, 0).unwrap(),
+        }];
+        let slot = find_available_slot(
+            current,
+            60,
+            &[true; 7],
+            NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
+            NaiveTime::from_hms_opt(17, 0, 0).unwrap(),
+            &occupied,
+        )
+        .unwrap();
+
+        assert_eq!(
+            slot,
+            TimeRange::Absoluto {
+                inicio: Utc.with_ymd_and_hms(2026, 10, 26, 11, 0, 0).unwrap(),
+                fin: Utc.with_ymd_and_hms(2026, 10, 26, 12, 0, 0).unwrap(),
+            }
+        );
     }
 }

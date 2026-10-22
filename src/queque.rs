@@ -1,21 +1,18 @@
+pub use crate::domain::JobRequest;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
-use crate::domain::Priority;
-
-#[derive(Debug, PartialEq, Eq)]
-pub struct JobRequest {
-    pub ticket_id: u32,          
-    pub user_email: String,      
-    pub priority: Priority,      
-    pub duration_minutes: u32,   
-    pub gcode_path: String,     
-}
 
 impl Ord for JobRequest {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.priority.cmp(&other.priority) 
+        self.priority
+            .cmp(&other.priority)
             .then_with(|| other.duration_minutes.cmp(&self.duration_minutes))
-            .then_with(|| other.ticket_id.cmp(&self.ticket_id))
+            .then_with(|| other.ticket.id.cmp(&self.ticket.id))
+            .then_with(|| self.ticket.cmp(&other.ticket))
+            .then_with(|| self.gcode_path.cmp(&other.gcode_path))
+            .then_with(|| self.required_capacity_mm3.cmp(&other.required_capacity_mm3))
+            .then_with(|| self.required_material.cmp(&other.required_material))
+            .then_with(|| self.status.cmp(&other.status))
     }
 }
 
@@ -31,15 +28,17 @@ pub struct JobQueue {
 
 impl JobQueue {
     pub fn new() -> Self {
-        Self { queue: BinaryHeap::new() }
+        Self {
+            queue: BinaryHeap::new(),
+        }
     }
 
     pub fn enqueue(&mut self, job: JobRequest) {
-        self.queue.push(job); 
+        self.queue.push(job);
     }
 
     pub fn dequeue(&mut self) -> Option<JobRequest> {
-        self.queue.pop()     
+        self.queue.pop()
     }
 
     pub fn len(&self) -> usize {
