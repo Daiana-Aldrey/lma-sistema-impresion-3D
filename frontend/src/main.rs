@@ -1,8 +1,10 @@
 mod api;
 mod json;
 
+use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use web_sys::File;
 
 use api::PrintRequest;
 
@@ -47,12 +49,12 @@ fn App() -> impl IntoView {
     }
 }
 
-
 #[component]
 fn NewRequestForm(on_created: impl Fn() + Copy + 'static) -> impl IntoView {
     let name = RwSignal::new(String::new());
     let email = RwSignal::new(String::new());
     let description = RwSignal::new(String::new());
+    let stl_input = NodeRef::<html::Input>::new();
 
     let sending = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
@@ -61,9 +63,20 @@ fn NewRequestForm(on_created: impl Fn() + Copy + 'static) -> impl IntoView {
     let on_submit = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
 
-        sending.set(true);
         error.set(None);
         success.set(None);
+
+        // Se toma el archivo antes de crear la solicitud, así no queda una solicitud sin STL
+        // por no haber elegido ninguno.
+        let file = match selected_file(&stl_input) {
+            Ok(file) => file,
+            Err(message) => {
+                error.set(Some(message));
+                return;
+            }
+        };
+
+        sending.set(true);
 
         spawn_local(async move {
             let result = api::create_print_request(
@@ -75,10 +88,25 @@ fn NewRequestForm(on_created: impl Fn() + Copy + 'static) -> impl IntoView {
 
             match result {
                 Ok(created) => {
-                    success.set(Some(format!("Solicitud #{} creada.", created.id)));
-                    name.set(String::new());
-                    email.set(String::new());
-                    description.set(String::new());
+                    // Con el id de la solicitud recién creada se sube el archivo.
+                    match api::upload_stl(created.id, &file).await {
+                        Ok(()) => {
+                            success.set(Some(format!(
+                                "Solicitud #{} creada con su archivo STL.",
+                                created.id
+                            )));
+                            name.set(String::new());
+                            email.set(String::new());
+                            description.set(String::new());
+                            if let Some(input) = stl_input.get_untracked() {
+                                input.set_value("");
+                            }
+                        }
+                        Err(message) => error.set(Some(format!(
+                            "La solicitud #{} se creó sin archivo: {}",
+                            created.id, message
+                        ))),
+                    }
                     on_created();
                 }
                 Err(message) => error.set(Some(message)),
@@ -100,6 +128,9 @@ fn NewRequestForm(on_created: impl Fn() + Copy + 'static) -> impl IntoView {
             <label for="description">"Descripción de la pieza"</label>
             <textarea id="description" rows="3" required bind:value=description></textarea>
 
+            <label for="stl">"Archivo STL"</label>
+            <input id="stl" type="file" accept=".stl" required node_ref=stl_input />
+
             {move || error.get().map(|message| view! { <p class="error">{message}</p> })}
             {move || success.get().map(|message| view! { <p class="success">{message}</p> })}
 
@@ -108,6 +139,15 @@ fn NewRequestForm(on_created: impl Fn() + Copy + 'static) -> impl IntoView {
             </button>
         </form>
     }
+}
+
+/// Devuelve el archivo elegido en el campo, si hay uno.
+fn selected_file(input: &NodeRef<html::Input>) -> Result<File, String> {
+    input
+        .get_untracked()
+        .and_then(|input| input.files())
+        .and_then(|files| files.get(0))
+        .ok_or("Elegí un archivo STL.".to_string())
 }
 
 #[component]

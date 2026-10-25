@@ -11,7 +11,7 @@ use crate::utils::error::ApplicationError;
 use crate::utils::logger::log_error;
 
 pub fn handle_request(
-    raw_request: &str,
+    raw_request: &[u8],
     database: &Database,
     scheduler: &Arc<Mutex<Scheduler>>,
 ) -> String {
@@ -22,7 +22,8 @@ pub fn handle_request(
 
     let result = match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/api/v1/health") => {
-            return handle_health_check_request(raw_request, || database.is_healthy());
+            let raw_str = std::str::from_utf8(raw_request).unwrap_or("");
+            return handle_health_check_request(raw_str, || database.is_healthy());
         }
         ("POST", "/api/v1/print-requests") => create_print_request(&request, database, scheduler),
         ("GET", "/api/v1/print-requests") => list_print_requests(database),
@@ -65,7 +66,8 @@ fn create_print_request(
     database: &Database,
     scheduler: &Arc<Mutex<Scheduler>>,
 ) -> Result<String, ApplicationError> {
-    let form = parse_form(&request.body);
+    let body_str = std::str::from_utf8(&request.body).unwrap_or("");
+    let form = parse_form(body_str);
     let new_request = NewPrintRequest::from_form(&form)?;
     let created = database.create_print_request(&new_request)?;
 
@@ -133,7 +135,8 @@ fn create_printer(
     request: &Request,
     scheduler: &Arc<Mutex<Scheduler>>,
 ) -> Result<String, ApplicationError> {
-    let form = parse_form(&request.body);
+    let body_str = std::str::from_utf8(&request.body).unwrap_or("");
+    let form = parse_form(body_str);
 
     let id = Utc::now().timestamp_millis();
     let name = form
@@ -162,7 +165,8 @@ fn update_printer_status(
     request: &Request,
     scheduler: &Arc<Mutex<Scheduler>>,
 ) -> Result<String, ApplicationError> {
-    let form = parse_form(&request.body);
+    let body_str = std::str::from_utf8(&request.body).unwrap_or("");
+    let form = parse_form(body_str);
 
     let status_str = form
         .get("status")

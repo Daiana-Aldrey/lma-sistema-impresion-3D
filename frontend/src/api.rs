@@ -1,7 +1,6 @@
-
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{Request, RequestInit, Response};
+use web_sys::{File, Request, RequestInit, Response};
 
 use crate::json::{self, JsonValue};
 
@@ -26,7 +25,10 @@ impl PrintRequest {
                 .ok_or(format!("falta el campo '{}' en la respuesta", key))
         };
         Ok(Self {
-            id: value.get("id").and_then(JsonValue::as_i64).ok_or("falta el campo 'id'")?,
+            id: value
+                .get("id")
+                .and_then(JsonValue::as_i64)
+                .ok_or("falta el campo 'id'")?,
             name: text("name")?,
             email: text("email")?,
             description: text("description")?,
@@ -45,34 +47,68 @@ pub async fn list_print_requests() -> Result<Vec<PrintRequest>, String> {
     items.iter().map(PrintRequest::from_json).collect()
 }
 
-pub async fn create_print_request(name: &str, email: &str, description: &str) -> Result<PrintRequest, String> {
+pub async fn create_print_request(
+    name: &str,
+    email: &str,
+    description: &str,
+) -> Result<PrintRequest, String> {
     let form = format!(
         "name={}&email={}&description={}",
         url_encode(name),
         url_encode(email),
         url_encode(description)
     );
-    let (status, body) = send("POST", &format!("{}/print-requests", API_BASE), Some(form)).await?;
+    let body = Body {
+        content: JsValue::from_str(&form),
+        content_type: "application/x-www-form-urlencoded",
+    };
+    let (status, body) = send("POST", &format!("{}/print-requests", API_BASE), Some(body)).await?;
     if status != 201 {
         return Err(error_message(status, &body));
     }
     PrintRequest::from_json(&json::parse(&body)?)
 }
 
-async fn send(method: &str, url: &str, form_body: Option<String>) -> Result<(u16, String), String> {
+/// Sube el STL de una solicitud. El cuerpo son los bytes crudos del archivo
+/// y el nombre va en la URL, que es lo que espera el backend.
+pub async fn upload_stl(print_request_id: i64, file: &File) -> Result<(), String> {
+    let url = format!(
+        "{}/print-requests/{}/stl?file_name={}",
+        API_BASE,
+        print_request_id,
+        url_encode(&file.name())
+    );
+    let body = Body {
+        content: file.into(),
+        content_type: "application/octet-stream",
+    };
+    let (status, body) = send("POST", &url, Some(body)).await?;
+    if status != 201 {
+        return Err(error_message(status, &body));
+    }
+    Ok(())
+}
+
+/// Lo que se manda en el cuerpo de un pedido: texto o un archivo del navegador.
+struct Body {
+    content: JsValue,
+    content_type: &'static str,
+}
+
+async fn send(method: &str, url: &str, body: Option<Body>) -> Result<(u16, String), String> {
     let window = web_sys::window().ok_or("no hay ventana del navegador")?;
 
     let init = RequestInit::new();
     init.set_method(method);
-    if let Some(body) = &form_body {
-        init.set_body(&JsValue::from_str(body));
+    if let Some(body) = &body {
+        init.set_body(&body.content);
     }
 
     let request = Request::new_with_str_and_init(url, &init).map_err(js_error)?;
-    if form_body.is_some() {
+    if let Some(body) = &body {
         request
             .headers()
-            .set("Content-Type", "application/x-www-form-urlencoded")
+            .set("Content-Type", body.content_type)
             .map_err(js_error)?;
     }
 
@@ -94,7 +130,12 @@ async fn send(method: &str, url: &str, form_body: Option<String>) -> Result<(u16
 fn error_message(status: u16, body: &str) -> String {
     json::parse(body)
         .ok()
-        .and_then(|value| value.get("error").and_then(JsonValue::as_str).map(str::to_string))
+        .and_then(|value| {
+            value
+                .get("error")
+                .and_then(JsonValue::as_str)
+                .map(str::to_string)
+        })
         .unwrap_or_else(|| format!("error del servidor (código {})", status))
 }
 
@@ -106,7 +147,9 @@ pub fn url_encode(text: &str) -> String {
     let mut encoded = String::with_capacity(text.len());
     for byte in text.bytes() {
         match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => encoded.push(byte as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                encoded.push(byte as char)
+            }
             b' ' => encoded.push('+'),
             _ => encoded.push_str(&format!("%{:02X}", byte)),
         }
@@ -138,7 +181,13 @@ mod tests {
 
     #[test]
     fn test_error_message() {
-        assert_eq!(error_message(400, r#"{"error":"el email no es válido"}"#), "el email no es válido");
-        assert_eq!(error_message(500, "basura"), "error del servidor (código 500)");
+        assert_eq!(
+            error_message(400, r#"{"error":"el email no es válido"}"#),
+            "el email no es válido"
+        );
+        assert_eq!(
+            error_message(500, "basura"),
+            "error del servidor (código 500)"
+        );
     }
 }

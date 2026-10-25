@@ -10,6 +10,6 @@ leptos = { version = "0.8", features = ["csr"] }
 # Acceso a las funciones del navegador (fetch para hablar con el backend).
 # No son bibliotecas nuevas: Leptos ya las usa internamente. Se declaran acá solo
 # para poder habilitar las partes del navegador que necesitamos.
-web-sys = { version = "0.3", features = ["Window", "Request", "RequestInit", "Response", "Headers"] }
+web-sys = { version = "0.3", features = ["Window", "Request", "RequestInit", "Response", "Headers", "HtmlInputElement", "FileList", "File", "Blob"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
