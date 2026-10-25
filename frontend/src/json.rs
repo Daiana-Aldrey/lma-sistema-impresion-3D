@@ -1,7 +1,6 @@
 //! Lector de JSON mínimo, implementado con la biblioteca estándar
 //! (no podemos usar `serde`). Alcanza para leer las respuestas del backend.
 
-/// Un valor JSON cualquiera.
 #[derive(Debug, Clone, PartialEq)]
 pub enum JsonValue {
     Null,
@@ -9,12 +8,10 @@ pub enum JsonValue {
     Number(f64),
     String(String),
     Array(Vec<JsonValue>),
-    /// Los pares clave-valor, en el orden en que aparecen.
     Object(Vec<(String, JsonValue)>),
 }
 
 impl JsonValue {
-    /// Si es un objeto, devuelve el valor de la clave pedida.
     pub fn get(&self, key: &str) -> Option<&JsonValue> {
         match self {
             JsonValue::Object(pairs) => pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v),
@@ -35,16 +32,8 @@ impl JsonValue {
             _ => None,
         }
     }
-
-    pub fn as_array(&self) -> Option<&[JsonValue]> {
-        match self {
-            JsonValue::Array(items) => Some(items),
-            _ => None,
-        }
-    }
 }
 
-/// Interpreta un texto JSON completo.
 pub fn parse(text: &str) -> Result<JsonValue, String> {
     let mut parser = Parser {
         chars: text.chars().collect(),
@@ -201,7 +190,10 @@ mod tests {
     fn test_parse_backend_list() {
         let text = r#"[{"id":1,"name":"Ana \"la\" ingeniera","email":"ana@fi.uba.ar","description":"línea 1\nlínea 2","created_at":"2026-10-11 12:00:00"}]"#;
         let value = parse(text).unwrap();
-        let first = &value.as_array().unwrap()[0];
+        let JsonValue::Array(items) = value else {
+            panic!("se esperaba una lista");
+        };
+        let first = &items[0];
         assert_eq!(first.get("id").unwrap().as_i64(), Some(1));
         assert_eq!(
             first.get("name").unwrap().as_str(),
