@@ -6,45 +6,22 @@ use crate::json::{self, JsonValue};
 
 const API_BASE: &str = "/api/v1";
 
+/// Una solicitud recién creada. Del JSON que devuelve el backend solo se usa el id,
+/// para subirle el archivo: la página no muestra datos personales de nadie.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PrintRequest {
     pub id: i64,
-    pub name: String,
-    pub email: String,
-    pub description: String,
-    pub created_at: String,
 }
 
 impl PrintRequest {
     fn from_json(value: &JsonValue) -> Result<Self, String> {
-        let text = |key: &str| {
-            value
-                .get(key)
-                .and_then(JsonValue::as_str)
-                .map(str::to_string)
-                .ok_or(format!("falta el campo '{}' en la respuesta", key))
-        };
         Ok(Self {
             id: value
                 .get("id")
                 .and_then(JsonValue::as_i64)
                 .ok_or("falta el campo 'id'")?,
-            name: text("name")?,
-            email: text("email")?,
-            description: text("description")?,
-            created_at: text("created_at")?,
         })
     }
-}
-
-pub async fn list_print_requests() -> Result<Vec<PrintRequest>, String> {
-    let (status, body) = send("GET", &format!("{}/print-requests", API_BASE), None).await?;
-    if status != 200 {
-        return Err(error_message(status, &body));
-    }
-    let value = json::parse(&body)?;
-    let items = value.as_array().ok_or("la respuesta no es una lista")?;
-    items.iter().map(PrintRequest::from_json).collect()
 }
 
 pub async fn create_print_request(
@@ -176,7 +153,6 @@ mod tests {
         .unwrap();
         let request = PrintRequest::from_json(&value).unwrap();
         assert_eq!(request.id, 7);
-        assert_eq!(request.name, "Ana");
     }
 
     #[test]
