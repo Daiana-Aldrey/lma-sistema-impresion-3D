@@ -5,18 +5,29 @@ mod db;
 mod models;
 mod print_request;
 mod server;
+<<<<<<< HEAD
 mod service;
 mod utils;
+=======
+mod slicer;
+>>>>>>> 7f0062e (integracion de slicer que genera g-code y lo guarda en la bdd)
 mod stl_file;
 
 use std::sync::{Arc, Mutex};
 
 use config::ServerConfiguration;
+<<<<<<< HEAD
 use db::Database;
 use models::lma::Printer;
 use models::scheduler::Scheduler;
 use server::Server;
 use utils::{ApplicationError, LogLevel, Logger, log_error, log_info};
+=======
+use database::Database;
+use server::logger::{LogLevel, Logger};
+use server::{Server, log_error, log_info};
+use slicer::SlicerConfig;
+>>>>>>> 7f0062e (integracion de slicer que genera g-code y lo guarda en la bdd)
 
 fn main() -> Result<(), ApplicationError> {
     Logger::init(LogLevel::Info);
@@ -30,9 +41,21 @@ fn main() -> Result<(), ApplicationError> {
         log_error(&format!("Could not connect to the database: {}", err));
         err
     })?;
+    let database = Arc::new(database);
     log_info("Connected to the database and migrations applied");
 
-    let database = Arc::new(database);
+    let slicer_config = SlicerConfig::load_from_environment_variables();
+    let slicer_queue = slicer::start_worker(slicer_config, Arc::clone(&database));
+
+    match database.pending_stl_ids() {
+        Ok(ids) => {
+            log_info(&format!("{} file(s) pending to slice", ids.len()));
+            for id in ids {
+                let _ = slicer_queue.send(id);
+            }
+        }
+        Err(err) => log_error(&format!("Could not read the pending files: {}", err)),
+    }
 
     // Inicialización del Scheduler con 2 impresoras por defecto
     let printer1 = Printer::new(1);
@@ -52,7 +75,11 @@ fn main() -> Result<(), ApplicationError> {
     let scheduler = Arc::clone(&scheduler);
 
     server
+<<<<<<< HEAD
         .listen(move |request| api::handle_request(&request, &database, &scheduler))
+=======
+        .listen(move |request| api::handle_request(&request, &database, &slicer_queue))
+>>>>>>> 7f0062e (integracion de slicer que genera g-code y lo guarda en la bdd)
         .map_err(|err| {
             log_error(&format!("Fatal error running server: {}", err));
             ApplicationError::from(err)

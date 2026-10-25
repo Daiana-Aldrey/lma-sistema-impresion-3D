@@ -125,6 +125,51 @@ impl Database {
         )?;
         Ok(row_to_stl_file(row))
     }
+
+    pub fn get_stl(&self, file_id: i64) -> Result<Option<Vec<u8>>, ApplicationError> {
+        let row: Option<(Vec<u8>,)> = self.runtime.block_on(
+            sqlx::query_as("SELECT stl FROM print_files WHERE id = ?")
+                .bind(file_id)
+                .fetch_optional(&self.pool),
+        )?;
+        Ok(row.map(|(stl,)| stl))
+    }
+
+    pub fn save_gcode(&self, file_id: i64, gcode: &str) -> Result<(), ApplicationError> {
+        self.runtime.block_on(
+            sqlx::query(
+                "UPDATE print_files \
+                    SET gcode = ?, slicing_status = 'done', slicing_error = NULL \
+                    WHERE id = ?",
+            )
+            .bind(gcode)
+            .bind(file_id)
+            .execute(&self.pool),
+        )?;
+        Ok(())
+    }
+
+    pub fn save_slicing_error(&self, file_id: i64, message: &str) -> Result<(), ApplicationError> {
+        self.runtime.block_on(
+            sqlx::query(
+                "UPDATE print_files SET slicing_status = 'error', slicing_error = ? WHERE id = ?",
+            )
+            .bind(message)
+            .bind(file_id)
+            .execute(&self.pool),
+        )?;
+        Ok(())
+    }
+
+    pub fn pending_stl_ids(&self) -> Result<Vec<i64>, ApplicationError> {
+        let rows: Vec<(i64,)> = self.runtime.block_on(
+            sqlx::query_as(
+                "SELECT id FROM print_files WHERE slicing_status = 'pending' ORDER BY id",
+            )
+            .fetch_all(&self.pool),
+        )?;
+        Ok(rows.into_iter().map(|(id,)| id).collect())
+    }
 }
 
 #[cfg(test)]
@@ -193,5 +238,61 @@ mod tests {
         assert_eq!(saved.print_request_id, request.id);
         assert_eq!(saved.file_name, "pieza.stl");
         assert_eq!(saved.size_bytes, 7);
+    }
+
+    fn slicing_status(database: &Database, file_id: i64) -> (String, Option<String>) {
+        database
+            .runtime
+            .block_on(
+                sqlx::query_as(
+                    "SELECT slicing_status, slicing_error FROM print_files WHERE id = ?",
+                )
+                .bind(file_id)
+                .fetch_one(&database.pool),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn test_slicing_flow() {
+        let database = test_database();
+        let request = database
+            .create_print_request(&NewPrintRequest {
+                name: "Ana".to_string(),
+                email: "ana@fi.uba.ar".to_string(),
+                description: "Engranaje".to_string(),
+            })
+            .unwrap();
+        let first = database
+            .save_stl(request.id, "uno.stl", b"solid uno")
+            .unwrap();
+        let second = database
+            .save_stl(request.id, "dos.stl", b"solid dos")
+            .unwrap();
+
+        assert_eq!(
+            database.pending_stl_ids().unwrap(),
+            vec![first.id, second.id]
+        );
+        assert_eq!(
+            database.get_stl(first.id).unwrap(),
+            Some(b"solid uno".to_vec())
+        );
+        assert_eq!(database.get_stl(9999).unwrap(), None);
+
+        database.save_gcode(first.id, "G1 X10").unwrap();
+        database
+            .save_slicing_error(second.id, "el slicer falló")
+            .unwrap();
+
+        assert!(database.pending_stl_ids().unwrap().is_empty());
+        assert_eq!(
+            slicing_status(&database, first.id),
+            ("done".to_string(), None)
+        );
+        assert_eq!(
+            slicing_status(&database, second.id),
+            ("error".to_string(), Some("el slicer falló".to_string()))
+        );
     }
 }
