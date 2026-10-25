@@ -7,7 +7,7 @@ use std::time::Duration;
 use crate::server::logger::log_error;
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_HEADER_SIZE: usize = 16 * 1024;
-const MAX_BODY_SIZE: usize = 10 * 1024 * 1024; // 10 MB
+const MAX_BODY_SIZE: usize = 50 * 1024 * 1024; // 10 MB
 const HEADER_END: &[u8] = b"\r\n\r\n";
 
 pub struct Server {
@@ -26,7 +26,7 @@ impl Server {
 
     pub fn listen<F>(&self, handler: F) -> io::Result<()>
     where
-        F: Fn(String) -> String + Send + Sync + 'static,
+        F: Fn(Vec<u8>) -> String + Send + Sync + 'static,
     {
         let handler = Arc::new(handler);
 
@@ -52,7 +52,7 @@ impl Server {
 
 fn handle_client<F>(mut stream: TcpStream, handler: &F) -> io::Result<()>
 where
-    F: Fn(String) -> String,
+    F: Fn(Vec<u8>) -> String,
 {
     stream.set_read_timeout(Some(READ_TIMEOUT))?;
 
@@ -68,7 +68,7 @@ where
     Ok(())
 }
 
-fn read_request(stream: &mut impl Read) -> io::Result<Option<String>> {
+fn read_request(stream: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
     let mut data: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 4096];
 
@@ -112,7 +112,7 @@ fn read_request(stream: &mut impl Read) -> io::Result<Option<String>> {
     }
     data.truncate(total_size);
 
-    Ok(Some(String::from_utf8_lossy(&data).into_owned()))
+    Ok(Some(data))
 }
 
 fn find_header_end(data: &[u8]) -> Option<usize> {
@@ -165,7 +165,7 @@ mod tests {
     fn test_read_request_with_body() {
         let raw = "POST /api HTTP/1.1\r\nContent-Length: 5\r\n\r\nhola!";
         let request = read_request(&mut Cursor::new(raw)).unwrap().unwrap();
-        assert_eq!(request, raw);
+        assert_eq!(request, raw.as_bytes());
     }
 
     #[test]

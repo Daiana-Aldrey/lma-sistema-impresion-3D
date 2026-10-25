@@ -4,6 +4,7 @@ mod config;
 mod database;
 mod print_request;
 mod server;
+mod stl_file;
 
 use std::sync::Arc;
 

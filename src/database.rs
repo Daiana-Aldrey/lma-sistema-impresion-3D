@@ -7,8 +7,9 @@ use tokio::runtime::Runtime;
 
 use crate::aplication_error::ApplicationError;
 use crate::print_request::{NewPrintRequest, PrintRequest};
-type PrintRequestRow = (i64, String, String, String, String);
+use crate::stl_file::StlFile;
 
+type PrintRequestRow = (i64, String, String, String, String);
 fn row_to_print_request(
     (id, name, email, description, created_at): PrintRequestRow,
 ) -> PrintRequest {
@@ -17,6 +18,19 @@ fn row_to_print_request(
         name,
         email,
         description,
+        created_at,
+    }
+}
+
+type StlFileRow = (i64, i64, String, i64, String);
+fn row_to_stl_file(
+    (id, print_request_id, file_name, size_bytes, created_at): StlFileRow,
+) -> StlFile {
+    StlFile {
+        id,
+        print_request_id,
+        file_name,
+        size_bytes,
         created_at,
     }
 }
@@ -83,6 +97,34 @@ impl Database {
         )?;
         Ok(rows.into_iter().map(row_to_print_request).collect())
     }
+
+    pub fn print_request_exists(&self, id: i64) -> Result<bool, ApplicationError> {
+        let (count,): (i64,) = self.runtime.block_on(
+            sqlx::query_as("SELECT COUNT(*) FROM print_requests WHERE id = ?")
+                .bind(id)
+                .fetch_one(&self.pool),
+        )?;
+        Ok(count > 0)
+    }
+
+    pub fn save_stl(
+        &self,
+        print_request_id: i64,
+        file_name: &str,
+        bytes: &[u8],
+    ) -> Result<StlFile, ApplicationError> {
+        let row: StlFileRow = self.runtime.block_on(
+            sqlx::query_as(
+                "INSERT INTO print_files (print_request_id, file_name, stl) VALUES (?, ?, ?) \
+                    RETURNING id, print_request_id, file_name, length(stl), created_at",
+            )
+            .bind(print_request_id)
+            .bind(file_name)
+            .bind(bytes)
+            .fetch_one(&self.pool),
+        )?;
+        Ok(row_to_stl_file(row))
+    }
 }
 
 #[cfg(test)]
@@ -129,5 +171,27 @@ mod tests {
 
         let list = database.list_print_requests().unwrap();
         assert_eq!(list, vec![created]);
+    }
+
+    #[test]
+    fn test_save_stl() {
+        let database = test_database();
+        let request = database
+            .create_print_request(&NewPrintRequest {
+                name: "Ana".to_string(),
+                email: "ana@fi.uba.ar".to_string(),
+                description: "Engranaje".to_string(),
+            })
+            .unwrap();
+
+        assert!(database.print_request_exists(request.id).unwrap());
+        assert!(!database.print_request_exists(9999).unwrap());
+
+        let saved = database
+            .save_stl(request.id, "pieza.stl", b"solid x")
+            .unwrap();
+        assert_eq!(saved.print_request_id, request.id);
+        assert_eq!(saved.file_name, "pieza.stl");
+        assert_eq!(saved.size_bytes, 7);
     }
 }
