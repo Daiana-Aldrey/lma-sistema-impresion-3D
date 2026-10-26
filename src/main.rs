@@ -4,15 +4,19 @@ mod config;
 mod database;
 mod print_request;
 mod server;
+mod domain;
+mod queque;
+mod scheduler;
 mod slicer;
 mod stl_file;
 mod validacion_stl;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use aplication_error::ApplicationError;
 use config::ServerConfiguration;
 use database::Database;
+use scheduler::{Printer, Scheduler};
 use server::logger::{LogLevel, Logger};
 use server::{Server, log_error, log_info};
 use slicer::SlicerConfig;
@@ -31,6 +35,13 @@ fn main() -> Result<(), ApplicationError> {
     })?;
     let database = Arc::new(database);
     log_info("Connected to the database and migrations applied");
+
+    let database = Arc::new(database);
+
+    // Inicialización del Scheduler con 2 impresoras por defecto
+    let printer1 = Printer::new(1);
+    let printer2 = Printer::new(2);
+    let scheduler = Arc::new(Mutex::new(Scheduler::new(vec![printer1, printer2])));
 
     let slicer_config = SlicerConfig::load_from_environment_variables();
     let slicer_queue = slicer::start_worker(slicer_config, Arc::clone(&database));
@@ -53,8 +64,12 @@ fn main() -> Result<(), ApplicationError> {
     let listening_address = server.local_addr()?;
     log_info(&format!("Server listening on http://{}", listening_address));
 
+    // Clonamos las referencias de Arc para moverlas al closure del servidor HTTP
+    let database = Arc::clone(&database);
+    let scheduler = Arc::clone(&scheduler);
+
     server
-        .listen(move |request| api::handle_request(&request, &database, &slicer_queue))
+        .listen(move |request| api::handle_request(&request, &database, &slicer_queue, &scheduler))
         .map_err(|err| {
             log_error(&format!("Fatal error running server: {}", err));
             ApplicationError::from(err)
