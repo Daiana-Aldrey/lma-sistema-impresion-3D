@@ -50,6 +50,7 @@ impl std::error::Error for ErrorStl {}
 
 impl ErrorStl {
     /// Código HTTP que corresponde a cada error.
+    #[allow(dead_code)]
     pub fn codigo_http(&self) -> u16 {
         match self {
             ErrorStl::NombreInvalido | ErrorStl::ExtensionIncorrecta | ErrorStl::ArchivoVacio => {

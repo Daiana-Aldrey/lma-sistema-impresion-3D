@@ -81,11 +81,42 @@ mod tests {
 
     #[test]
     fn test_validate_stl() {
-        assert!(validate_stl("pieza.stl", b"solid x").is_ok());
-        assert!(validate_stl("PIEZA.STL", b"solid x").is_ok());
-        assert!(validate_stl("pieza.txt", b"solid x").is_err());
+        let valid_stl = b"solid tetrahedro\n\
+            facet normal 0 0 -1\n\
+            outer loop\n\
+                vertex 0 0 0\n\
+                vertex 1 0 0\n\
+                vertex 0 1 0\n\
+            endloop\n\
+            endfacet\n\
+            facet normal 0 -1 0\n\
+            outer loop\n\
+                vertex 0 0 0\n\
+                vertex 0 0 1\n\
+                vertex 1 0 0\n\
+            endloop\n\
+            endfacet\n\
+            facet normal -1 0 0\n\
+            outer loop\n\
+                vertex 0 0 0\n\
+                vertex 0 1 0\n\
+                vertex 0 0 1\n\
+            endloop\n\
+            endfacet\n\
+            facet normal 1 1 1\n\
+            outer loop\n\
+                vertex 1 0 0\n\
+                vertex 0 1 0\n\
+                vertex 0 0 1\n\
+            endloop\n\
+            endfacet\n\
+            endsolid tetrahedro\n";
+
+        assert!(validate_stl("pieza.stl", valid_stl).is_ok());
+        assert!(validate_stl("PIEZA.STL", valid_stl).is_ok());
+        assert!(validate_stl("pieza.txt", valid_stl).is_err());
         assert!(validate_stl("pieza.stl", b"").is_err());
-        assert!(validate_stl("", b"solid x").is_err());
+        assert!(validate_stl("", valid_stl).is_err());
     }
 
     #[test]
