@@ -1,13 +1,31 @@
 mod api;
+mod format;
 mod json;
+
+use std::time::Duration;
 
 use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use web_sys::File;
 
+use api::{PrintFile, PrintRequest, SlicingStatus, UploadError};
+
 const MAPS_URL: &str = "https://www.google.com/maps/search/?api=1&query=Facultad+de+Ingenier%C3%ADa+UBA+Av.+Paseo+Col%C3%B3n+850+Buenos+Aires";
 const FORM_HASH: &str = "#solicitar";
+const STAFF_HASH: &str = "#laboratorio";
+
+// Acceso provisorio del personal del laboratorio. OJO: se controla solo en el navegador
+// (cualquiera puede leer estos valores en el .wasm) y la API sigue abierta. Sirve para que
+// la página pública no muestre los datos, pero no protege nada: hace falta autenticación
+// en el backend para eso.
+const STAFF_USER: &str = "LMAFIUBA";
+const STAFF_PASSWORD: &str = "123456";
+
+/// Cada cuánto se vuelve a pedir la lista mientras haya algún G-code generándose.
+const POLL_INTERVAL: Duration = Duration::from_secs(5);
+/// El mensaje del slicer puede ser toda la ayuda de PrusaSlicer: se muestra solo el principio.
+const MAX_SLICING_ERROR_CHARS: usize = 200;
 
 fn main() {
     leptos::mount::mount_to_body(App);
@@ -17,20 +35,24 @@ fn main() {
 enum Page {
     Home,
     Form,
+    Staff,
 }
 
 fn current_page() -> Page {
     let hash = window().location().hash().unwrap_or_default();
-    if hash == FORM_HASH {
-        Page::Form
-    } else {
-        Page::Home
+    match hash.as_str() {
+        FORM_HASH => Page::Form,
+        STAFF_HASH => Page::Staff,
+        _ => Page::Home,
     }
 }
 
 #[component]
 fn App() -> impl IntoView {
     let page = RwSignal::new(current_page());
+    // Vive en App y no en la página del laboratorio para que la sesión siga abierta
+    // si se va al inicio y se vuelve. Al recargar la página se pierde.
+    let logged_in = RwSignal::new(false);
 
     let _ = window_event_listener(leptos::ev::hashchange, move |_| {
         page.set(current_page());
@@ -65,9 +87,13 @@ fn App() -> impl IntoView {
         {move || match page.get() {
             Page::Home => view! { <Home /> }.into_any(),
             Page::Form => view! { <RequestPage /> }.into_any(),
+            Page::Staff => view! { <StaffPage logged_in=logged_in /> }.into_any(),
         }}
 
-        <footer>"Facultad de Ingeniería · Universidad de Buenos Aires"</footer>
+        <footer>
+            "Facultad de Ingeniería · Universidad de Buenos Aires"
+            <a class="staff-link" href=STAFF_HASH>"Acceso del laboratorio"</a>
+        </footer>
     }
 }
 
@@ -248,10 +274,9 @@ fn NewRequestForm() -> impl IntoView {
                         }
                         file_name.set(None);
                     }
-                    Err(message) => error.set(Some(format!(
-                        "La solicitud #{} se creó sin archivo: {}",
-                        created.id, message
-                    ))),
+                    Err(upload_error) => {
+                        error.set(Some(upload_error_text(created.id, &upload_error)))
+                    }
                 },
                 Err(message) => error.set(Some(message)),
             }
@@ -323,10 +348,311 @@ fn NewRequestForm() -> impl IntoView {
     }
 }
 
+/// El texto que ve el usuario cuando falla la subida del STL.
+fn upload_error_text(print_request_id: i64, error: &UploadError) -> String {
+    match error {
+        // La solicitud ya tenía un archivo: decir "se creó sin archivo" sería falso.
+        UploadError::AlreadyHasFile(message) => {
+            format!("No se subió el archivo: {}.", message)
+        }
+        UploadError::Failed(message) => format!(
+            "La solicitud #{} se creó sin archivo: {}",
+            print_request_id, message
+        ),
+    }
+}
+
 fn selected_file(input: &NodeRef<html::Input>) -> Result<File, String> {
     input
         .get_untracked()
         .and_then(|input| input.files())
         .and_then(|files| files.get(0))
         .ok_or("Elegí un archivo STL.".to_string())
+}
+
+fn valid_credentials(user: &str, password: &str) -> bool {
+    user == STAFF_USER && password == STAFF_PASSWORD
+}
+
+#[component]
+fn StaffPage(logged_in: RwSignal<bool>) -> impl IntoView {
+    view! {
+        <main class="staff">
+            <a class="back" href="#">"← Volver"</a>
+            {move || {
+                if logged_in.get() {
+                    view! {
+                        <section class="intro staff-header">
+                            <h1>"Solicitudes recibidas"</h1>
+                            <button class="link-button" on:click=move |_| logged_in.set(false)>
+                                "Cerrar sesión"
+                            </button>
+                        </section>
+                        <RequestList />
+                    }
+                    .into_any()
+                } else {
+                    view! { <LoginForm logged_in=logged_in /> }.into_any()
+                }
+            }}
+        </main>
+    }
+}
+
+#[component]
+fn LoginForm(logged_in: RwSignal<bool>) -> impl IntoView {
+    let user = RwSignal::new(String::new());
+    let password = RwSignal::new(String::new());
+    let error = RwSignal::new(None::<String>);
+
+    let on_submit = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        if valid_credentials(&user.get_untracked(), &password.get_untracked()) {
+            logged_in.set(true);
+        } else {
+            error.set(Some("Usuario o contraseña incorrectos.".to_string()));
+            password.set(String::new());
+        }
+    };
+
+    view! {
+        <section class="intro">
+            <h1>"Acceso del laboratorio"</h1>
+            <p>"Solo para el personal del laboratorio."</p>
+        </section>
+        <form class="card login" on:submit=on_submit>
+            <div class="field">
+                <label for="user">"Usuario"</label>
+                <input id="user" type="text" required autocomplete="username" bind:value=user />
+            </div>
+            <div class="field">
+                <label for="password">"Contraseña"</label>
+                <input
+                    id="password"
+                    type="password"
+                    required
+                    autocomplete="current-password"
+                    bind:value=password
+                />
+            </div>
+            {move || error.get().map(|message| view! { <p class="message error">{message}</p> })}
+            <button class="button" type="submit">"Ingresar"</button>
+        </form>
+    }
+}
+
+#[component]
+fn RequestList() -> impl IntoView {
+    // None mientras llega la primera respuesta.
+    let print_requests = RwSignal::new(None::<Vec<PrintRequest>>);
+    let error = RwSignal::new(None::<String>);
+    // El temporizador de la próxima recarga, si hay una programada. Se guarda para
+    // cancelarlo cuando la lista deja de mostrarse (por ejemplo, al cerrar sesión).
+    let next_reload = StoredValue::new(None::<TimeoutHandle>);
+
+    // El bloque de abajo solo depende de esto, y no de toda la lista: así el <For> no se
+    // vuelve a crear entero en cada recarga y solo se redibujan las tarjetas que cambiaron.
+    let is_empty = Memo::new(move |_| print_requests.with(|list| list.as_ref().map(Vec::is_empty)));
+
+    load_requests(print_requests, error, next_reload);
+
+    // Leptos corre esto antes de liberar las señales del componente.
+    on_cleanup(move || {
+        if let Some(handle) = next_reload.try_update_value(Option::take).flatten() {
+            handle.clear();
+        }
+    });
+
+    view! {
+        {move || error.get().map(|message| view! { <p class="message error">{message}</p> })}
+        {move || match is_empty.get() {
+            None => view! { <p class="empty">"Cargando solicitudes..."</p> }.into_any(),
+            Some(true) => view! { <p class="empty">"Todavía no hay solicitudes."</p> }.into_any(),
+            Some(false) => view! {
+                <div class="request-list">
+                    <For
+                        each=move || print_requests.get().unwrap_or_default()
+                        // La clave incluye el estado: si cambia, la tarjeta se vuelve a dibujar.
+                        key=|request| (request.id, request.file.as_ref().map(|file| file.slicing_status))
+                        children=|request| view! { <RequestCard request=request /> }
+                    />
+                </div>
+            }
+            .into_any(),
+        }}
+    }
+}
+
+/// Pide la lista al backend y, si queda algún G-code generándose, programa la próxima
+/// recarga con un `set_timeout`. Cada recarga programa como mucho una siguiente, y recién
+/// cuando terminó la anterior, así que nunca hay dos temporizadores ni dos pedidos a la vez.
+fn load_requests(
+    print_requests: RwSignal<Option<Vec<PrintRequest>>>,
+    error: RwSignal<Option<String>>,
+    next_reload: StoredValue<Option<TimeoutHandle>>,
+) {
+    spawn_local(async move {
+        match api::list_print_requests().await {
+            Ok(list) => {
+                error.set(None);
+                print_requests.set(Some(list));
+            }
+            Err(message) => error.set(Some(message)),
+        }
+
+        // Si la lista se dejó de mostrar mientras se esperaba la respuesta, la señal ya no
+        // existe y no se programa nada. Si el pedido falló, se decide con la lista anterior,
+        // así un error de red pasajero no corta la actualización.
+        let Some(pending) = print_requests
+            .try_with_untracked(|list| list.as_deref().is_some_and(has_pending_slicing))
+        else {
+            return;
+        };
+        if let Some(old) = next_reload.try_update_value(Option::take).flatten() {
+            old.clear();
+        }
+        if pending {
+            let handle = set_timeout_with_handle(
+                move || load_requests(print_requests, error, next_reload),
+                POLL_INTERVAL,
+            );
+            next_reload.try_set_value(handle.ok());
+        }
+    });
+}
+
+fn has_pending_slicing(print_requests: &[PrintRequest]) -> bool {
+    print_requests.iter().any(|request| {
+        request
+            .file
+            .as_ref()
+            .is_some_and(|file| file.slicing_status == SlicingStatus::Pending)
+    })
+}
+
+#[component]
+fn RequestCard(request: PrintRequest) -> impl IntoView {
+    let mailto = format!("mailto:{}", request.email);
+    view! {
+        <article class="card request-card">
+            <h3>{format!("#{} · {}", request.id, request.name)}</h3>
+            <div class="request-meta">
+                <a href=mailto>{request.email}</a>
+                " · "
+                {request.created_at}
+            </div>
+            <p class="request-description">{request.description}</p>
+            <FileStatus print_request_id=request.id file=request.file />
+        </article>
+    }
+}
+
+#[component]
+fn FileStatus(print_request_id: i64, file: Option<PrintFile>) -> impl IntoView {
+    let Some(file) = file else {
+        return view! { <div class="file-status file-none">"Sin archivo STL"</div> }.into_any();
+    };
+
+    // Arriba va el estado del G-code y abajo el STL original, que se puede bajar
+    // apenas se sube, aunque el G-code todavía se esté generando o haya fallado.
+    let gcode = match file.slicing_status {
+        SlicingStatus::Pending => view! {
+            <div class="file-status file-pending">
+                <span>"Generando G-code…"</span>
+            </div>
+        }
+        .into_any(),
+        SlicingStatus::Done => view! {
+            <div class="file-status file-done">
+                <span class="file-name">"G-code listo"</span>
+                // Enlace común: el navegador hace la descarga con el nombre que manda el backend.
+                <a class="download" href=api::gcode_url(print_request_id) download>
+                    "Descargar G-code"
+                </a>
+            </div>
+        }
+        .into_any(),
+        SlicingStatus::Error => {
+            let message = file
+                .slicing_error
+                .map(|message| format::shorten(&message, MAX_SLICING_ERROR_CHARS));
+            view! {
+                <div class="file-status file-error">
+                    <span class="file-name">"No se pudo generar el G-code"</span>
+                    {message.map(|message| view! { <pre class="slicing-error">{message}</pre> })}
+                </div>
+            }
+            .into_any()
+        }
+    };
+
+    view! {
+        <div class="file-boxes">
+            {gcode}
+            <div class="file-status file-stl">
+                <span class="file-name">{file.file_name}</span>
+                <span>{format::megabytes(file.size_bytes)}</span>
+                <a class="download download-stl" href=api::stl_url(print_request_id) download>
+                    "Descargar STL"
+                </a>
+            </div>
+        </div>
+    }
+    .into_any()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request_with_status(id: i64, status: Option<SlicingStatus>) -> PrintRequest {
+        PrintRequest {
+            id,
+            name: "Ana".to_string(),
+            email: "ana@fi.uba.ar".to_string(),
+            description: "Engranaje".to_string(),
+            created_at: "2026-10-25 03:08:19".to_string(),
+            file: status.map(|slicing_status| PrintFile {
+                id,
+                file_name: "pieza.stl".to_string(),
+                size_bytes: 10,
+                slicing_status,
+                slicing_error: None,
+            }),
+        }
+    }
+
+    #[test]
+    fn test_has_pending_slicing() {
+        let done = request_with_status(1, Some(SlicingStatus::Done));
+        let without_file = request_with_status(2, None);
+        let pending = request_with_status(3, Some(SlicingStatus::Pending));
+
+        assert!(!has_pending_slicing(&[]));
+        assert!(!has_pending_slicing(&[done.clone(), without_file.clone()]));
+        assert!(has_pending_slicing(&[done, without_file, pending]));
+    }
+
+    #[test]
+    fn test_upload_error_text() {
+        assert_eq!(
+            upload_error_text(
+                3,
+                &UploadError::AlreadyHasFile("la solicitud 3 ya tiene un archivo STL".to_string())
+            ),
+            "No se subió el archivo: la solicitud 3 ya tiene un archivo STL."
+        );
+        assert_eq!(
+            upload_error_text(3, &UploadError::Failed("el archivo está vacío".to_string())),
+            "La solicitud #3 se creó sin archivo: el archivo está vacío"
+        );
+    }
+
+    #[test]
+    fn test_valid_credentials() {
+        assert!(valid_credentials("LMAFIUBA", "123456"));
+        assert!(!valid_credentials("lmafiuba", "123456"));
+        assert!(!valid_credentials("LMAFIUBA", "1234567"));
+        assert!(!valid_credentials("", ""));
+    }
 }

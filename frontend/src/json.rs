@@ -32,6 +32,17 @@ impl JsonValue {
             _ => None,
         }
     }
+
+    pub fn as_array(&self) -> Option<&[JsonValue]> {
+        match self {
+            JsonValue::Array(items) => Some(items),
+            _ => None,
+        }
+    }
+
+    pub fn is_null(&self) -> bool {
+        matches!(self, JsonValue::Null)
+    }
 }
 
 pub fn parse(text: &str) -> Result<JsonValue, String> {
@@ -223,6 +234,17 @@ mod tests {
             parse(r#""aA""#).unwrap(),
             JsonValue::String("aA".to_string())
         );
+    }
+
+    #[test]
+    fn test_as_array_and_is_null() {
+        let value = parse(r#"[1, null, "a"]"#).unwrap();
+        let items = value.as_array().unwrap();
+        assert_eq!(items.len(), 3);
+        assert!(!items[0].is_null());
+        assert!(items[1].is_null());
+        assert!(!items[2].is_null());
+        assert_eq!(items[2].as_array(), None);
     }
 
     #[test]

@@ -26,7 +26,7 @@ impl Server {
 
     pub fn listen<F>(&self, handler: F) -> io::Result<()>
     where
-        F: Fn(Vec<u8>) -> String + Send + Sync + 'static,
+        F: Fn(Vec<u8>) -> Vec<u8> + Send + Sync + 'static,
     {
         let handler = Arc::new(handler);
 
@@ -52,7 +52,7 @@ impl Server {
 
 fn handle_client<F>(mut stream: TcpStream, handler: &F) -> io::Result<()>
 where
-    F: Fn(Vec<u8>) -> String,
+    F: Fn(Vec<u8>) -> Vec<u8>,
 {
     stream.set_read_timeout(Some(READ_TIMEOUT))?;
 
@@ -63,7 +63,7 @@ where
 
     let response = handler(request);
 
-    stream.write_all(response.as_bytes())?;
+    stream.write_all(&response)?;
     stream.flush()?;
     Ok(())
 }
@@ -189,7 +189,7 @@ mod tests {
         let address = server.local_addr().unwrap();
         thread::spawn(move || {
             let _ = server
-                .listen(|_request| "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_string());
+                .listen(|_request| b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec());
         });
 
         let mut slow_client = TcpStream::connect(address).unwrap();

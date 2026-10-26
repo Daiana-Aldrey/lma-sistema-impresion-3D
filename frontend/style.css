@@ -318,6 +318,78 @@ footer {
   font-size: 0.8rem;
   padding: 1.5rem 1rem 2rem;
 }
+.staff-link {
+  display: block;
+  margin-top: 0.35rem;
+  color: var(--muted);
+}
+
+/* ---------- Página del laboratorio ---------- */
+
+.login { max-width: 420px; }
+.staff-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+.link-button {
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--fiuba-blue-dark);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.link-button:hover { text-decoration: underline; }
+.empty { color: var(--muted); }
+
+.request-list { display: flex; flex-direction: column; gap: 0.75rem; }
+.request-card h3 { margin: 0 0 0.2rem; font-size: 1.05rem; }
+.request-meta { color: var(--muted); font-size: 0.85rem; }
+.request-meta a { color: var(--fiuba-blue-dark); }
+.request-description { margin: 0.6rem 0 0.9rem; white-space: pre-wrap; }
+
+/* Estado del archivo: una franja con el color de cada estado a la izquierda */
+.file-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.9rem;
+  padding: 0.6rem 0.8rem;
+  border-radius: 8px;
+  border-left: 4px solid var(--line);
+  font-size: 0.9rem;
+}
+.file-name { font-weight: 600; word-break: break-all; }
+.file-none { color: var(--muted); background: #f5f7f9; }
+.file-pending { color: #7a4d00; background: #fff4db; border-left-color: #f0a500; }
+.file-done { color: #14532d; background: #dcfce7; border-left-color: #22a35a; }
+.file-error { color: #9b1c1c; background: #fde8e8; border-left-color: #d93025; }
+.file-stl { color: var(--fiuba-blue-dark); background: var(--fiuba-blue-soft); border-left-color: var(--fiuba-blue); }
+.file-boxes { display: flex; flex-direction: column; gap: 0.5rem; }
+.download {
+  margin-left: auto;
+  padding: 0.35rem 0.8rem;
+  border-radius: 8px;
+  background: #22a35a;
+  color: white;
+  font-weight: 600;
+  text-decoration: none;
+}
+.download:hover { background: #1b8549; }
+.download-stl { background: var(--fiuba-blue); }
+.download-stl:hover { background: var(--fiuba-blue-dark); }
+.slicing-error {
+  flex-basis: 100%;
+  margin: 0;
+  font-family: ui-monospace, monospace;
+  font-size: 0.8rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 
 @media (max-width: 820px) {
   .hero-inner { grid-template-columns: 1fr; padding: 3rem 1.25rem; gap: 2rem; }

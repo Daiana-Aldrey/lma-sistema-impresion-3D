@@ -22,9 +22,10 @@ fn row_to_print_request(
     }
 }
 
-type StlFileRow = (i64, i64, String, i64, String);
+type StlFileRow = (i64, i64, String, i64, String, String, Option<String>);
+
 fn row_to_stl_file(
-    (id, print_request_id, file_name, size_bytes, created_at): StlFileRow,
+    (id, print_request_id, file_name, size_bytes, created_at, slicing_status, slicing_error): StlFileRow,
 ) -> StlFile {
     StlFile {
         id,
@@ -32,6 +33,8 @@ fn row_to_stl_file(
         file_name,
         size_bytes,
         created_at,
+        slicing_status,
+        slicing_error,
     }
 }
 
@@ -116,7 +119,8 @@ impl Database {
         let row: StlFileRow = self.runtime.block_on(
             sqlx::query_as(
                 "INSERT INTO print_files (print_request_id, file_name, stl) VALUES (?, ?, ?) \
-                    RETURNING id, print_request_id, file_name, length(stl), created_at",
+                RETURNING id, print_request_id, file_name, length(stl), created_at, \
+                slicing_status, slicing_error",
             )
             .bind(print_request_id)
             .bind(file_name)
@@ -170,14 +174,40 @@ impl Database {
         )?;
         Ok(rows.into_iter().map(|(id,)| id).collect())
     }
+
+    pub fn get_file(&self, print_request_id: i64) -> Result<Option<StlFile>, ApplicationError> {
+        let row: Option<StlFileRow> = self.runtime.block_on(
+            sqlx::query_as(
+                "SELECT id, print_request_id, file_name, length(stl), created_at, \
+                        slicing_status, slicing_error \
+                 FROM print_files WHERE print_request_id = ?",
+            )
+            .bind(print_request_id)
+            .fetch_optional(&self.pool),
+        )?;
+        Ok(row.map(row_to_stl_file))
+    }
+
+    pub fn get_gcode(&self, file_id: i64) -> Result<Option<String>, ApplicationError> {
+        let row: Option<(Option<String>,)> = self.runtime.block_on(
+            sqlx::query_as("SELECT gcode FROM print_files WHERE id = ?")
+                .bind(file_id)
+                .fetch_optional(&self.pool),
+        )?;
+        Ok(row.and_then(|(gcode,)| gcode))
+    }
 }
 
+/// Ayudas para los tests de este módulo y de los que usan la base (como `api`).
 #[cfg(test)]
-mod tests {
-    use super::*;
+pub mod test_support {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    fn test_database() -> Database {
+    use super::Database;
+    use crate::print_request::{NewPrintRequest, PrintRequest};
+
+    /// Una base nueva y vacía en un archivo temporal, distinta para cada test.
+    pub fn test_database() -> Database {
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
         let number = COUNTER.fetch_add(1, Ordering::SeqCst);
         let path =
@@ -185,6 +215,22 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         Database::connect(&format!("sqlite://{}", path.display())).unwrap()
     }
+
+    pub fn create_test_request(database: &Database) -> PrintRequest {
+        database
+            .create_print_request(&NewPrintRequest {
+                name: "Ana".to_string(),
+                email: "ana@fi.uba.ar".to_string(),
+                description: "Engranaje".to_string(),
+            })
+            .unwrap()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::{create_test_request, test_database};
+    use super::*;
 
     #[test]
     fn test_connect_creates_database_and_tables() {
@@ -221,13 +267,7 @@ mod tests {
     #[test]
     fn test_save_stl() {
         let database = test_database();
-        let request = database
-            .create_print_request(&NewPrintRequest {
-                name: "Ana".to_string(),
-                email: "ana@fi.uba.ar".to_string(),
-                description: "Engranaje".to_string(),
-            })
-            .unwrap();
+        let request = create_test_request(&database);
 
         assert!(database.print_request_exists(request.id).unwrap());
         assert!(!database.print_request_exists(9999).unwrap());
@@ -238,6 +278,21 @@ mod tests {
         assert_eq!(saved.print_request_id, request.id);
         assert_eq!(saved.file_name, "pieza.stl");
         assert_eq!(saved.size_bytes, 7);
+    }
+
+    #[test]
+    fn test_save_stl_twice_for_same_request_fails() {
+        let database = test_database();
+        let request = create_test_request(&database);
+
+        database
+            .save_stl(request.id, "uno.stl", b"solid uno")
+            .unwrap();
+        assert!(
+            database
+                .save_stl(request.id, "dos.stl", b"solid dos")
+                .is_err()
+        );
     }
 
     fn slicing_status(database: &Database, file_id: i64) -> (String, Option<String>) {
@@ -256,18 +311,14 @@ mod tests {
     #[test]
     fn test_slicing_flow() {
         let database = test_database();
-        let request = database
-            .create_print_request(&NewPrintRequest {
-                name: "Ana".to_string(),
-                email: "ana@fi.uba.ar".to_string(),
-                description: "Engranaje".to_string(),
-            })
-            .unwrap();
+        // Cada solicitud tiene como máximo un archivo, así que se usan dos.
+        let first_request = create_test_request(&database);
+        let second_request = create_test_request(&database);
         let first = database
-            .save_stl(request.id, "uno.stl", b"solid uno")
+            .save_stl(first_request.id, "uno.stl", b"solid uno")
             .unwrap();
         let second = database
-            .save_stl(request.id, "dos.stl", b"solid dos")
+            .save_stl(second_request.id, "dos.stl", b"solid dos")
             .unwrap();
 
         assert_eq!(
@@ -293,6 +344,28 @@ mod tests {
         assert_eq!(
             slicing_status(&database, second.id),
             ("error".to_string(), Some("el slicer falló".to_string()))
+        );
+    }
+
+    #[test]
+    fn test_get_file_and_gcode() {
+        let database = test_database();
+        let request = create_test_request(&database);
+
+        assert_eq!(database.get_file(request.id).unwrap(), None);
+
+        let saved = database
+            .save_stl(request.id, "pieza.stl", b"solid a")
+            .unwrap();
+        let file = database.get_file(request.id).unwrap().unwrap();
+        assert_eq!(file, saved);
+        assert_eq!(file.slicing_status, "pending");
+        assert_eq!(database.get_gcode(saved.id).unwrap(), None);
+
+        database.save_gcode(saved.id, "G1 X10").unwrap();
+        assert_eq!(
+            database.get_gcode(saved.id).unwrap(),
+            Some("G1 X10".to_string())
         );
     }
 }

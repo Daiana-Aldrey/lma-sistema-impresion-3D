@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use crate::aplication_error::ApplicationError;
 use crate::server::http::json_escape;
+use crate::stl_file::StlFile;
 
 const MAX_NAME: usize = 100;
 const MAX_EMAIL: usize = 254;
@@ -18,8 +19,20 @@ pub struct PrintRequest {
 
 impl PrintRequest {
     pub fn to_json(&self) -> String {
+        format!("{{{}}}", self.json_fields())
+    }
+
+    pub fn to_json_with_file(&self, file: Option<&StlFile>) -> String {
+        let file_json = match file {
+            Some(file) => file.to_json(),
+            None => "null".to_string(),
+        };
+        format!("{{{},\"file\":{}}}", self.json_fields(), file_json)
+    }
+
+    fn json_fields(&self) -> String {
         format!(
-            "{{\"id\":{},\"name\":\"{}\",\"email\":\"{}\",\"description\":\"{}\",\"created_at\":\"{}\"}}",
+            "\"id\":{},\"name\":\"{}\",\"email\":\"{}\",\"description\":\"{}\",\"created_at\":\"{}\"",
             self.id,
             json_escape(&self.name),
             json_escape(&self.email),
@@ -29,8 +42,11 @@ impl PrintRequest {
     }
 }
 
-pub fn print_requests_to_json(print_requests: &[PrintRequest]) -> String {
-    let items: Vec<String> = print_requests.iter().map(PrintRequest::to_json).collect();
+pub fn print_requests_to_json(items: &[(PrintRequest, Option<StlFile>)]) -> String {
+    let items: Vec<String> = items
+        .iter()
+        .map(|(request, file)| request.to_json_with_file(file.as_ref()))
+        .collect();
     format!("[{}]", items.join(","))
 }
 
