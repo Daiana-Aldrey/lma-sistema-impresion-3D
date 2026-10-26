@@ -6,10 +6,9 @@ services:
       HOST: 0.0.0.0
       PORT: 8080
       DATABASE_URL: sqlite:///app/data/lma.db
+      SLICER_PROGRAM: prusa-slicer
+      SLICER_PROFILE: /app/slicer/config.ini
     ports:
       - "${APP_PORT:-8080}:8080"
     volumes:
-      - lma-data:/app/data
-
-volumes:
-  lma-data:
+      - ./data:/app/data

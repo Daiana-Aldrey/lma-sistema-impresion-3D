@@ -42,6 +42,7 @@ Probado en **Ubuntu 24.04**.
 | Rust (`rustc` y `cargo`) | Compilar el backend y el frontend | Sí |
 | Target `wasm32-unknown-unknown` | Compilar el frontend para el navegador | Sí |
 | Trunk | Compilar y servir el frontend | Sí |
+| PrusaSlicer | Generar el G-code a partir de los archivos STL | Sí, si el backend se ejecuta con `cargo run` (la imagen de Docker ya lo incluye) |
 | Docker y Docker Compose | Ejecutar el backend en un contenedor | No (alternativa a `cargo run`) |
 | `sqlite3` | Consultar la base de datos a mano | No |
 
@@ -74,6 +75,34 @@ cargo install --locked trunk
 ```
 
 La instalación de Trunk tarda varios minutos, porque se compila desde el código fuente.
+
+### PrusaSlicer (slicer)
+
+El backend ejecuta `prusa-slicer` por línea de comandos para convertir cada STL subido en G-code, usando el perfil `slicer/config.ini`. Si se usa `cargo run`, tiene que estar instalado en la máquina:
+
+```bash
+sudo apt update
+sudo apt install prusa-slicer
+```
+
+Verificar que quedó disponible en la terminal:
+
+```bash
+prusa-slicer --help | head -1
+```
+
+Debe mostrar algo como `PrusaSlicer-2.7.2 ...`.
+
+Para comprobar que el perfil funciona, se puede generar un G-code a mano con cualquier STL:
+
+```bash
+prusa-slicer --export-gcode --load slicer/config.ini --output /tmp/prueba.gcode modelo.stl
+```
+
+> Si PrusaSlicer se instaló de otra forma (por ejemplo, AppImage), indicar la ruta del ejecutable con la variable `SLICER_PROGRAM` (ver [Configuración](#7-configuración)):
+> `SLICER_PROGRAM=/ruta/a/PrusaSlicer.AppImage cargo run`
+>
+> Con Docker no hace falta instalarlo: la imagen ya lo trae.
 
 ### Docker (opcional)
 
@@ -213,6 +242,9 @@ curl http://localhost:8080/api/v1/health
 # Backend (desde la raíz)
 cargo test
 
+# Tests del slicer que necesitan PrusaSlicer instalado
+cargo test -- --ignored
+
 # Frontend: lector de JSON, codificación de formularios y manejo de errores
 cd frontend
 cargo test
@@ -265,6 +297,8 @@ El backend se configura con variables de entorno. Todas tienen un valor por defe
 | `HOST` | `0.0.0.0` | Dirección en la que escucha el servidor |
 | `PORT` | `8080` | Puerto del servidor |
 | `DATABASE_URL` | `sqlite://lma.db` | Ubicación del archivo de la base |
+| `SLICER_PROGRAM` | `prusa-slicer` | Programa que se ejecuta para generar el G-code |
+| `SLICER_PROFILE` | `slicer/config.ini` | Perfil de impresión que se le pasa al slicer |
 
 Ejemplo: `PORT=9000 cargo run`
 
@@ -329,6 +363,9 @@ Otro programa usa el puerto 8080; por ejemplo, un `cargo run` que quedó abierto
 ```bash
 sudo ss -ltnp | grep 8080
 ```
+
+**El G-code no se genera y el log muestra `no se pudo ejecutar 'prusa-slicer'`**
+PrusaSlicer no está instalado o no está en el `PATH`. Instalarlo con `sudo apt install prusa-slicer` (ver [Instalación](#prusaslicer-slicer)) o indicar la ruta con `SLICER_PROGRAM`. Los archivos que quedaron pendientes se vuelven a procesar al reiniciar el backend.
 
 **La página muestra "no se pudo conectar con el servidor"**
 El backend no está corriendo. Iniciarlo con `cargo run` en la raíz del proyecto.

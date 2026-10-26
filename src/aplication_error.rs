@@ -6,6 +6,7 @@ pub enum ApplicationError {
     NotFound(String),
     InternalServerError(String),
     BadRequest(String),
+    Conflict(String),
 }
 
 impl fmt::Display for ApplicationError {
@@ -19,6 +20,9 @@ impl fmt::Display for ApplicationError {
             }
             ApplicationError::BadRequest(reason) => {
                 write!(formatter, "Bad request: {}", reason)
+            }
+            ApplicationError::Conflict(reason) => {
+                write!(formatter, "Conflict: {}", reason)
             }
         }
     }

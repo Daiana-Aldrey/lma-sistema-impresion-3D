@@ -6,15 +6,21 @@ use crate::aplication_error::ApplicationError;
 pub struct Request {
     pub method: String,
     pub path: String,
-    pub body: String,
+    pub query: String,
+    pub body: Vec<u8>,
 }
 
 impl Request {
-    pub fn parse(raw_request: &str) -> Result<Self, ApplicationError> {
-        let (head, body) = raw_request
-            .split_once("\r\n\r\n")
-            .unwrap_or((raw_request, ""));
+    pub fn parse(raw_request: &[u8]) -> Result<Self, ApplicationError> {
+        let header_end = raw_request
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n");
+        let (head, body): (&[u8], &[u8]) = match header_end {
+            Some(position) => (&raw_request[..position], &raw_request[position + 4..]),
+            None => (raw_request, &[]),
+        };
 
+        let head = String::from_utf8_lossy(head);
         let request_line = head.lines().next().unwrap_or("");
         let mut parts = request_line.split_whitespace();
         let method = parts.next().unwrap_or("");
@@ -26,12 +32,13 @@ impl Request {
             ));
         }
 
-        let path = target.split('?').next().unwrap_or(target);
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
 
         Ok(Self {
             method: method.to_string(),
             path: path.to_string(),
-            body: body.to_string(),
+            query: query.to_string(),
+            body: body.to_vec(),
         })
     }
 }
@@ -58,6 +65,20 @@ pub fn json_error(status: u16, message: &str) -> String {
     )
 }
 
+/// Respuesta para descargar un archivo. El cuerpo son bytes y no texto porque
+/// un STL binario no es UTF-8 válido y se rompería al pasarlo por un String.
+pub fn file_response(content_type: &str, file_name: &str, body: &[u8]) -> Vec<u8> {
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Disposition: attachment; filename=\"{}\"\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+        content_type,
+        file_name,
+        body.len()
+    );
+    let mut response = head.into_bytes();
+    response.extend_from_slice(body);
+    response
+}
+
 fn reason_phrase(status: u16) -> &'static str {
     match status {
         200 => "OK",
@@ -65,6 +86,7 @@ fn reason_phrase(status: u16) -> &'static str {
         400 => "Bad Request",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        409 => "Conflict",
         500 => "Internal Server Error",
         _ => "Unknown",
     }
@@ -136,16 +158,17 @@ mod tests {
 
     #[test]
     fn test_parse_request() {
-        let raw = "POST /api/v1/print-requests?x=1 HTTP/1.1\r\nHost: localhost\r\n\r\nname=Ana";
+        let raw = b"POST /api/v1/print-requests?x=1 HTTP/1.1\r\nHost: localhost\r\n\r\nname=Ana";
         let request = Request::parse(raw).unwrap();
         assert_eq!(request.method, "POST");
         assert_eq!(request.path, "/api/v1/print-requests");
-        assert_eq!(request.body, "name=Ana");
+        assert_eq!(request.query, "x=1");
+        assert_eq!(request.body, b"name=Ana");
     }
 
     #[test]
     fn test_parse_malformed_request() {
-        assert!(Request::parse("basura").is_err());
+        assert!(Request::parse(b"basura").is_err());
     }
 
     #[test]
@@ -176,5 +199,16 @@ mod tests {
         assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
         assert!(response.contains("Content-Length: 4\r\n"));
         assert!(response.ends_with("\r\n\r\nhola"));
+    }
+
+    #[test]
+    fn test_file_response_keeps_binary_body() {
+        let body = [0x00, 0xFF, 0x80, b'a'];
+        let response = file_response("model/stl", "pieza.stl", &body);
+        let head = String::from_utf8_lossy(&response[..response.len() - body.len()]);
+        assert!(head.contains("Content-Type: model/stl\r\n"));
+        assert!(head.contains("Content-Disposition: attachment; filename=\"pieza.stl\"\r\n"));
+        assert!(head.contains("Content-Length: 4\r\n"));
+        assert!(response.ends_with(&body));
     }
 }

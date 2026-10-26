@@ -1,7 +1,6 @@
 //! Lector de JSON mínimo, implementado con la biblioteca estándar
 //! (no podemos usar `serde`). Alcanza para leer las respuestas del backend.
 
-/// Un valor JSON cualquiera.
 #[derive(Debug, Clone, PartialEq)]
 pub enum JsonValue {
     Null,
@@ -9,12 +8,10 @@ pub enum JsonValue {
     Number(f64),
     String(String),
     Array(Vec<JsonValue>),
-    /// Los pares clave-valor, en el orden en que aparecen.
     Object(Vec<(String, JsonValue)>),
 }
 
 impl JsonValue {
-    /// Si es un objeto, devuelve el valor de la clave pedida.
     pub fn get(&self, key: &str) -> Option<&JsonValue> {
         match self {
             JsonValue::Object(pairs) => pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v),
@@ -42,11 +39,17 @@ impl JsonValue {
             _ => None,
         }
     }
+
+    pub fn is_null(&self) -> bool {
+        matches!(self, JsonValue::Null)
+    }
 }
 
-/// Interpreta un texto JSON completo.
 pub fn parse(text: &str) -> Result<JsonValue, String> {
-    let mut parser = Parser { chars: text.chars().collect(), position: 0 };
+    let mut parser = Parser {
+        chars: text.chars().collect(),
+        position: 0,
+    };
     let value = parser.parse_value()?;
     parser.skip_whitespace();
     if parser.position != parser.chars.len() {
@@ -107,7 +110,8 @@ impl Parser {
 
     fn parse_number(&mut self) -> Result<JsonValue, String> {
         let start = self.position;
-        while matches!(self.peek(), Some(c) if c.is_ascii_digit() || matches!(c, '-' | '+' | '.' | 'e' | 'E')) {
+        while matches!(self.peek(), Some(c) if c.is_ascii_digit() || matches!(c, '-' | '+' | '.' | 'e' | 'E'))
+        {
             self.position += 1;
         }
         let text: String = self.chars[start..self.position].iter().collect();
@@ -197,24 +201,50 @@ mod tests {
     fn test_parse_backend_list() {
         let text = r#"[{"id":1,"name":"Ana \"la\" ingeniera","email":"ana@fi.uba.ar","description":"línea 1\nlínea 2","created_at":"2026-10-11 12:00:00"}]"#;
         let value = parse(text).unwrap();
-        let first = &value.as_array().unwrap()[0];
+        let JsonValue::Array(items) = value else {
+            panic!("se esperaba una lista");
+        };
+        let first = &items[0];
         assert_eq!(first.get("id").unwrap().as_i64(), Some(1));
-        assert_eq!(first.get("name").unwrap().as_str(), Some("Ana \"la\" ingeniera"));
-        assert_eq!(first.get("description").unwrap().as_str(), Some("línea 1\nlínea 2"));
+        assert_eq!(
+            first.get("name").unwrap().as_str(),
+            Some("Ana \"la\" ingeniera")
+        );
+        assert_eq!(
+            first.get("description").unwrap().as_str(),
+            Some("línea 1\nlínea 2")
+        );
     }
 
     #[test]
     fn test_parse_empty_array_and_error_object() {
         assert_eq!(parse(" [ ] ").unwrap(), JsonValue::Array(vec![]));
         let error = parse(r#"{"error":"el email no es válido"}"#).unwrap();
-        assert_eq!(error.get("error").unwrap().as_str(), Some("el email no es válido"));
+        assert_eq!(
+            error.get("error").unwrap().as_str(),
+            Some("el email no es válido")
+        );
     }
 
     #[test]
     fn test_parse_literals_and_unicode_escape() {
         assert_eq!(parse("true").unwrap(), JsonValue::Bool(true));
         assert_eq!(parse("null").unwrap(), JsonValue::Null);
-        assert_eq!(parse(r#""aA""#).unwrap(), JsonValue::String("aA".to_string()));
+        assert_eq!(
+            parse(r#""aA""#).unwrap(),
+            JsonValue::String("aA".to_string())
+        );
+    }
+
+    #[test]
+    fn test_as_array_and_is_null() {
+        let value = parse(r#"[1, null, "a"]"#).unwrap();
+        let items = value.as_array().unwrap();
+        assert_eq!(items.len(), 3);
+        assert!(!items[0].is_null());
+        assert!(items[1].is_null());
+        assert!(!items[2].is_null());
+        assert_eq!(items[2].as_array(), None);
     }
 
     #[test]
