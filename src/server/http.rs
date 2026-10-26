@@ -65,6 +65,20 @@ pub fn json_error(status: u16, message: &str) -> String {
     )
 }
 
+/// Respuesta para descargar un archivo. El cuerpo son bytes y no texto porque
+/// un STL binario no es UTF-8 válido y se rompería al pasarlo por un String.
+pub fn file_response(content_type: &str, file_name: &str, body: &[u8]) -> Vec<u8> {
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Disposition: attachment; filename=\"{}\"\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+        content_type,
+        file_name,
+        body.len()
+    );
+    let mut response = head.into_bytes();
+    response.extend_from_slice(body);
+    response
+}
+
 fn reason_phrase(status: u16) -> &'static str {
     match status {
         200 => "OK",
@@ -72,6 +86,7 @@ fn reason_phrase(status: u16) -> &'static str {
         400 => "Bad Request",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        409 => "Conflict",
         500 => "Internal Server Error",
         _ => "Unknown",
     }
@@ -184,5 +199,16 @@ mod tests {
         assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
         assert!(response.contains("Content-Length: 4\r\n"));
         assert!(response.ends_with("\r\n\r\nhola"));
+    }
+
+    #[test]
+    fn test_file_response_keeps_binary_body() {
+        let body = [0x00, 0xFF, 0x80, b'a'];
+        let response = file_response("model/stl", "pieza.stl", &body);
+        let head = String::from_utf8_lossy(&response[..response.len() - body.len()]);
+        assert!(head.contains("Content-Type: model/stl\r\n"));
+        assert!(head.contains("Content-Disposition: attachment; filename=\"pieza.stl\"\r\n"));
+        assert!(head.contains("Content-Length: 4\r\n"));
+        assert!(response.ends_with(&body));
     }
 }
