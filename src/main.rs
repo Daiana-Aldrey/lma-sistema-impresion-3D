@@ -6,6 +6,7 @@ mod print_request;
 mod server;
 mod slicer;
 mod stl_file;
+mod validacion_stl;
 
 use std::sync::Arc;
 
