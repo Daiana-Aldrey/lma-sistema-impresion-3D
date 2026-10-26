@@ -2,6 +2,8 @@ pub use crate::domain::JobRequest;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
+// Orden de prioridades, en desuso por ahora, todos tienen la misma
+/*
 impl Ord for JobRequest {
     fn cmp(&self, other: &Self) -> Ordering {
         self.priority
@@ -15,6 +17,21 @@ impl Ord for JobRequest {
             .then_with(|| self.status.cmp(&other.status))
     }
 }
+*/
+// Todos con la misma prioridad
+impl Ord for JobRequest {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other.duration_minutes.cmp(&self.duration_minutes)
+            .then_with(|| other.ticket.id.cmp(&self.ticket.id))
+            .then_with(|| self.ticket.cmp(&other.ticket))
+            .then_with(|| self.gcode_path.cmp(&other.gcode_path))
+            .then_with(|| self.required_capacity_mm3.cmp(&other.required_capacity_mm3))
+            .then_with(|| self.required_material.cmp(&other.required_material))
+            .then_with(|| self.status.cmp(&other.status))
+    }
+}
+
+
 
 impl PartialOrd for JobRequest {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
