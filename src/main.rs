@@ -12,6 +12,7 @@ mod utils;
 mod slicer;
 >>>>>>> 7f0062e (integracion de slicer que genera g-code y lo guarda en la bdd)
 mod stl_file;
+mod validacion_stl;
 
 use std::sync::{Arc, Mutex};
 

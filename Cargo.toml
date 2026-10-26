@@ -14,3 +14,5 @@ sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio",
 
 # Entorno asíncrono, usado ÚNICAMENTE para ejecutar las consultas de sqlx.
 tokio = { version = "1", features = ["rt-multi-thread"] }
+
+stl_io = "0.10"
