@@ -1,14 +1,14 @@
 use chrono::Utc;
 use std::sync::{Arc, Mutex};
 
-use crate::aplication_error::ApplicationError;
-use crate::database::Database;
-use crate::domain::{JobRequest, JobStatus, Priority, PrinterStatus, Ticket};
-use crate::print_request::{print_requests_to_json, NewPrintRequest};
-use crate::scheduler::{Printer, Scheduler};
+use crate::db::Database;
+use crate::models::lma::{Printer, PrinterStatus, Ticket};
+use crate::models::scheduler::{JobRequest, JobStatus, Priority, Scheduler};
+use crate::print_request::{NewPrintRequest, print_requests_to_json};
 use crate::server::handle_health_check_request;
-use crate::server::http::{json_error, json_response, parse_form, Request};
-use crate::server::logger::log_error;
+use crate::server::http::{Request, json_error, json_response, parse_form};
+use crate::utils::error::ApplicationError;
+use crate::utils::logger::log_error;
 
 pub fn handle_request(
     raw_request: &str,
@@ -27,7 +27,7 @@ pub fn handle_request(
         ("POST", "/api/v1/print-requests") => create_print_request(&request, database, scheduler),
         ("GET", "/api/v1/print-requests") => list_print_requests(database),
         ("GET", "/api/v1/scheduler/status") => get_scheduler_status(scheduler),
-        
+
         // --- RUTAS DE IMPRESORAS NUEVAS ---
         ("POST", "/api/v1/printers") => create_printer(&request, scheduler),
 
@@ -42,7 +42,9 @@ pub fn handle_request(
                 if let Ok(printer_id) = id_str.parse::<i64>() {
                     update_printer_status(printer_id, &request, scheduler)
                 } else {
-                    Err(ApplicationError::BadRequest("ID de impresora inválido".to_string()))
+                    Err(ApplicationError::BadRequest(
+                        "ID de impresora inválido".to_string(),
+                    ))
                 }
             } else {
                 Err(ApplicationError::BadRequest("Ruta mal formada".to_string()))
@@ -94,7 +96,7 @@ fn create_print_request(
         let mut scheduler_lock = scheduler.lock().map_err(|_| {
             ApplicationError::InternalServerError("Error al acceder al Scheduler".to_string())
         })?;
-        scheduler_lock.queue.enqueue(job);
+        scheduler_lock.enqueue_job(job);
         scheduler_lock.dispatch_next_job(Utc::now());
     }
 
@@ -139,12 +141,8 @@ fn create_printer(
         .cloned()
         .unwrap_or_else(|| format!("Impresora {id}"));
 
-    let mut printer = Printer::new(id);
-    printer.name = name;
-
-    if let Some(cap) = form.get("max_capacity_mm3").and_then(|c| c.parse().ok()) {
-        printer.max_capacity_mm3 = Some(cap);
-    }
+    let max_capacity_mm3 = form.get("max_capacity_mm3").and_then(|c| c.parse().ok());
+    let printer = Printer::with_details(id, name, max_capacity_mm3);
 
     {
         let mut scheduler_lock = scheduler.lock().map_err(|_| {
@@ -166,9 +164,9 @@ fn update_printer_status(
 ) -> Result<String, ApplicationError> {
     let form = parse_form(&request.body);
 
-    let status_str = form.get("status").ok_or_else(|| {
-        ApplicationError::BadRequest("Falta el campo 'status'".to_string())
-    })?;
+    let status_str = form
+        .get("status")
+        .ok_or_else(|| ApplicationError::BadRequest("Falta el campo 'status'".to_string()))?;
 
     let new_status = match status_str.to_lowercase().as_str() {
         "available" => PrinterStatus::Available,
@@ -189,6 +187,8 @@ fn update_printer_status(
             "{\"message\":\"Estado de impresora actualizado\"}",
         ))
     } else {
-        Err(ApplicationError::NotFound("Impresora no encontrada".to_string()))
+        Err(ApplicationError::NotFound(
+            "Impresora no encontrada".to_string(),
+        ))
     }
 }

@@ -5,8 +5,8 @@ use sqlx::SqlitePool;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use tokio::runtime::Runtime;
 
-use crate::aplication_error::ApplicationError;
 use crate::print_request::{NewPrintRequest, PrintRequest};
+use crate::utils::error::ApplicationError;
 type PrintRequestRow = (i64, String, String, String, String);
 
 fn row_to_print_request(
@@ -115,7 +115,7 @@ mod tests {
     }
 
     #[test]
-    fn test_crear_y_list_print_requests() {
+    fn test_create_and_list_print_requests() {
         let database = test_database();
         let new_request = NewPrintRequest {
             name: "Ana".to_string(),

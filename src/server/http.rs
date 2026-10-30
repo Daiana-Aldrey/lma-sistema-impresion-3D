@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::aplication_error::ApplicationError;
+use crate::utils::error::ApplicationError;
 
 #[derive(Debug, PartialEq)]
 pub struct Request {

@@ -1,39 +1,5 @@
 use chrono::{DateTime, Datelike, Utc};
 
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
-pub enum PrinterStatus {
-    Available,
-    Busy,
-    AwaitingConfirmation,
-    Maintenance,
-    Offline,
-}
-
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
-#[allow(dead_code)]
-pub enum PrinterHealth {
-    Online,
-    Offline,
-    Fault,
-}
-
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
-pub enum Priority {
-    External,
-    Uba,
-    Fiuba,
-}
-
-impl Priority {
-    pub fn from_email(email: &str) -> Self {
-        match email.rsplit_once('@').map(|(_, domain)| domain) {
-            Some("fi.uba.ar" | "fiuba") => Priority::Fiuba,
-            Some("uba.ar") => Priority::Uba,
-            _ => Priority::External,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[allow(dead_code)]
 pub enum TicketStatus {
@@ -85,35 +51,10 @@ impl Ticket {
             created_at,
         }
     }
-}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-#[allow(dead_code)]
-pub enum JobStatus {
-    Pending,
-    Scheduled,
-    Printing,
-    Completed,
-    Cancelled,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct JobRequest {
-    pub ticket: Ticket,
-    pub priority: Priority,
-    pub duration_minutes: u32,
-    pub gcode_path: String,
-    pub required_capacity_mm3: Option<u64>,
-    pub required_material: Option<String>,
-    pub status: JobStatus,
-}
-
-#[derive(Clone, Copy)]
-#[allow(dead_code)]
-pub enum OperatorResponse {
-    Finished,
-    NeedsMoreTime { extra_minutes: u32 },
-    Failed,
+    pub fn set_status(&mut self, new_status: TicketStatus) {
+        self.status = new_status;
+    }
 }
 
 #[cfg(test)]
@@ -135,16 +76,28 @@ mod tests {
         );
 
         assert_eq!(ticket.label, "LMA-2026-10-00042");
+        assert_eq!(ticket.status, TicketStatus::Pending);
         assert_eq!(ticket.client_phone.as_deref(), Some("555-0100"));
         assert_eq!(ticket.stl_reference.as_deref(), Some("pieza.stl"));
     }
 
     #[test]
-    fn fiuba_priority_matches_exact_email_domain() {
-        assert_eq!(Priority::from_email("alumno@fi.uba.ar"), Priority::Fiuba);
-        assert_eq!(
-            Priority::from_email("alumno@otrafi.uba.ar"),
-            Priority::External
+    fn ticket_updates_status() {
+        let created_at = Utc.with_ymd_and_hms(2026, 10, 22, 12, 0, 0).unwrap();
+        let mut ticket = Ticket::new(
+            1,
+            "Juan".to_string(),
+            "juan@fi.uba.ar".to_string(),
+            None,
+            "Soporte".to_string(),
+            None,
+            created_at,
         );
+
+        ticket.set_status(TicketStatus::InProgress);
+        assert_eq!(ticket.status, TicketStatus::InProgress);
+
+        ticket.set_status(TicketStatus::Completed);
+        assert_eq!(ticket.status, TicketStatus::Completed);
     }
 }

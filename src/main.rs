@@ -1,21 +1,21 @@
 mod api;
-mod aplication_error;
 mod config;
-mod database;
+mod constants;
+mod db;
+mod models;
 mod print_request;
 mod server;
-mod domain;
-mod queque;
-mod scheduler;
+mod service;
+mod utils;
 
 use std::sync::{Arc, Mutex};
 
-use aplication_error::ApplicationError;
 use config::ServerConfiguration;
-use database::Database;
-use scheduler::{Printer, Scheduler};
-use server::logger::{LogLevel, Logger};
-use server::{Server, log_error, log_info};
+use db::Database;
+use models::lma::Printer;
+use models::scheduler::Scheduler;
+use server::Server;
+use utils::{ApplicationError, LogLevel, Logger, log_error, log_info};
 
 fn main() -> Result<(), ApplicationError> {
     Logger::init(LogLevel::Info);

@@ -34,7 +34,7 @@ mod test {
     use super::*;
 
     #[test]
-    fn test_healt_check_ok() {
+    fn test_health_check_ok() {
         let req = "GET /api/v1/health HTTP/1.1\r\nHost: localhost\r\n\r\n";
         let res = handle_health_check_request(req, || true);
 
@@ -44,7 +44,7 @@ mod test {
     }
 
     #[test]
-    fn test_healt_check_database_down() {
+    fn test_health_check_database_down() {
         let req = "GET /api/v1/health HTTP/1.1\r\nHost: localhost\r\n\r\n";
         let res = handle_health_check_request(req, || false);
 
@@ -52,7 +52,7 @@ mod test {
     }
 
     #[test]
-    fn test_healt_check_not_found() {
+    fn test_health_check_not_found() {
         let req = "GET /api/v1/invalid HTTP/1.1\r\nHost: localhost\r\n\r\n";
         let res = handle_health_check_request(req, || true);
 

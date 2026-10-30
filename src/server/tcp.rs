@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use crate::server::logger::log_error;
+use crate::utils::logger::log_error;
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_HEADER_SIZE: usize = 16 * 1024;
 const MAX_BODY_SIZE: usize = 10 * 1024 * 1024; // 10 MB

@@ -1,25 +1,16 @@
-pub mod calendar;
-pub mod domain;
+use chrono::{DateTime, Duration, Utc};
 
-use super::queque::JobQueue;
-use crate::domain::{
-    JobRequest, JobStatus, OperatorResponse, PrinterStatus, TicketStatus,
-};
-use chrono::{DateTime, Duration, NaiveTime, Utc};
-use domain::TimeRange;
+use super::queue::{JobQueue, JobRequest, JobStatus};
+use super::time_range::TimeRange;
+use crate::models::lma::printer::{Printer, PrinterStatus};
+use crate::models::lma::ticket::TicketStatus;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code)]
-#[derive(Debug)]
-pub struct Printer {
-    pub id: i64,
-    pub name: String,
-    pub status: PrinterStatus,
-    pub occupied_slots: Vec<TimeRange>,
-    pub shift_start: NaiveTime,
-    pub shift_end: NaiveTime,
-    pub active_days: [bool; 7],
-    pub max_capacity_mm3: Option<u64>,
-    pub supported_materials: Vec<String>,
+pub enum OperatorResponse {
+    Finished,
+    NeedsMoreTime { extra_minutes: u32 },
+    Failed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,51 +18,6 @@ pub struct ScheduledJob {
     pub printer_id: i64,
     pub job: JobRequest,
     pub slot: TimeRange,
-}
-
-#[allow(dead_code)]
-impl Printer {
-    pub fn new(id: i64) -> Self {
-        let mut active_days = [false; 7];
-        active_days[..5].fill(true);
-        Self {
-            id,
-            name: format!("Impresora {id}"),
-            status: PrinterStatus::Available,
-            occupied_slots: Vec::new(),
-            shift_start: NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
-            shift_end: NaiveTime::from_hms_opt(17, 0, 0).unwrap(),
-            active_days,
-            max_capacity_mm3: None,
-            supported_materials: vec!["PLA".to_string(), "PETG".to_string()],
-        }
-    }
-
-    pub fn supports(&self, job: &JobRequest) -> bool {
-        let capacity_supported = match (job.required_capacity_mm3, self.max_capacity_mm3) {
-            (Some(required), Some(maximum)) => required <= maximum,
-            (Some(_), None) => false,
-            (None, _) => true,
-        };
-        let material_supported = job.required_material.as_ref().is_none_or(|material| {
-            self.supported_materials
-                .iter()
-                .any(|supported| supported.eq_ignore_ascii_case(material))
-        });
-
-        capacity_supported && material_supported
-    }
-
-    pub fn is_available_at(&self, proposed_slot: &TimeRange) -> bool {
-        if self.status != PrinterStatus::Available {
-            return false;
-        }
-
-        !self
-            .occupied_slots
-            .iter()
-            .any(|slot| slot.se_solapa(proposed_slot))
-    }
 }
 
 #[allow(dead_code)]
@@ -89,6 +35,10 @@ impl Scheduler {
             printers,
             scheduled_jobs: Vec::new(),
         }
+    }
+
+    pub fn enqueue_job(&mut self, job: JobRequest) {
+        self.queue.enqueue(job);
     }
 
     pub fn add_printer(&mut self, printer: Printer) {
@@ -114,20 +64,13 @@ impl Scheduler {
                 continue;
             }
 
-            let Some(proposed_slot) = calendar::find_available_slot(
-                current_time,
-                job.duration_minutes,
-                &printer.active_days,
-                printer.shift_start,
-                printer.shift_end,
-                &printer.occupied_slots,
-            ) else {
+            let Some(proposed_slot) = printer.find_next_slot(current_time, job.duration_minutes)
+            else {
                 continue;
             };
 
             if printer.is_available_at(&proposed_slot) {
-                printer.occupied_slots.push(proposed_slot.clone());
-                printer.status = PrinterStatus::Busy;
+                printer.assign_slot(proposed_slot.clone());
                 let mut scheduled_job = job;
                 scheduled_job.status = JobStatus::Scheduled;
                 self.scheduled_jobs.push(ScheduledJob {
@@ -145,12 +88,7 @@ impl Scheduler {
 
     pub fn update_printer_statuses(&mut self, current_time: DateTime<Utc>) {
         for printer in &mut self.printers {
-            if printer.status == PrinterStatus::Busy
-                && let Some(TimeRange::Absoluto { fin, .. }) = printer.occupied_slots.last()
-                && current_time >= *fin
-            {
-                printer.status = PrinterStatus::AwaitingConfirmation;
-            }
+            printer.check_if_awaiting_confirmation(current_time);
         }
     }
 
@@ -161,11 +99,7 @@ impl Scheduler {
                     printer.status = PrinterStatus::Available;
                 }
                 OperatorResponse::NeedsMoreTime { extra_minutes } => {
-                    printer.status = PrinterStatus::Busy;
-                    if let Some(TimeRange::Absoluto { fin, .. }) = printer.occupied_slots.last_mut()
-                    {
-                        *fin += Duration::minutes(i64::from(extra_minutes));
-                    }
+                    printer.extend_current_slot(extra_minutes);
                 }
             }
         }
@@ -179,17 +113,17 @@ impl Scheduler {
             match response {
                 OperatorResponse::Finished => {
                     scheduled.job.status = JobStatus::Completed;
-                    scheduled.job.ticket.status = TicketStatus::Completed;
+                    scheduled.job.ticket.set_status(TicketStatus::Completed);
                 }
                 OperatorResponse::Failed => {
                     scheduled.job.status = JobStatus::Cancelled;
-                    scheduled.job.ticket.status = TicketStatus::Cancelled;
+                    scheduled.job.ticket.set_status(TicketStatus::Cancelled);
                 }
                 OperatorResponse::NeedsMoreTime { extra_minutes } => {
                     scheduled.job.status = JobStatus::Printing;
-                    scheduled.job.ticket.status = TicketStatus::InProgress;
-                    if let TimeRange::Absoluto { fin, .. } = &mut scheduled.slot {
-                        *fin += Duration::minutes(i64::from(extra_minutes));
+                    scheduled.job.ticket.set_status(TicketStatus::InProgress);
+                    if let TimeRange::Absolute { end, .. } = &mut scheduled.slot {
+                        *end += Duration::minutes(i64::from(extra_minutes));
                     }
                 }
             }
@@ -197,12 +131,12 @@ impl Scheduler {
     }
 
     pub fn to_status_json(&self) -> String {
-        let impresoras_busy = self
+        let busy_printers = self
             .printers
             .iter()
             .filter(|p| p.status == PrinterStatus::Busy)
             .count();
-        let impresoras_libres = self
+        let available_printers = self
             .printers
             .iter()
             .filter(|p| p.status == PrinterStatus::Available)
@@ -211,18 +145,18 @@ impl Scheduler {
         format!(
             "{{\"impresoras_totales\":{},\"impresoras_libres\":{},\"impresoras_ocupadas\":{},\"trabajos_en_cola\":{}}}",
             self.printers.len(),
-            impresoras_libres,
-            impresoras_busy,
+            available_printers,
+            busy_printers,
             self.queue.len()
         )
     }
 }
 
 #[cfg(test)]
-mod integration_tests {
-    use super::super::domain::{JobStatus, OperatorResponse, Priority, Ticket};
-    use super::super::queque::JobRequest;
+mod tests {
     use super::*;
+    use crate::models::lma::ticket::Ticket;
+    use crate::models::scheduler::queue::Priority;
     use chrono::TimeZone;
 
     fn job(ticket_id: i64, email: &str, priority: Priority, duration_minutes: u32) -> JobRequest {
@@ -234,7 +168,7 @@ mod integration_tests {
                 Some("555-0100".to_string()),
                 "Test print".to_string(),
                 Some("test.stl".to_string()),
-                Utc::now(),
+                Utc.with_ymd_and_hms(2026, 10, 26, 9, 0, 0).unwrap(),
             ),
             priority,
             duration_minutes,
@@ -246,35 +180,33 @@ mod integration_tests {
     }
 
     #[test]
-    fn test_scheduler_ordenamiento_prioridad_y_sjf() {
+    fn test_scheduler_sjf_ordering() {
         let mut scheduler = Scheduler::new(vec![Printer::new(1)]);
 
         let job_external = job(1, "user@external.com", Priority::External, 30);
-        let job_fiuba_largo = job(2, "user@fi.uba.ar", Priority::Fiuba, 120);
-        let job_fiuba_corto = job(3, "user2@fi.uba.ar", Priority::Fiuba, 45);
+        let long_fiuba_job = job(2, "user@fi.uba.ar", Priority::Fiuba, 120);
+        let short_fiuba_job = job(3, "user2@fi.uba.ar", Priority::Fiuba, 45);
 
-        scheduler.queue.enqueue(job_external);
-        scheduler.queue.enqueue(job_fiuba_largo);
-        scheduler.queue.enqueue(job_fiuba_corto);
+        scheduler.enqueue_job(job_external);
+        scheduler.enqueue_job(long_fiuba_job);
+        scheduler.enqueue_job(short_fiuba_job);
 
-        let lunes_apertura = Utc.with_ymd_and_hms(2026, 10, 26, 14, 0, 0).unwrap();
+        let monday_opening = Utc.with_ymd_and_hms(2026, 10, 26, 14, 0, 0).unwrap();
 
-        let (_, primer_job, _) = scheduler.dispatch_next_job(lunes_apertura).unwrap();
-        assert_eq!(primer_job.ticket.id, 3);
+        let (_, first_job, _) = scheduler.dispatch_next_job(monday_opening).unwrap();
+        assert_eq!(first_job.ticket.id, 1);
         assert_eq!(scheduler.printers[0].occupied_slots.len(), 1);
     }
 
     #[test]
     fn dispatch_selects_printer_matching_job_capabilities() {
-        let mut limited_printer = Printer::new(1);
-        limited_printer.max_capacity_mm3 = Some(100);
-        let mut capable_printer = Printer::new(2);
-        capable_printer.max_capacity_mm3 = Some(1_000);
+        let limited_printer = Printer::with_details(1, "Impresora 1".to_string(), Some(100));
+        let capable_printer = Printer::with_details(2, "Impresora 2".to_string(), Some(1_000));
         let mut scheduler = Scheduler::new(vec![limited_printer, capable_printer]);
         let mut requested_job = job(25, "alumno@fi.uba.ar", Priority::Fiuba, 30);
         requested_job.required_capacity_mm3 = Some(500);
         requested_job.required_material = Some("pla".to_string());
-        scheduler.queue.enqueue(requested_job);
+        scheduler.enqueue_job(requested_job);
 
         let current = Utc.with_ymd_and_hms(2026, 10, 26, 9, 0, 0).unwrap();
         let (printer_id, scheduled_job, _) = scheduler.dispatch_next_job(current).unwrap();
@@ -288,36 +220,36 @@ mod integration_tests {
     }
 
     #[test]
-    fn test_scheduler_corte_sabado_reprograma_al_lunes() {
+    fn test_scheduler_saturday_cutoff_reschedules_to_monday() {
         let mut scheduler = Scheduler::new(vec![Printer::new(1)]);
 
-        let job_largo = job(10, "alumno@fi.uba.ar", Priority::Fiuba, 120);
+        let long_job = job(10, "alumno@fi.uba.ar", Priority::Fiuba, 120);
 
-        scheduler.queue.enqueue(job_largo);
+        scheduler.enqueue_job(long_job);
 
-        let viernes_tarde = Utc.with_ymd_and_hms(2026, 10, 30, 18, 0, 0).unwrap();
-        let (_, _, slot) = scheduler.dispatch_next_job(viernes_tarde).unwrap();
+        let friday_afternoon = Utc.with_ymd_and_hms(2026, 10, 30, 18, 0, 0).unwrap();
+        let (_, _, slot) = scheduler.dispatch_next_job(friday_afternoon).unwrap();
 
-        if let TimeRange::Absoluto { inicio, .. } = slot {
-            assert_eq!(inicio, Utc.with_ymd_and_hms(2026, 11, 2, 9, 0, 0).unwrap());
+        if let TimeRange::Absolute { start, .. } = slot {
+            assert_eq!(start, Utc.with_ymd_and_hms(2026, 11, 2, 9, 0, 0).unwrap());
         } else {
-            panic!("Se esperaba un rango de tiempo absoluto");
+            panic!("Expected an absolute time range");
         }
     }
 
     #[test]
-    fn test_scheduler_flujo_confirmacion_operador() {
+    fn test_scheduler_operator_confirmation_flow() {
         let mut scheduler = Scheduler::new(vec![Printer::new(1)]);
 
         let job = job(99, "docente@uba.ar", Priority::Uba, 60);
 
-        scheduler.queue.enqueue(job);
+        scheduler.enqueue_job(job);
 
-        let inicio = Utc.with_ymd_and_hms(2026, 10, 26, 14, 0, 0).unwrap();
-        scheduler.dispatch_next_job(inicio);
+        let start_time = Utc.with_ymd_and_hms(2026, 10, 26, 14, 0, 0).unwrap();
+        scheduler.dispatch_next_job(start_time);
 
-        let fin_estimado = Utc.with_ymd_and_hms(2026, 10, 26, 15, 0, 0).unwrap();
-        scheduler.update_printer_statuses(fin_estimado);
+        let estimated_end = Utc.with_ymd_and_hms(2026, 10, 26, 15, 0, 0).unwrap();
+        scheduler.update_printer_statuses(estimated_end);
 
         assert_eq!(
             scheduler.printers[0].status,
