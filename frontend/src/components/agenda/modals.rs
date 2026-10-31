@@ -210,7 +210,7 @@ where
                         </div>
                         <div>
                             <h3 class="text-lg font-bold text-white">{printer.name.clone()}</h3>
-                            <p class="text-xs text-slate-400">"Actualizar Estado en Scheduler"</p>
+                            <p class="text-xs text-slate-400">"Actualizar Estado"</p>
                         </div>
                     </div>
                     <button
@@ -293,12 +293,6 @@ where
                         </div>
                     </div>
 
-                    <div class="bg-blue-50 p-3 rounded-lg border border-blue-100 text-xs text-blue-800 flex items-start gap-2">
-                        <i class="fa-solid fa-circle-info text-blue-500 mt-0.5"></i>
-                        <span>
-                            "Emite una petición HTTP " <code>"PATCH /api/v1/printers/{id}/status"</code> " con " <code>"status=..."</code> "."
-                        </span>
-                    </div>
                 </div>
 
                 <div class="bg-slate-50 px-6 py-4 border-t border-slate-200 flex justify-end space-x-2">
@@ -524,7 +518,7 @@ where
                         </div>
                         <div>
                             <label class="block text-xs font-bold text-slate-700 uppercase mb-1">
-                                "Email FIUBA"
+                                "Email"
                             </label>
                             <input
                                 type="email"

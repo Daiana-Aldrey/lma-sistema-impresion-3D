@@ -136,8 +136,8 @@ pub async fn fetch_backend_jobs() -> Result<Vec<ScheduledJob>, String> {
         
         let start_hour = if let Some(num) = item.get("start_hour").and_then(JsonValue::as_i64) {
             num as f64
-        } else if let Some(num_f) = item.get("start_hour").and_then(JsonValue::as_f64) {
-            num_f
+        } else if let Some(JsonValue::Number(num_f)) = item.get("start_hour") {
+            *num_f
         } else if let Some(start_str) = item.get("start").and_then(JsonValue::as_str) {
             if let Some((_, time_part)) = start_str.split_once('T') {
                 let parts: Vec<&str> = time_part.split(':').collect();
@@ -213,5 +213,71 @@ fn assign_job_color(priority: &str) -> String {
         "bg-indigo-100/90 hover:bg-indigo-100 border-indigo-400 text-indigo-900".to_string()
     } else {
         "bg-blue-100/90 hover:bg-blue-100 border-blue-400 text-blue-900".to_string()
+    }
+}
+
+// Actualiza el estado de una impresora en el backend.
+pub async fn send_printer_status(printer_id: i64, new_status: &str) -> Result<(), String> {
+    let form = format!("status={}", url_encode(new_status));
+    let body = Body {
+        content: JsValue::from_str(&form),
+        content_type: "application/x-www-form-urlencoded",
+    };
+    let (status, resp) = send("PATCH", &format!("/api/v1/printers/{printer_id}/status"), Some(body)).await?;
+    if status == 200 || status == 201 {
+        Ok(())
+    } else {
+        Err(error_message(status, &resp))
+    }
+}
+
+// Crea una nueva impresora en el backend.
+pub async fn send_create_printer(name: &str, max_capacity_mm3: Option<i64>) -> Result<(), String> {
+    let cap_param = max_capacity_mm3.map(|c| format!("&max_capacity_mm3={c}")).unwrap_or_default();
+    let form = format!("name={}{}", url_encode(name), cap_param);
+    let body = Body {
+        content: JsValue::from_str(&form),
+        content_type: "application/x-www-form-urlencoded",
+    };
+    let (status, resp) = send("POST", "/api/v1/printers", Some(body)).await?;
+    if status == 200 || status == 201 {
+        Ok(())
+    } else {
+        Err(error_message(status, &resp))
+    }
+}
+
+// Reasigna una tarea a otra impresora o horario en el backend.
+pub async fn send_reassign_job(job_id: i64, printer_id: i64, start_time: &str) -> Result<(), String> {
+    let form = format!("printer_id={}&start={}", printer_id, url_encode(start_time));
+    let body = Body {
+        content: JsValue::from_str(&form),
+        content_type: "application/x-www-form-urlencoded",
+    };
+    let (status, resp) = send("PATCH", &format!("/api/v1/scheduler/jobs/{job_id}"), Some(body)).await?;
+    if status == 200 || status == 201 {
+        Ok(())
+    } else {
+        Err(error_message(status, &resp))
+    }
+}
+
+// Cancela un trabajo en el backend.
+pub async fn send_cancel_job(job_id: i64) -> Result<(), String> {
+    let (status, resp) = send("DELETE", &format!("/api/v1/scheduler/jobs/{job_id}"), None).await?;
+    if status == 200 || status == 204 {
+        Ok(())
+    } else {
+        Err(error_message(status, &resp))
+    }
+}
+
+// Marca un trabajo como completado en el backend.
+pub async fn send_complete_job(job_id: i64) -> Result<(), String> {
+    let (status, resp) = send("POST", &format!("/api/v1/scheduler/jobs/{job_id}/complete"), None).await?;
+    if status == 200 || status == 204 {
+        Ok(())
+    } else {
+        Err(error_message(status, &resp))
     }
 }

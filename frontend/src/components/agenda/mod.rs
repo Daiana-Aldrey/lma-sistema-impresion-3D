@@ -41,7 +41,10 @@ pub fn PrinterAgenda() -> impl IntoView {
     let show_new_printer_modal = RwSignal::new(false);
     let show_new_job_modal = RwSignal::new(false);
 
-    
+    let is_refreshing = RwSignal::new(false);
+    let toasts = RwSignal::new(Vec::<ToastNotification>::new());
+    let api_logs = RwSignal::new(Vec::<ApiLogEntry>::new());
+
     // Drag and Drop
     let dragged_job_id = RwSignal::new(Option::<i64>::None);
     let drag_over_slot = RwSignal::new(Option::<(i64, f64)>::None);
@@ -304,10 +307,25 @@ pub fn PrinterAgenda() -> impl IntoView {
                     ViewMode::Day => {
                         let printer_list = printers.get();
                         let printer_count = printer_list.len().max(1);
-                        let grid_style = format!(
-                            "grid-template-columns: repeat({}, minmax(0, 1fr));",
-                            printer_count
-                        );
+
+                        // Hasta 9 impresoras se visualizan completas sin barra horizontal en escritorios estándar.
+                        // A partir de más de 9 impresoras (o si la pantalla es < 1080px), se activa el scroll horizontal.
+                        let (grid_style, total_min_width_style) = if printer_count <= 9 {
+                            let col_min = 112;
+                            let min_total = 64 + (printer_count * col_min);
+                            (
+                                format!("grid-template-columns: repeat({}, minmax(0, 1fr)); width: 100%;", printer_count),
+                                format!("min-width: {}px;", min_total),
+                            )
+                        } else {
+                            let col_min = 130;
+                            let min_grid = printer_count * col_min;
+                            let min_total = 64 + min_grid;
+                            (
+                                format!("grid-template-columns: repeat({}, minmax({col_min}px, 1fr)); min-width: {}px;", printer_count, min_grid),
+                                format!("min-width: {}px;", min_total),
+                            )
+                        };
 
                         let now_dec = current_time_decimal();
                         let is_within_schedule = now_dec >= START_HOUR && now_dec <= END_HOUR;
@@ -319,17 +337,17 @@ pub fn PrinterAgenda() -> impl IntoView {
                         );
 
                         view! {
-                            <div class="relative w-full overflow-hidden">
-                                <div class="w-full">
+                            <div class="relative w-full overflow-x-auto">
+                                <div class="w-full" style=total_min_width_style>
                                     // Encabezados de Columna (Impresoras)
                                     <div class="flex border-b border-slate-200 bg-slate-50/90 sticky top-0 z-20 backdrop-blur-sm w-full">
                                         // Columna Eje Horario Vacío 
-                                        <div class="w-16 shrink-0 border-r border-slate-200 p-2 text-center text-[10px] font-bold text-slate-400 uppercase tracking-wider bg-slate-100/80 flex items-center justify-center">
+                                        <div class="w-16 shrink-0 border-r border-slate-200 p-2 text-center text-[10px] font-bold text-slate-400 uppercase tracking-wider bg-slate-100 sticky left-0 z-30 flex items-center justify-center">
                                             "HORA"
                                         </div>
 
                                         // Columnas por Impresora 
-                                        <div class="flex-1 grid divide-x divide-slate-200 w-full min-w-0" style=grid_style.clone()>
+                                        <div class="flex-1 grid divide-x divide-slate-200" style=grid_style.clone()>
                                             {printer_list
                                                 .into_iter()
                                                 .map(|p| {
@@ -387,7 +405,7 @@ pub fn PrinterAgenda() -> impl IntoView {
                                     // Cuerpo del Timeline
                                     <div class="relative flex w-full">
                                         // Eje Vertical de Horarios (08:00 a 18:00)
-                                        <div class="w-16 shrink-0 border-r border-slate-200 bg-slate-50/50 select-none text-[11px] text-slate-400 font-medium">
+                                        <div class="w-16 shrink-0 border-r border-slate-200 bg-slate-50 select-none text-[11px] text-slate-400 font-medium sticky left-0 z-10">
                                             {(8..=18)
                                                 .map(|hour| {
                                                     let time_str = format!("{:02}:00", hour);
@@ -405,10 +423,13 @@ pub fn PrinterAgenda() -> impl IntoView {
                                         </div>
 
                                         // Grilla Principal y Bloques de Trabajo
-                                        <div class="flex-1 relative bg-white grid divide-x divide-slate-200 w-full min-w-0" style=grid_style>
+                                        <div class="flex-1 relative bg-white grid divide-x divide-slate-200" style=grid_style>
                                             // Línea Indicadora de Tiempo Actual
                                             <div
-                                                class="time-indicator-line absolute left-0 right-0 z-20 border-t-2 border-red-500 pointer-events-none flex items-center"
+                                                class=format!(
+                                                    "time-indicator-line absolute left-0 right-0 z-20 border-t-2 border-red-500 pointer-events-none flex items-center {}",
+                                                    if is_within_schedule { "" } else { "hidden" }
+                                                )
                                                 style=format!("top: {}px;", time_line_top)
                                             >
                                                 <span class="bg-red-500 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-r shadow-sm -mt-2.5 flex items-center gap-1">

@@ -78,6 +78,12 @@
   margin-bottom: 1.5rem;
 }
 
+/* Ancho completo para el panel del laboratorio con la agenda */
+main.staff {
+  max-width: 100% !important;
+  width: 100%;
+}
+
 .button-tab {
   cursor: pointer;
   border: 1px solid #dde3e8;

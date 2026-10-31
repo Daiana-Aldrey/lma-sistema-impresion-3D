@@ -387,7 +387,7 @@ fn StaffPage(logged_in: RwSignal<bool>) -> impl IntoView {
     let active_tab = RwSignal::new(StaffTab::Agenda);
 
     view! {
-        <main class="staff">
+        <main class="staff w-full max-w-none px-4 md:px-8">
             <a class="back" href="#">"← Volver"</a>
             {move || {
                 if logged_in.get() {
