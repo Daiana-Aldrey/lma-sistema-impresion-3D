@@ -18,6 +18,13 @@ impl Priority {
             _ => Priority::External,
         }
     }
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Priority::External => "external",
+            Priority::Uba => "uba",
+            Priority::Fiuba => "fiuba",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -84,6 +91,22 @@ impl JobQueue {
         self.queue.len()
     }
 
+    // Saca de la cola el trabajo del ticket indicado, sin importar su posición.
+    pub fn remove(&mut self, ticket_id: i64) -> Option<JobRequest> {
+        let job = self
+            .queue
+            .iter()
+            .find(|job| job.ticket.id == ticket_id)?
+            .clone();
+        self.queue.retain(|queued| queued.ticket.id != ticket_id);
+        Some(job)
+    }
+
+    // Recorre los trabajos en espera.
+    pub fn iter(&self) -> impl Iterator<Item = &JobRequest> {
+        self.queue.iter()
+    }
+
     #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.queue.is_empty()
@@ -138,5 +161,17 @@ mod tests {
         assert_eq!(queue.dequeue().unwrap().ticket.id, 3);
         assert_eq!(queue.dequeue().unwrap().ticket.id, 1);
         assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn queue_removes_job_by_ticket_id() {
+        let mut queue = JobQueue::new();
+        queue.enqueue(make_job(1, "a@fi.uba.ar", 120));
+        queue.enqueue(make_job(2, "b@external.com", 30));
+
+        assert_eq!(queue.remove(1).map(|job| job.ticket.id), Some(1));
+        assert_eq!(queue.remove(1), None);
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue.iter().next().map(|job| job.ticket.id), Some(2));
     }
 }

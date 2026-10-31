@@ -2,12 +2,13 @@ use chrono::Utc;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
+use super::agenda::{handle_agenda_request, is_agenda_path, lock_scheduler};
 use crate::db::Database;
-use crate::models::lma::{Printer, PrinterStatus, Ticket};
+use crate::models::lma::Ticket;
 use crate::models::scheduler::{JobRequest, JobStatus, Priority, Scheduler};
 use crate::print_request::{NewPrintRequest, print_requests_to_json};
 use crate::server::handle_health_check_request;
-use crate::server::http::{file_response, json_error, json_response, parse_form, Request};
+use crate::server::http::{Request, file_response, json_error, json_response, parse_form};
 use crate::stl_file::{gcode_file_name, stl_download_name, validate_stl};
 use crate::utils::error::ApplicationError;
 use crate::utils::logger::log_error;
@@ -43,28 +44,8 @@ pub fn handle_request(
         ("GET", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/gcode") => {
             download_gcode(&request, database)
         }
-        ("GET", "/api/v1/scheduler/status") => {
-            get_scheduler_status(scheduler).map(String::into_bytes)
-        }
-
-        // --- RUTAS DE IMPRESORAS ---
-        ("POST", "/api/v1/printers") => create_printer(&request, scheduler).map(String::into_bytes),
-
-        (method, path)
-            if (method == "PATCH" || method == "PUT")
-                && path.starts_with("/api/v1/printers/")
-                && path.ends_with("/status") =>
-        {
-            let parts: Vec<&str> = path.split('/').collect();
-            if let Some(id_str) = parts.get(4) {
-                if let Ok(printer_id) = id_str.parse::<i64>() {
-                    update_printer_status(printer_id, &request, scheduler).map(String::into_bytes)
-                } else {
-                    Err(ApplicationError::BadRequest("ID de impresora inválido".to_string()))
-                }
-            } else {
-                Err(ApplicationError::BadRequest("Ruta mal formada".to_string()))
-            }
+        (_, path) if is_agenda_path(path) => {
+            handle_agenda_request(&request, scheduler).map(String::into_bytes)
         }
         _ => Err(ApplicationError::NotFound(request.path.clone())),
     };
@@ -109,24 +90,12 @@ fn create_print_request(
     };
 
     {
-        let mut scheduler_lock = scheduler.lock().map_err(|_| {
-            ApplicationError::InternalServerError("Error al acceder al Scheduler".to_string())
-        })?;
+        let mut scheduler_lock = lock_scheduler(scheduler)?;
         scheduler_lock.enqueue_job(job);
         scheduler_lock.dispatch_next_job(Utc::now());
     }
 
     Ok(json_response(201, &created.to_json()))
-}
-
-fn get_scheduler_status(scheduler: &Arc<Mutex<Scheduler>>) -> Result<String, ApplicationError> {
-    if let Ok(scheduler_lock) = scheduler.lock() {
-        Ok(json_response(200, &scheduler_lock.to_status_json()))
-    } else {
-        Err(ApplicationError::InternalServerError(
-            "Error al acceder al Scheduler".to_string(),
-        ))
-    }
 }
 
 fn list_print_requests(database: &Database) -> Result<String, ApplicationError> {
@@ -240,72 +209,6 @@ fn error_response(error: &ApplicationError) -> String {
             log_error(details);
             json_error(500, "error interno del servidor")
         }
-    }
-}
-
-fn create_printer(
-    request: &Request,
-    scheduler: &Arc<Mutex<Scheduler>>,
-) -> Result<String, ApplicationError> {
-    let body_str = std::str::from_utf8(&request.body).unwrap_or("");
-    let form = parse_form(body_str);
-
-    let id = Utc::now().timestamp_millis();
-    let name = form
-        .get("name")
-        .cloned()
-        .unwrap_or_else(|| format!("Impresora {id}"));
-
-    let max_capacity_mm3 = form.get("max_capacity_mm3").and_then(|c| c.parse().ok());
-    let printer = Printer::with_details(id, name, max_capacity_mm3);
-
-    {
-        let mut scheduler_lock = scheduler.lock().map_err(|_| {
-            ApplicationError::InternalServerError("Error al acceder al Scheduler".to_string())
-        })?;
-        scheduler_lock.add_printer(printer);
-    }
-
-    Ok(json_response(
-        201,
-        &format!("{{\"message\":\"Impresora creada\",\"id\":{id}}}"),
-    ))
-}
-
-fn update_printer_status(
-    printer_id: i64,
-    request: &Request,
-    scheduler: &Arc<Mutex<Scheduler>>,
-) -> Result<String, ApplicationError> {
-    let body_str = std::str::from_utf8(&request.body).unwrap_or("");
-    let form = parse_form(body_str);
-
-    let status_str = form
-        .get("status")
-        .ok_or_else(|| ApplicationError::BadRequest("Falta el campo 'status'".to_string()))?;
-
-    let new_status = match status_str.to_lowercase().as_str() {
-        "available" => PrinterStatus::Available,
-        "busy" => PrinterStatus::Busy,
-        "maintenance" => PrinterStatus::Maintenance,
-        "offline" => PrinterStatus::Offline,
-        "awaiting_confirmation" => PrinterStatus::AwaitingConfirmation,
-        _ => return Err(ApplicationError::BadRequest("Estado inválido".to_string())),
-    };
-
-    let mut scheduler_lock = scheduler.lock().map_err(|_| {
-        ApplicationError::InternalServerError("Error al acceder al Scheduler".to_string())
-    })?;
-
-    if scheduler_lock.set_printer_status(printer_id, new_status) {
-        Ok(json_response(
-            200,
-            "{\"message\":\"Estado de impresora actualizado\"}",
-        ))
-    } else {
-        Err(ApplicationError::NotFound(
-            "Impresora no encontrada".to_string(),
-        ))
     }
 }
 

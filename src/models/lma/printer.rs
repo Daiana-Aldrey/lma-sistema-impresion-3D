@@ -13,6 +13,29 @@ pub enum PrinterStatus {
     Offline,
 }
 
+impl PrinterStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            PrinterStatus::Available => "available",
+            PrinterStatus::Busy => "busy",
+            PrinterStatus::AwaitingConfirmation => "awaiting_confirmation",
+            PrinterStatus::Maintenance => "maintenance",
+            PrinterStatus::Offline => "offline",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_lowercase().as_str() {
+            "available" => Some(PrinterStatus::Available),
+            "busy" => Some(PrinterStatus::Busy),
+            "awaiting_confirmation" => Some(PrinterStatus::AwaitingConfirmation),
+            "maintenance" => Some(PrinterStatus::Maintenance),
+            "offline" => Some(PrinterStatus::Offline),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 #[allow(dead_code)]
 pub enum PrinterHealth {
@@ -106,6 +129,42 @@ impl Printer {
         self.status = PrinterStatus::Busy;
     }
 
+    // Una impresora en mantenimiento o apagada no puede recibir trabajos desde la agenda.
+    pub fn accepts_jobs(&self) -> bool {
+        !matches!(
+            self.status,
+            PrinterStatus::Maintenance | PrinterStatus::Offline
+        )
+    }
+
+    // Indica si el turno no se superpone con los ya ocupados. `ignored` permite excluir
+    // el turno actual de un trabajo que se está moviendo dentro de la misma impresora.
+    pub fn is_free_during(&self, slot: &TimeRange, ignored: Option<&TimeRange>) -> bool {
+        !self
+            .occupied_slots
+            .iter()
+            .filter(|occupied| Some(*occupied) != ignored)
+            .any(|occupied| occupied.overlaps(slot))
+    }
+
+    // Libera un turno, si la impresora se queda sin trabajos vuelve a estar disponible.
+    pub fn release_slot(&mut self, slot: &TimeRange) {
+        if let Some(position) = self
+            .occupied_slots
+            .iter()
+            .position(|occupied| occupied == slot)
+        {
+            self.occupied_slots.remove(position);
+        }
+        let is_working = matches!(
+            self.status,
+            PrinterStatus::Busy | PrinterStatus::AwaitingConfirmation
+        );
+        if self.occupied_slots.is_empty() && is_working {
+            self.status = PrinterStatus::Available;
+        }
+    }
+
     pub fn check_if_awaiting_confirmation(&mut self, current_time: DateTime<Utc>) {
         if self.status == PrinterStatus::Busy
             && let Some(TimeRange::Absolute { end, .. }) = self.occupied_slots.last()
@@ -157,6 +216,51 @@ mod tests {
         assert!(printer.supports(&sample_job(Some(500), Some("pla"))));
         assert!(!printer.supports(&sample_job(Some(1_500), Some("pla"))));
         assert!(!printer.supports(&sample_job(Some(500), Some("abs"))));
+    }
+
+    #[test]
+    fn printer_status_round_trips_through_text() {
+        for status in [
+            PrinterStatus::Available,
+            PrinterStatus::Busy,
+            PrinterStatus::AwaitingConfirmation,
+            PrinterStatus::Maintenance,
+            PrinterStatus::Offline,
+        ] {
+            assert_eq!(PrinterStatus::parse(status.as_str()), Some(status));
+        }
+        assert_eq!(PrinterStatus::parse("Busy"), Some(PrinterStatus::Busy));
+        assert_eq!(PrinterStatus::parse("rota"), None);
+    }
+
+    #[test]
+    fn printer_releases_slot_and_becomes_available() {
+        let mut printer = Printer::new(1);
+        let start = Utc.with_ymd_and_hms(2026, 10, 26, 9, 0, 0).unwrap();
+        let slot = TimeRange::Absolute {
+            start,
+            end: start + Duration::hours(1),
+        };
+        let overlapping = TimeRange::Absolute {
+            start: start + Duration::minutes(30),
+            end: start + Duration::minutes(90),
+        };
+
+        printer.assign_slot(slot.clone());
+        assert!(!printer.is_free_during(&overlapping, None));
+        assert!(printer.is_free_during(&overlapping, Some(&slot)));
+
+        printer.release_slot(&slot);
+        assert!(printer.occupied_slots.is_empty());
+        assert_eq!(printer.status, PrinterStatus::Available);
+    }
+
+    #[test]
+    fn printer_in_maintenance_does_not_accept_jobs() {
+        let mut printer = Printer::new(1);
+        assert!(printer.accepts_jobs());
+        printer.status = PrinterStatus::Maintenance;
+        assert!(!printer.accepts_jobs());
     }
 
     #[test]

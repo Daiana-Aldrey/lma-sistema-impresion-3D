@@ -1,4 +1,6 @@
 mod api;
+mod calendar;
+mod components;
 mod format;
 mod json;
 
@@ -10,6 +12,7 @@ use leptos::task::spawn_local;
 use web_sys::File;
 
 use api::{PrintFile, PrintRequest, SlicingStatus, UploadError};
+use components::agenda::PrinterAgenda;
 
 const MAPS_URL: &str = "https://www.google.com/maps/search/?api=1&query=Facultad+de+Ingenier%C3%ADa+UBA+Av.+Paseo+Col%C3%B3n+850+Buenos+Aires";
 const FORM_HASH: &str = "#solicitar";
@@ -104,7 +107,7 @@ fn Home() -> impl IntoView {
             <div class="hero-inner">
                 <div class="hero-text">
                     <span class="eyebrow">"Impresión 3D en la facultad"</span>
-                    <h1>"¿Tenés una idea? " <span class="accent">"La imprimimos."</span></h1>
+                    <h1>"¿Tenés una idea? " <span class="accent">"La imprimimos."</span></h1>
                     <p class="lead">
                         "El laboratorio imprime piezas para estudiantes, docentes e investigadores "
                         "de FIUBA: prototipos, repuestos, maquetas y piezas para tus trabajos "
@@ -351,7 +354,6 @@ fn NewRequestForm() -> impl IntoView {
 /// El texto que ve el usuario cuando falla la subida del STL.
 fn upload_error_text(print_request_id: i64, error: &UploadError) -> String {
     match error {
-        // La solicitud ya tenía un archivo: decir "se creó sin archivo" sería falso.
         UploadError::AlreadyHasFile(message) => {
             format!("No se subió el archivo: {}.", message)
         }
@@ -374,8 +376,16 @@ fn valid_credentials(user: &str, password: &str) -> bool {
     user == STAFF_USER && password == STAFF_PASSWORD
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum StaffTab {
+    Agenda,
+    Requests,
+}
+
 #[component]
 fn StaffPage(logged_in: RwSignal<bool>) -> impl IntoView {
+    let active_tab = RwSignal::new(StaffTab::Agenda);
+
     view! {
         <main class="staff">
             <a class="back" href="#">"← Volver"</a>
@@ -383,12 +393,45 @@ fn StaffPage(logged_in: RwSignal<bool>) -> impl IntoView {
                 if logged_in.get() {
                     view! {
                         <section class="intro staff-header">
-                            <h1>"Solicitudes recibidas"</h1>
+                            <h1>"Panel del Laboratorio"</h1>
                             <button class="link-button" on:click=move |_| logged_in.set(false)>
                                 "Cerrar sesión"
                             </button>
                         </section>
-                        <RequestList />
+
+                        // Selector de Pestañas
+                        <div class="staff-tabs">
+                            <button
+                                class=move || {
+                                    format!(
+                                        "button button-tab {}",
+                                        if active_tab.get() == StaffTab::Agenda { "active" } else { "button-light" },
+                                    )
+                                }
+
+                                on:click=move |_| active_tab.set(StaffTab::Agenda)
+                            >
+                                "Agenda de Impresoras"
+                            </button>
+
+                            <button
+                                class=move || {
+                                    format!(
+                                        "button button-tab {}",
+                                        if active_tab.get() == StaffTab::Requests { "active" } else { "button-light" },
+                                    )
+                                }
+
+                                on:click=move |_| active_tab.set(StaffTab::Requests)
+                            >
+                                "Solicitudes recibidas"
+                            </button>
+                        </div>
+
+                        {move || match active_tab.get() {
+                            StaffTab::Agenda => view! { <PrinterAgenda /> }.into_any(),
+                            StaffTab::Requests => view! { <RequestList /> }.into_any(),
+                        }}
                     }
                     .into_any()
                 } else {
@@ -443,10 +486,10 @@ fn LoginForm(logged_in: RwSignal<bool>) -> impl IntoView {
 
 #[component]
 fn RequestList() -> impl IntoView {
-    // None mientras llega la primera respuesta.
+     // None mientras llega la primera respuesta.
     let print_requests = RwSignal::new(None::<Vec<PrintRequest>>);
     let error = RwSignal::new(None::<String>);
-    // El temporizador de la próxima recarga, si hay una programada. Se guarda para
+        // El temporizador de la próxima recarga, si hay una programada. Se guarda para
     // cancelarlo cuando la lista deja de mostrarse (por ejemplo, al cerrar sesión).
     let next_reload = StoredValue::new(None::<TimeoutHandle>);
 
@@ -456,7 +499,7 @@ fn RequestList() -> impl IntoView {
 
     load_requests(print_requests, error, next_reload);
 
-    // Leptos corre esto antes de liberar las señales del componente.
+        // Leptos corre esto antes de liberar las señales del componente.
     on_cleanup(move || {
         if let Some(handle) = next_reload.try_update_value(Option::take).flatten() {
             handle.clear();
@@ -472,7 +515,7 @@ fn RequestList() -> impl IntoView {
                 <div class="request-list">
                     <For
                         each=move || print_requests.get().unwrap_or_default()
-                        // La clave incluye el estado: si cambia, la tarjeta se vuelve a dibujar.
+                                                // La clave incluye el estado: si cambia, la tarjeta se vuelve a dibujar.
                         key=|request| (request.id, request.file.as_ref().map(|file| file.slicing_status))
                         children=|request| view! { <RequestCard request=request /> }
                     />
@@ -565,7 +608,7 @@ fn FileStatus(print_request_id: i64, file: Option<PrintFile>) -> impl IntoView {
         SlicingStatus::Done => view! {
             <div class="file-status file-done">
                 <span class="file-name">"G-code listo"</span>
-                // Enlace común: el navegador hace la descarga con el nombre que manda el backend.
+                                // Enlace común: el navegador hace la descarga con el nombre que manda el backend.
                 <a class="download" href=api::gcode_url(print_request_id) download>
                     "Descargar G-code"
                 </a>
