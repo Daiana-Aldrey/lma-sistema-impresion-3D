@@ -34,6 +34,12 @@ where
         .unwrap_or(&job.requester)
         .to_string();
 
+    let (priority_label, priority_badge_class) = match job.priority.to_lowercase().as_str() {
+        p if p.contains("urgente") || p.contains("urgent") => ("Urgente", "bg-rose-200/90 text-rose-900 border-rose-300"),
+        p if p.contains("alta") || p.contains("high") || p.contains("docente") || p.contains("investiga") || p.contains("uba") => ("Alta", "bg-amber-200/90 text-amber-900 border-amber-300"),
+        _ => ("Regular", "bg-emerald-200/90 text-emerald-900 border-emerald-300"),
+    };
+
     view! {
         <div
             class=format!(
@@ -46,9 +52,14 @@ where
             on:click=move |_| on_select(job_for_click.clone())
         >
             <div>
-                <div class="flex items-center justify-between text-[11px] font-bold opacity-80 mb-0.5">
-                    <span>{job.code}</span>
-                    <span class="text-[10px] bg-white/60 px-1.5 py-0.5 rounded flex items-center gap-1">
+                <div class="flex items-center justify-between text-[11px] font-bold opacity-90 mb-0.5">
+                    <div class="flex items-center gap-1.5 min-w-0">
+                        <span class="truncate">{job.code}</span>
+                        <span class=format!("text-[9px] font-bold px-1.5 py-0.2 rounded border uppercase shrink-0 {}", priority_badge_class)>
+                            {priority_label}
+                        </span>
+                    </div>
+                    <span class="text-[10px] bg-white/60 px-1.5 py-0.5 rounded flex items-center gap-1 shrink-0">
                         <i class="fa-solid fa-clock text-[9px]"></i>
                         {format!("{}h", job.duration)}
                     </span>

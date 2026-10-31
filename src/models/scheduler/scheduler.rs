@@ -75,6 +75,12 @@ impl Scheduler {
         self.printers.push(printer);
     }
 
+    pub fn remove_printer(&mut self, printer_id: i64) -> bool {
+        let before = self.printers.len();
+        self.printers.retain(|p| p.id != printer_id);
+        self.printers.len() < before
+    }
+
     pub fn set_printer_status(&mut self, printer_id: i64, new_status: PrinterStatus) -> bool {
         if let Some(printer) = self.printers.iter_mut().find(|p| p.id == printer_id) {
             printer.status = new_status;

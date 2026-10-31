@@ -11,8 +11,9 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use self::api::{
-    fetch_backend_jobs, fetch_backend_printers, initial_mock_jobs, initial_mock_printers,
-    send_cancel_job, send_complete_job, send_create_printer, send_printer_status, send_reassign_job,
+    assign_job_color, fetch_backend_jobs, fetch_backend_printers, initial_mock_jobs, initial_mock_printers,
+    send_cancel_job, send_complete_job, send_create_printer, send_delete_printer, send_printer_status,
+    send_reassign_job,
 };
 use self::job_card::JobCard;
 use self::modals::{JobDetailModal, NewJobFormData, NewJobModal, NewPrinterModal, PrinterStatusModal};
@@ -255,37 +256,41 @@ pub fn PrinterAgenda() -> impl IntoView {
                         <span>"Actualizar datos API"</span>
                     </button>
 
-                    // Botón Nueva Impresora
-                    <button
-                        on:click=move |_| show_new_printer_modal.set(true)
-                        class="px-3 py-1.5 bg-fiuba-blue hover:bg-fiuba-celeb text-white rounded-lg text-xs font-semibold transition shadow-sm flex items-center gap-1.5"
-                    >
-                        <i class="fa-solid fa-plus"></i>
-                        <span>"Nueva Impresora"</span>
-                    </button>
+                    // Acciones principales: Nueva Impresora al lado de Asignar Trabajo
+                    <div class="flex items-center gap-2">
+                        <button
+                            on:click=move |_| show_new_printer_modal.set(true)
+                            class="px-3 py-1.5 bg-fiuba-blue hover:bg-fiuba-celeb text-white rounded-lg text-xs font-semibold transition shadow-sm flex items-center gap-1.5"
+                        >
+                            <i class="fa-solid fa-plus"></i>
+                            <span>"Nueva Impresora"</span>
+                        </button>
 
-                    // Botón Asignar Trabajo
-                    <button
-                        on:click=move |_| show_new_job_modal.set(true)
-                        class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold transition shadow-sm flex items-center gap-1.5"
-                    >
-                        <i class="fa-solid fa-calendar-plus"></i>
-                        <span>"Asignar Trabajo"</span>
-                    </button>
+                        <button
+                            on:click=move |_| show_new_job_modal.set(true)
+                            class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold transition shadow-sm flex items-center gap-1.5"
+                        >
+                            <i class="fa-solid fa-calendar-plus"></i>
+                            <span>"Asignar Trabajo"</span>
+                        </button>
+                    </div>
                 </div>
             </div>
 
-            // PRIORIDADES
+            // PRIORIDADES (Regular: Verde, Alta: Amarillo, Urgente: Rojo)
             <div class="flex items-center justify-end text-xs text-slate-500 bg-white px-4 py-2 rounded-xl border border-slate-200 shadow-sm">
                 <div class="flex items-center space-x-3">
                     <span class="font-semibold text-slate-700">"Prioridad Trabajo:"</span>
-                    <span class="px-2 py-0.5 rounded bg-blue-100 text-blue-800 font-medium border border-blue-200">
-                        "Alta"
-                    </span>
-                    <span class="px-2 py-0.5 rounded bg-purple-100 text-purple-800 font-medium border border-purple-200">
+                    <span class="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-semibold border border-emerald-300 flex items-center gap-1.5">
+                        <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
                         "Regular"
                     </span>
-                    <span class="px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-medium border border-amber-200">
+                    <span class="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 font-semibold border border-amber-300 flex items-center gap-1.5">
+                        <span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
+                        "Alta"
+                    </span>
+                    <span class="px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-800 font-semibold border border-rose-300 flex items-center gap-1.5">
+                        <span class="w-1.5 h-1.5 rounded-full bg-rose-500"></span>
                         "Urgente"
                     </span>
                 </div>
@@ -624,6 +629,24 @@ pub fn PrinterAgenda() -> impl IntoView {
                                     let _ = send_printer_status(printer_id, &new_status).await;
                                 });
                             }
+                            on_delete=move |printer_id| {
+                                printers.update(|list| {
+                                    list.retain(|p| p.id != printer_id);
+                                });
+                                jobs.update(|list| {
+                                    list.retain(|j| j.printer_id != printer_id);
+                                });
+                                selected_printer_for_status.set(None);
+                                show_toast("Impresora eliminada", ToastKind::Success);
+                                log_api_call(
+                                    &format!("DELETE /api/v1/printers/{printer_id}"),
+                                    200,
+                                    "Impresora eliminada del cronograma.",
+                                );
+                                spawn_local(async move {
+                                    let _ = send_delete_printer(printer_id).await;
+                                });
+                            }
                         />
                     }
                 })
@@ -678,11 +701,7 @@ pub fn PrinterAgenda() -> impl IntoView {
                                 let m = parts.get(1).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
                                 let start_hour = h + (m / 60.0);
 
-                                let color_bg = if form_data.priority == "Urgente" {
-                                    "bg-amber-100/90 border-amber-400 text-amber-900".to_string()
-                                } else {
-                                    "bg-blue-100/90 border-blue-400 text-blue-900".to_string()
-                                };
+                                let color_bg = assign_job_color(&form_data.priority);
 
                                 let new_job = ScheduledJob {
                                     id: js_sys::Date::now() as i64,

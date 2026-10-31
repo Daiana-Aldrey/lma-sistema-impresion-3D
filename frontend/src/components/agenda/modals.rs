@@ -37,6 +37,12 @@ where
         job.duration
     );
 
+    let (p_label, p_badge_class) = match job.priority.to_lowercase().as_str() {
+        p if p.contains("urgente") || p.contains("urgent") => ("Urgente", "bg-rose-500/20 text-rose-300 border-rose-500/30"),
+        p if p.contains("alta") || p.contains("high") || p.contains("docente") || p.contains("investiga") || p.contains("uba") => ("Alta", "bg-amber-500/20 text-amber-300 border-amber-500/30"),
+        _ => ("Regular", "bg-emerald-500/20 text-emerald-300 border-emerald-500/30"),
+    };
+
     view! {
         <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
             <div
@@ -50,8 +56,8 @@ where
                             <span class="px-2.5 py-0.5 rounded text-[10px] font-extrabold uppercase tracking-wider bg-fiuba-blue text-white">
                                 {job.code.clone()}
                             </span>
-                            <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                                {job.priority.clone()}
+                            <span class=format!("px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider border {}", p_badge_class)>
+                                {p_label}
                             </span>
                         </div>
                         <h3 class="text-xl font-bold text-white">{job.title.clone()}</h3>
@@ -185,14 +191,16 @@ where
 // GESTIÓN DE ESTADO DE IMPRESORA
 
 #[component]
-pub fn PrinterStatusModal<FClose, FSave>(
+pub fn PrinterStatusModal<FClose, FSave, FDelete>(
     printer: Printer,
     on_close: FClose,
     on_save: FSave,
+    on_delete: FDelete,
 ) -> impl IntoView
 where
     FClose: Fn() + 'static + Copy,
     FSave: Fn(i64, String) + 'static + Copy,
+    FDelete: Fn(i64) + 'static + Copy,
 {
     let selected_status = RwSignal::new(printer.status.to_lowercase());
     let printer_id = printer.id;
@@ -295,19 +303,33 @@ where
 
                 </div>
 
-                <div class="bg-slate-50 px-6 py-4 border-t border-slate-200 flex justify-end space-x-2">
+                <div class="bg-slate-50 px-6 py-4 border-t border-slate-200 flex items-center justify-between">
                     <button
-                        on:click=move |_| on_close()
-                        class="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-lg text-xs font-semibold transition"
+                        type="button"
+                        on:click=move |_| on_delete(printer_id)
+                        class="px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg text-xs font-semibold transition flex items-center gap-1.5"
+                        title="Eliminar esta impresora del sistema"
                     >
-                        "Cancelar"
+                        <i class="fa-solid fa-trash-can"></i>
+                        <span>"Eliminar Impresora"</span>
                     </button>
-                    <button
-                        on:click=move |_| on_save(printer_id, selected_status.get())
-                        class="px-4 py-2 bg-fiuba-blue hover:bg-fiuba-celeb text-white rounded-lg text-xs font-semibold transition shadow-sm"
-                    >
-                        "Guardar Cambios"
-                    </button>
+
+                    <div class="flex items-center space-x-2">
+                        <button
+                            type="button"
+                            on:click=move |_| on_close()
+                            class="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-lg text-xs font-semibold transition"
+                        >
+                            "Cancelar"
+                        </button>
+                        <button
+                            type="button"
+                            on:click=move |_| on_save(printer_id, selected_status.get())
+                            class="px-4 py-2 bg-fiuba-blue hover:bg-fiuba-celeb text-white rounded-lg text-xs font-semibold transition shadow-sm"
+                        >
+                            "Guardar Cambios"
+                        </button>
+                    </div>
                 </div>
             </div>
         </div>
@@ -440,7 +462,7 @@ where
     let printer_id = RwSignal::new(printers.first().map(|p| p.id).unwrap_or(1));
     let start_time = RwSignal::new("12:00".to_string());
     let duration_str = RwSignal::new("2.0".to_string());
-    let priority = RwSignal::new("Docente / Investigación".to_string());
+    let priority = RwSignal::new("Regular".to_string());
 
     let on_submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
@@ -584,15 +606,15 @@ where
 
                     <div>
                         <label class="block text-xs font-bold text-slate-700 uppercase mb-1">
-                            "Prioridad / Cátedra"
+                            "Prioridad"
                         </label>
                         <select
                             class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-fiuba-blue bg-white"
                             on:change=move |ev| priority.set(event_target_value(&ev))
                         >
-                            <option value="Docente / Investigación">"Docente / Investigación (Alta)"</option>
-                            <option value="Estudiante TP">"Estudiante Trabajo Práctico (Regular)"</option>
-                            <option value="Urgente">"Urgente / Ensayo"</option>
+                            <option value="Regular" selected=move || priority.get() == "Regular">"Regular (Verde)"</option>
+                            <option value="Alta" selected=move || priority.get() == "Alta">"Alta (Amarillo)"</option>
+                            <option value="Urgente" selected=move || priority.get() == "Urgente">"Urgente (Rojo)"</option>
                         </select>
                     </div>
 

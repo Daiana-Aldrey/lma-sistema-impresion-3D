@@ -32,6 +32,15 @@ pub fn handle_agenda_request(
     match (request.method.as_str(), segments.as_slice()) {
         ("GET", ["printers"]) => list_printers(scheduler),
         ("POST", ["printers"]) => create_printer(&form, scheduler),
+        ("DELETE", ["printers", id]) => {
+            let printer_id = parse_id(id)?;
+            let removed = lock_scheduler(scheduler)?.remove_printer(printer_id);
+            if removed {
+                Ok(message_response("Impresora eliminada"))
+            } else {
+                Err(ApplicationError::NotFound(format!("Impresora {printer_id} no encontrada")))
+            }
+        }
         ("PATCH" | "PUT", ["printers", id, "status"]) => {
             update_printer_status(parse_id(id)?, &form, scheduler)
         }
@@ -330,5 +339,9 @@ mod tests {
             "status=offline",
         );
         assert!(unknown.starts_with("Resource not found"));
+
+        let deleted = send(&scheduler, "DELETE", "/api/v1/printers/1", "");
+        assert!(deleted.starts_with("HTTP/1.1 200"));
+        assert!(!send(&scheduler, "GET", "/api/v1/printers", "").contains("\"id\":1,"));
     }
 }

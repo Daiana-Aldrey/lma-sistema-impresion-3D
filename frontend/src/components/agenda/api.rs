@@ -205,14 +205,25 @@ pub async fn fetch_backend_jobs() -> Result<Vec<ScheduledJob>, String> {
     Ok(list)
 }
 
-fn assign_job_color(priority: &str) -> String {
+pub fn assign_job_color(priority: &str) -> String {
     let p = priority.to_lowercase();
-    if p.contains("urgente") {
-        "bg-amber-100/90 hover:bg-amber-100 border-amber-400 text-amber-900".to_string()
-    } else if p.contains("estudiante") || p.contains("tp") {
-        "bg-indigo-100/90 hover:bg-indigo-100 border-indigo-400 text-indigo-900".to_string()
+    if p.contains("urgente") || p.contains("urgent") {
+        "bg-rose-100/90 hover:bg-rose-100 border-rose-500 text-rose-900".to_string()
+    } else if p.contains("alta") || p.contains("high") || p.contains("docente") || p.contains("investiga") || p.contains("uba") {
+        "bg-amber-100/90 hover:bg-amber-100 border-amber-500 text-amber-900".to_string()
     } else {
-        "bg-blue-100/90 hover:bg-blue-100 border-blue-400 text-blue-900".to_string()
+        // Regular (verde) por defecto
+        "bg-emerald-100/90 hover:bg-emerald-100 border-emerald-500 text-emerald-900".to_string()
+    }
+}
+
+// Elimina una impresora en el backend.
+pub async fn send_delete_printer(printer_id: i64) -> Result<(), String> {
+    let (status, resp) = send("DELETE", &format!("/api/v1/printers/{printer_id}"), None).await?;
+    if status == 200 || status == 204 {
+        Ok(())
+    } else {
+        Err(error_message(status, &resp))
     }
 }
 
