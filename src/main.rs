@@ -5,30 +5,21 @@ mod db;
 mod models;
 mod print_request;
 mod server;
-<<<<<<< HEAD
 mod service;
-mod utils;
-=======
 mod slicer;
->>>>>>> 7f0062e (integracion de slicer que genera g-code y lo guarda en la bdd)
 mod stl_file;
+mod utils;
 mod validacion_stl;
 
 use std::sync::{Arc, Mutex};
 
 use config::ServerConfiguration;
-<<<<<<< HEAD
 use db::Database;
 use models::lma::Printer;
 use models::scheduler::Scheduler;
 use server::Server;
-use utils::{ApplicationError, LogLevel, Logger, log_error, log_info};
-=======
-use database::Database;
-use server::logger::{LogLevel, Logger};
-use server::{Server, log_error, log_info};
 use slicer::SlicerConfig;
->>>>>>> 7f0062e (integracion de slicer que genera g-code y lo guarda en la bdd)
+use utils::{log_error, log_info, ApplicationError, LogLevel, Logger};
 
 fn main() -> Result<(), ApplicationError> {
     Logger::init(LogLevel::Info);
@@ -45,6 +36,7 @@ fn main() -> Result<(), ApplicationError> {
     let database = Arc::new(database);
     log_info("Connected to the database and migrations applied");
 
+    // Inicialización de la cola de laminación (Slicer)
     let slicer_config = SlicerConfig::load_from_environment_variables();
     let slicer_queue = slicer::start_worker(slicer_config, Arc::clone(&database));
 
@@ -71,16 +63,12 @@ fn main() -> Result<(), ApplicationError> {
     let listening_address = server.local_addr()?;
     log_info(&format!("Server listening on http://{}", listening_address));
 
-    // Clonamos las referencias de Arc para moverlas al closure del servidor HTTP
+    // Clonamos las referencias para moverlas al closure del servidor HTTP
     let database = Arc::clone(&database);
     let scheduler = Arc::clone(&scheduler);
 
     server
-<<<<<<< HEAD
-        .listen(move |request| api::handle_request(&request, &database, &scheduler))
-=======
-        .listen(move |request| api::handle_request(&request, &database, &slicer_queue))
->>>>>>> 7f0062e (integracion de slicer que genera g-code y lo guarda en la bdd)
+        .listen(move |request| api::handle_request(&request, &database, &slicer_queue, &scheduler))
         .map_err(|err| {
             log_error(&format!("Fatal error running server: {}", err));
             ApplicationError::from(err)

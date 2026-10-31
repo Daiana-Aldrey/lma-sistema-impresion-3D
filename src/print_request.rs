@@ -1,11 +1,8 @@
 use std::collections::HashMap;
 
 use crate::server::http::json_escape;
-<<<<<<< HEAD
-use crate::utils::error::ApplicationError;
-=======
 use crate::stl_file::StlFile;
->>>>>>> 41680e3 (pag para que el laboratorio pueda ver las solicitudes y descargar los archivos)
+use crate::utils::error::ApplicationError;
 
 const MAX_NAME: usize = 100;
 const MAX_EMAIL: usize = 254;

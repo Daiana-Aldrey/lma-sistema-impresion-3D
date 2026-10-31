@@ -1,5 +1,5 @@
 // Model constants used throughout the project
-
+#![allow(dead_code)]
 /// Horario base de atención del laboratorio (lunes a viernes)
 pub const LAB_HOURS_START: i32 = 12;
 pub const LAB_HOURS_END: i32 = 20;

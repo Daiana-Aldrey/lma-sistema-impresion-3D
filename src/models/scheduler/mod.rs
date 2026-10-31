@@ -1,5 +1,6 @@
 pub mod calendar;
 pub mod queue;
+#[allow(clippy::module_inception)]
 pub mod scheduler;
 pub mod time_range;
 

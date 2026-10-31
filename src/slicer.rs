@@ -6,8 +6,9 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
 use std::thread;
 
-use crate::database::Database;
-use crate::server::{log_error, log_info};
+use crate::db::Database;
+use crate::utils::{log_error, log_info};
+
 pub struct SlicerConfig {
     pub program: String,
     pub profile_path: String,
@@ -175,7 +176,6 @@ endsolid tetra
         assert!(error.contains("no se pudo ejecutar"));
     }
 
-    /// Necesita PrusaSlicer instalado: se corre a mano con `cargo test -- --ignored`.
     #[test]
     #[ignore]
     fn test_slice_generates_gcode() {
