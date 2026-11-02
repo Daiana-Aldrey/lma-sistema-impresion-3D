@@ -1,6 +1,6 @@
 use chrono::{DateTime, Datelike, Duration, NaiveTime, Utc};
 
-use super::domain::TimeRange;
+use super::time_range::TimeRange;
 
 pub fn find_available_slot(
     current_time: DateTime<Utc>,
@@ -19,8 +19,8 @@ pub fn find_available_slot(
     let latest_occupied_day = occupied_slots
         .iter()
         .filter_map(|slot| match slot {
-            TimeRange::Absoluto { fin, .. } => Some(fin.date_naive()),
-            TimeRange::SemanalRecurrente { .. } => None,
+            TimeRange::Absolute { end, .. } => Some(end.date_naive()),
+            TimeRange::WeeklyRecurring { .. } => None,
         })
         .max()
         .unwrap_or(first_day)
@@ -41,20 +41,20 @@ pub fn find_available_slot(
                 }
 
                 let overlapping_end = occupied_slots.iter().find_map(|slot| match slot {
-                    TimeRange::Absoluto { inicio, fin }
-                        if candidate_start < *fin && *inicio < candidate_end =>
+                    TimeRange::Absolute { start, end }
+                        if candidate_start < *end && *start < candidate_end =>
                     {
-                        Some(*fin)
+                        Some(*end)
                     }
-                    TimeRange::SemanalRecurrente {
-                        dia,
-                        hora_inicio,
-                        hora_fin,
-                    } if day.weekday() == *dia
-                        && candidate_start.time() < *hora_fin
-                        && *hora_inicio < candidate_end.time() =>
+                    TimeRange::WeeklyRecurring {
+                        day: recurring_day,
+                        start_time,
+                        end_time,
+                    } if day.weekday() == *recurring_day
+                        && candidate_start.time() < *end_time
+                        && *start_time < candidate_end.time() =>
                     {
-                        Some(day.and_time(*hora_fin).and_utc())
+                        Some(day.and_time(*end_time).and_utc())
                     }
                     _ => None,
                 });
@@ -62,9 +62,9 @@ pub fn find_available_slot(
                 match overlapping_end {
                     Some(end) => candidate_start = end,
                     None => {
-                        return Some(TimeRange::Absoluto {
-                            inicio: candidate_start,
-                            fin: candidate_end,
+                        return Some(TimeRange::Absolute {
+                            start: candidate_start,
+                            end: candidate_end,
                         });
                     }
                 }
@@ -99,9 +99,9 @@ mod tests {
 
         assert_eq!(
             slot,
-            TimeRange::Absoluto {
-                inicio: Utc.with_ymd_and_hms(2026, 11, 2, 9, 0, 0).unwrap(),
-                fin: Utc.with_ymd_and_hms(2026, 11, 2, 10, 0, 0).unwrap(),
+            TimeRange::Absolute {
+                start: Utc.with_ymd_and_hms(2026, 11, 2, 9, 0, 0).unwrap(),
+                end: Utc.with_ymd_and_hms(2026, 11, 2, 10, 0, 0).unwrap(),
             }
         );
     }
@@ -109,9 +109,9 @@ mod tests {
     #[test]
     fn moves_candidate_past_overlapping_reservation() {
         let current = Utc.with_ymd_and_hms(2026, 10, 26, 9, 0, 0).unwrap();
-        let occupied = [TimeRange::Absoluto {
-            inicio: current,
-            fin: Utc.with_ymd_and_hms(2026, 10, 26, 11, 0, 0).unwrap(),
+        let occupied = [TimeRange::Absolute {
+            start: current,
+            end: Utc.with_ymd_and_hms(2026, 10, 26, 11, 0, 0).unwrap(),
         }];
         let slot = find_available_slot(
             current,
@@ -125,9 +125,9 @@ mod tests {
 
         assert_eq!(
             slot,
-            TimeRange::Absoluto {
-                inicio: Utc.with_ymd_and_hms(2026, 10, 26, 11, 0, 0).unwrap(),
-                fin: Utc.with_ymd_and_hms(2026, 10, 26, 12, 0, 0).unwrap(),
+            TimeRange::Absolute {
+                start: Utc.with_ymd_and_hms(2026, 10, 26, 11, 0, 0).unwrap(),
+                end: Utc.with_ymd_and_hms(2026, 10, 26, 12, 0, 0).unwrap(),
             }
         );
     }
@@ -135,10 +135,10 @@ mod tests {
     #[test]
     fn skips_weekly_recurring_reservation() {
         let current = Utc.with_ymd_and_hms(2026, 10, 26, 9, 0, 0).unwrap();
-        let occupied = [TimeRange::SemanalRecurrente {
-            dia: current.weekday(),
-            hora_inicio: NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
-            hora_fin: NaiveTime::from_hms_opt(11, 0, 0).unwrap(),
+        let occupied = [TimeRange::WeeklyRecurring {
+            day: current.weekday(),
+            start_time: NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
+            end_time: NaiveTime::from_hms_opt(11, 0, 0).unwrap(),
         }];
         let slot = find_available_slot(
             current,
@@ -152,9 +152,9 @@ mod tests {
 
         assert_eq!(
             slot,
-            TimeRange::Absoluto {
-                inicio: Utc.with_ymd_and_hms(2026, 10, 26, 11, 0, 0).unwrap(),
-                fin: Utc.with_ymd_and_hms(2026, 10, 26, 12, 0, 0).unwrap(),
+            TimeRange::Absolute {
+                start: Utc.with_ymd_and_hms(2026, 10, 26, 11, 0, 0).unwrap(),
+                end: Utc.with_ymd_and_hms(2026, 10, 26, 12, 0, 0).unwrap(),
             }
         );
     }

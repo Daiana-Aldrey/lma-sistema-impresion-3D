@@ -16,3 +16,12 @@ sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio",
 tokio = { version = "1", features = ["rt-multi-thread"] }
 
 stl_io = "0.10"
+# Hash de contraseñas (algoritmo Argon2). Es lo único de criptografía que no hacemos a mano:
+# implementarlo nosotros sería inseguro. Solo activamos lo necesario:
+# - password-hash: generar y verificar hashes en formato texto ("$argon2id$...")
+# - rand + std: que argon2 genere la sal con el generador aleatorio del sistema operativo
+argon2 = { version = "0.5", default-features = false, features = ["password-hash", "rand", "std"] }
+
+# Argon2 es lento a propósito; sin optimizar, los tests y el login en desarrollo tardan mucho más.
+[profile.dev.package.argon2]
+opt-level = 3

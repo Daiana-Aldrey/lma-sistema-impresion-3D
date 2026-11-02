@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
-use crate::aplication_error::ApplicationError;
 use crate::server::http::json_escape;
 use crate::stl_file::StlFile;
+use crate::utils::error::ApplicationError;
 
 const MAX_NAME: usize = 100;
 const MAX_EMAIL: usize = 254;
@@ -18,6 +18,7 @@ pub struct PrintRequest {
 }
 
 impl PrintRequest {
+    #[cfg(test)]
     pub fn to_json(&self) -> String {
         format!("{{{}}}", self.json_fields())
     }
@@ -77,7 +78,7 @@ impl NewPrintRequest {
     }
 }
 
-fn required_field(
+pub(crate) fn required_field(
     form: &HashMap<String, String>,
     name: &str,
     max_length: usize,
@@ -99,7 +100,7 @@ fn required_field(
     Ok(value.to_string())
 }
 
-fn is_valid_email(email: &str) -> bool {
+pub(crate) fn is_valid_email(email: &str) -> bool {
     match email.split_once('@') {
         Some((user, domain)) => {
             !user.is_empty()

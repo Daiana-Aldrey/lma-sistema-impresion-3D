@@ -150,13 +150,15 @@ Al arrancar, el backend crea el archivo de la base (`lma.db`) si no existe y apl
 ```
 
 <details>
-<summary><b>Alternativa: backend con Docker</b></summary>
+<summary><b>Alternativa: todo con Docker (backend + página)</b></summary>
 
 ```bash
 docker compose up --build
 ```
 
-La base se guarda en un volumen de Docker (`lma-data`), por lo que los datos se conservan al apagar el contenedor.
+La imagen compila también el frontend, y el backend sirve la página: se abre en **http://localhost:8080** y no hace falta la terminal 2. La primera vez tarda bastante (instala Trunk y compila las dos partes); después se reutiliza lo ya compilado.
+
+La base se guarda en la carpeta `data/` de la raíz, por lo que los datos se conservan al apagar el contenedor.
 
 - Apagar: `docker compose down`
 - Apagar y **borrar todos los datos**: `docker compose down -v`
@@ -175,6 +177,17 @@ trunk serve --open
 La primera compilación tarda unos minutos. Después se abre el navegador en **http://localhost:3000**.
 
 Trunk reenvía al backend todos los pedidos que empiezan con `/api/` (configurado en `frontend/Trunk.toml`), así que **el backend tiene que estar corriendo** para que la página funcione.
+
+> **Por qué la página y la API tienen que estar en el mismo origen.** La sesión del personal viaja en una cookie (`lma_session`) que el navegador solo manda al mismo sitio del que vino la página, y el frontend pide la API con rutas relativas (`/api/v1/...`). En desarrollo lo resuelve el reenvío de Trunk; en producción, el backend sirve la página compilada (`STATIC_DIR`).
+
+### Sin Trunk: la página servida por el backend
+
+```bash
+cd frontend && trunk build --release && cd ..
+cargo run
+```
+
+`trunk build` deja la página en `frontend/dist/`, que es la carpeta que el backend sirve por defecto. Se abre en **http://localhost:8080**.
 
 ## 4. Probar el flujo completo
 
@@ -198,17 +211,20 @@ sqlite3 -header -column lma.db "SELECT * FROM print_requests;"
 # Estado del servidor y de la base
 curl http://localhost:8080/api/v1/health
 
-# Crear una solicitud
+# Crear una solicitud: los datos y el STL van juntos en un solo pedido (multipart)
 curl -i -X POST http://localhost:8080/api/v1/print-requests \
-  --data-urlencode "name=Ana Pérez" \
-  --data-urlencode "email=ana@fi.uba.ar" \
-  --data-urlencode "description=Engranaje de prueba"
+  -F "name=Ana Pérez" \
+  -F "email=ana@fi.uba.ar" \
+  -F "description=Engranaje de prueba" \
+  -F "stl=@pieza.stl"
 
-# Listar las solicitudes
-curl http://localhost:8080/api/v1/print-requests
+# Error de validación (responde 400 y no se guarda nada)
+curl -i -X POST http://localhost:8080/api/v1/print-requests \
+  -F "name=Ana" -F "email=malo" -F "description=X" -F "stl=@pieza.stl"
 
-# Error de validación (responde 400)
-curl -i -X POST http://localhost:8080/api/v1/print-requests -d "name=Ana&email=malo&description=X"
+# Listar las solicitudes: hace falta iniciar sesión. La cookie se guarda en cookies.txt.
+curl -c cookies.txt -d "login=LMAFIUBA&password=12345678" http://localhost:8080/api/v1/auth/login
+curl -b cookies.txt http://localhost:8080/api/v1/print-requests
 ```
 
 ### Verificar la concurrencia
@@ -218,7 +234,7 @@ curl -i -X POST http://localhost:8080/api/v1/print-requests -d "name=Ana&email=m
 ```bash
 for i in $(seq 1 20); do
   curl -s -o /dev/null -w "%{http_code} " -X POST http://localhost:8080/api/v1/print-requests \
-    -d "name=Prueba$i&email=p$i@fi.uba.ar&description=Concurrente$i" &
+    -F "name=Prueba$i" -F "email=p$i@fi.uba.ar" -F "description=Concurrente$i" -F "stl=@pieza.stl" &
 done; wait; echo
 ```
 
@@ -256,27 +272,46 @@ Todas las rutas comienzan con `/api/v1`.
 
 | Método | Ruta | Descripción | Respuesta exitosa |
 |---|---|---|---|
-| `GET` | `/health` | Estado del servidor y de la base | `200` (texto) |
-| `POST` | `/print-requests` | Crea una solicitud de impresión | `201` (JSON) |
-| `GET` | `/print-requests` | Lista las solicitudes, de la más nueva a la más vieja | `200` (JSON) |
+Acceso: **público**, **personal** (operador o superadmin, con sesión iniciada) o **superadmin**.
+
+| Método | Ruta | Acceso | Descripción |
+|---|---|---|---|
+| `GET` | `/health` | Público | Estado del servidor y de la base |
+| `POST` | `/print-requests` | Público | Crea una solicitud con su STL |
+| `GET` | `/print-requests` | Personal | Lista las solicitudes, de la más nueva a la más vieja |
+| `GET` | `/print-requests/{id}/stl` | Personal | Descarga el STL |
+| `GET` | `/print-requests/{id}/gcode` | Personal | Descarga el G-code |
+| `GET` | `/scheduler/status` | Personal | Estado de la cola de impresión |
+| `POST` | `/auth/login` | Público | Inicia sesión con `login` (usuario o email) y `password` |
+| `POST` | `/auth/logout` | Personal | Cierra la sesión |
+| `GET` | `/auth/me` | Personal | El usuario de la sesión |
+| `PATCH` | `/auth/password` | Personal | Cambia la contraseña propia y cierra las otras sesiones |
+| `GET` | `/operators` | Superadmin | Lista los operadores |
+| `POST` | `/operators` | Superadmin | Da de alta un operador |
+| `PATCH` | `/operators/{id}` | Superadmin | Edita un operador (solo los campos enviados) |
+| `PATCH` | `/operators/{id}/active` | Superadmin | Habilita o deshabilita un operador |
+| `POST` | `/printers` | Superadmin | Agrega una impresora |
+
+Cualquier otra ruta `GET` que no empiece con `/api/` devuelve los archivos de la página.
 
 ### `POST /print-requests`
 
-El cuerpo se envía con formato de formulario (`Content-Type: application/x-www-form-urlencoded`):
+Se envía como `multipart/form-data`, igual que un formulario HTML con un archivo. La solicitud y el STL se guardan juntos: si algo es inválido, no se guarda ninguno de los dos.
 
-| Campo | Obligatorio | Largo máximo |
+| Campo | Obligatorio | Límite |
 |---|---|---|
 | `name` | Sí | 100 caracteres |
 | `email` | Sí (con formato válido) | 254 caracteres |
 | `description` | Sí | 2000 caracteres |
+| `stl` | Sí (archivo `.stl` válido) | 10 MB |
 
-Respuesta:
-
-```json
-{"id":1,"name":"Ana Pérez","email":"ana@fi.uba.ar","description":"Engranaje de prueba","created_at":"2026-10-11 21:19:17"}
-```
+Respuesta (`201`): la solicitud con su archivo, en estado `pending` hasta que se genera el G-code.
 
 > `created_at` se guarda en hora **UTC**.
+
+### Sesión
+
+`POST /auth/login` responde con el usuario y con el header `Set-Cookie: lma_session=...; HttpOnly; SameSite=Strict`. El navegador guarda la cookie y la manda sola en los pedidos siguientes. `HttpOnly` impide que el JavaScript de la página la lea, y `SameSite=Strict` impide que viaje en pedidos que salen de otro sitio.
 
 ### Errores
 
@@ -285,7 +320,10 @@ Todos los errores responden con el formato `{"error": "mensaje"}`:
 | Código | Cuándo |
 |---|---|
 | `400` | Datos inválidos o faltantes |
+| `401` | Falta iniciar sesión, o la sesión venció |
+| `403` | La sesión es válida pero el rol no alcanza |
 | `404` | Ruta inexistente |
+| `409` | Conflicto: por ejemplo, un email o usuario repetido |
 | `500` | Error interno (el detalle queda en el log del servidor) |
 
 ## 7. Configuración
@@ -299,6 +337,13 @@ El backend se configura con variables de entorno. Todas tienen un valor por defe
 | `DATABASE_URL` | `sqlite://lma.db` | Ubicación del archivo de la base |
 | `SLICER_PROGRAM` | `prusa-slicer` | Programa que se ejecuta para generar el G-code |
 | `SLICER_PROFILE` | `slicer/config.ini` | Perfil de impresión que se le pasa al slicer |
+| `STATIC_DIR` | `frontend/dist` | Carpeta con la página compilada que sirve el backend (en Docker, `/app/static`) |
+| `ADMIN_USERNAME` | `LMAFIUBA` | Usuario del superadmin inicial |
+| `ADMIN_EMAIL` | `lma@fi.uba.ar` | Email del superadmin inicial |
+| `ADMIN_PASSWORD` | `12345678` | Contraseña del superadmin inicial. **Cambiarla en producción** |
+| `SESSION_HOURS` | `8` | Cuántas horas dura una sesión |
+
+> Los datos del superadmin se usan **solo la primera vez**, cuando todavía no existe. Cambiar estas variables después no modifica al superadmin ya creado: la contraseña se cambia desde *Mi cuenta*.
 
 Ejemplo: `PORT=9000 cargo run`
 

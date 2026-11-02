@@ -1,4 +1,6 @@
-use crate::aplication_error::ApplicationError;
+//! Archivos STL de las solicitudes.
+
+use crate::utils::ApplicationError;
 use crate::server::http::json_escape;
 use crate::validacion_stl::validar_stl;
 
@@ -34,7 +36,6 @@ impl StlFile {
     }
 }
 
-/// Aca hay que conectar con la funcion que ahora se llama en rama de cami : `validar_stl`.
 /// Esto solo revisa el nombre, la extensión y que no esté vacío.
 pub fn validate_stl(file_name: &str, bytes: &[u8]) -> Result<(), ApplicationError> {
     validar_stl(file_name, bytes, MAX_STL_BYTES)
@@ -124,7 +125,6 @@ mod tests {
         assert_eq!(gcode_file_name("beagle.stl"), "beagle.gcode");
         assert_eq!(gcode_file_name("Beagle.STL"), "Beagle.gcode");
         assert_eq!(gcode_file_name("pie\"za/rara.stl"), "pie_za_rara.gcode");
-        // Las letras que no son ASCII se reemplazan; las demás quedan.
         assert_eq!(gcode_file_name("ñandú.stl"), "_and_.gcode");
         assert_eq!(gcode_file_name(".stl"), "pieza.gcode");
     }

@@ -1,0 +1,619 @@
+use super::Database;
+use crate::models::user::{NewOperator, OperatorChanges, Role, User};
+use crate::utils::error::ApplicationError;
+
+type UserRow = (
+    i64,
+    Option<String>,
+    String,
+    String,
+    String,
+    String,
+    bool,
+    String,
+);
+type UserWithHashRow = (
+    i64,
+    Option<String>,
+    String,
+    String,
+    String,
+    String,
+    bool,
+    String,
+    String,
+);
+
+fn row_to_user(
+    (id, username, email, first_name, last_name, role, active, created_at): UserRow,
+) -> Result<User, ApplicationError> {
+    let role = Role::parse(&role).ok_or_else(|| {
+        ApplicationError::InternalServerError(format!("rol desconocido en la base: {}", role))
+    })?;
+    Ok(User {
+        id,
+        username,
+        email,
+        first_name,
+        last_name,
+        role,
+        active,
+        created_at,
+    })
+}
+
+fn rows_to_users(rows: Vec<UserRow>) -> Result<Vec<User>, ApplicationError> {
+    rows.into_iter().map(row_to_user).collect()
+}
+
+fn unique_violation_to_conflict(error: sqlx::Error) -> ApplicationError {
+    if let sqlx::Error::Database(database_error) = &error
+        && database_error.is_unique_violation()
+    {
+        let message = database_error.message();
+        let reason = if message.contains("users.email") {
+            "ya existe un usuario con ese email"
+        } else if message.contains("users.username") {
+            "ya existe un usuario con ese nombre de usuario"
+        } else if message.contains("users.role") {
+            "ya existe un superadmin"
+        } else {
+            "el usuario ya existe"
+        };
+        return ApplicationError::Conflict(reason.to_string());
+    }
+    ApplicationError::from(error)
+}
+
+impl Database {
+    pub fn create_user(
+        &self,
+        user: &NewOperator,
+        role: Role,
+        password_hash: &str,
+    ) -> Result<User, ApplicationError> {
+        let row: UserRow = self
+            .runtime
+            .block_on(
+                sqlx::query_as(
+                    "INSERT INTO users (username, email, first_name, last_name, password_hash, role) \
+                     VALUES (?, ?, ?, ?, ?, ?) \
+                     RETURNING id, username, email, first_name, last_name, role, active, created_at",
+                )
+                .bind(&user.username)
+                .bind(&user.email)
+                .bind(&user.first_name)
+                .bind(&user.last_name)
+                .bind(password_hash)
+                .bind(role.as_str())
+                .fetch_one(&self.pool),
+            )
+            .map_err(unique_violation_to_conflict)?;
+        row_to_user(row)
+    }
+
+    pub fn find_user_for_login(
+        &self,
+        login: &str,
+    ) -> Result<Option<(User, String)>, ApplicationError> {
+        let row: Option<UserWithHashRow> = self.runtime.block_on(
+            sqlx::query_as(
+                "SELECT id, username, email, first_name, last_name, role, active, created_at, \
+                     password_hash FROM users WHERE (username = ? OR email = ?) AND active = 1",
+            )
+            .bind(login)
+            .bind(login)
+            .fetch_optional(&self.pool),
+        )?;
+
+        match row {
+            Some((id, username, email, first_name, last_name, role, active, created_at, hash)) => {
+                let user = row_to_user((
+                    id, username, email, first_name, last_name, role, active, created_at,
+                ))?;
+                Ok(Some((user, hash)))
+            }
+            None => Ok(None),
+        }
+    }
+
+    pub fn superadmin_exists(&self) -> Result<bool, ApplicationError> {
+        let (count,): (i64,) = self.runtime.block_on(
+            sqlx::query_as("SELECT COUNT(*) FROM users WHERE role = 'superadmin'")
+                .fetch_one(&self.pool),
+        )?;
+        Ok(count > 0)
+    }
+
+    pub fn list_operators(&self) -> Result<Vec<User>, ApplicationError> {
+        let rows: Vec<UserRow> = self.runtime.block_on(
+            sqlx::query_as(
+                "SELECT id, username, email, first_name, last_name, role, active, created_at \
+                 FROM users WHERE role = 'operador' ORDER BY last_name, first_name",
+            )
+            .fetch_all(&self.pool),
+        )?;
+        rows_to_users(rows)
+    }
+
+    pub fn update_operator(
+        &self,
+        id: i64,
+        changes: &OperatorChanges,
+        password_hash: Option<&str>,
+    ) -> Result<Option<User>, ApplicationError> {
+        let row: Option<UserRow> = self
+            .runtime
+            .block_on(async {
+                let mut transaction = self.pool.begin().await?;
+
+                let row: Option<UserRow> = sqlx::query_as(
+                    "UPDATE users SET \
+                     username = COALESCE(?, username), \
+                     email = COALESCE(?, email), \
+                     first_name = COALESCE(?, first_name), \
+                     last_name = COALESCE(?, last_name), \
+                     password_hash = COALESCE(?, password_hash) \
+                     WHERE id = ? AND role = 'operador' \
+                     RETURNING id, username, email, first_name, last_name, role, active, created_at",
+                )
+                .bind(&changes.username)
+                .bind(&changes.email)
+                .bind(&changes.first_name)
+                .bind(&changes.last_name)
+                .bind(password_hash)
+                .bind(id)
+                .fetch_optional(&mut *transaction)
+                .await?;
+
+                if row.is_some() && password_hash.is_some() {
+                    sqlx::query("DELETE FROM sessions WHERE user_id = ?")
+                        .bind(id)
+                        .execute(&mut *transaction)
+                        .await?;
+                }
+
+                transaction.commit().await?;
+                Ok::<_, sqlx::Error>(row)
+            })
+            .map_err(unique_violation_to_conflict)?;
+        row.map(row_to_user).transpose()
+    }
+
+    pub fn set_operator_active(
+        &self,
+        id: i64,
+        active: bool,
+    ) -> Result<Option<User>, ApplicationError> {
+        let row: Option<UserRow> = self.runtime.block_on(async {
+            let mut transaction = self.pool.begin().await?;
+
+            let row: Option<UserRow> = sqlx::query_as(
+                "UPDATE users SET active = ? WHERE id = ? AND role = 'operador' \
+                 RETURNING id, username, email, first_name, last_name, role, active, created_at",
+            )
+            .bind(active)
+            .bind(id)
+            .fetch_optional(&mut *transaction)
+            .await?;
+
+            if row.is_some() && !active {
+                sqlx::query("DELETE FROM sessions WHERE user_id = ?")
+                    .bind(id)
+                    .execute(&mut *transaction)
+                    .await?;
+            }
+
+            transaction.commit().await?;
+            Ok::<_, sqlx::Error>(row)
+        })?;
+        row.map(row_to_user).transpose()
+    }
+
+    pub fn password_hash_of(&self, user_id: i64) -> Result<Option<String>, ApplicationError> {
+        let row: Option<(String,)> = self.runtime.block_on(
+            sqlx::query_as("SELECT password_hash FROM users WHERE id = ?")
+                .bind(user_id)
+                .fetch_optional(&self.pool),
+        )?;
+        Ok(row.map(|(hash,)| hash))
+    }
+
+    pub fn update_own_password(
+        &self,
+        user_id: i64,
+        password_hash: &str,
+        keep_token: &str,
+    ) -> Result<(), ApplicationError> {
+        self.runtime.block_on(async {
+            let mut transaction = self.pool.begin().await?;
+
+            sqlx::query("UPDATE users SET password_hash = ? WHERE id = ?")
+                .bind(password_hash)
+                .bind(user_id)
+                .execute(&mut *transaction)
+                .await?;
+
+            sqlx::query("DELETE FROM sessions WHERE user_id = ? AND token <> ?")
+                .bind(user_id)
+                .bind(keep_token)
+                .execute(&mut *transaction)
+                .await?;
+
+            transaction.commit().await
+        })?;
+        Ok(())
+    }
+
+    /// Solo para los tests: pone un hash de verdad a un usuario creado con uno de mentira.
+    #[cfg(test)]
+    pub fn update_password(
+        &self,
+        user_id: i64,
+        password_hash: &str,
+    ) -> Result<(), ApplicationError> {
+        self.runtime.block_on(
+            sqlx::query("UPDATE users SET password_hash = ? WHERE id = ?")
+                .bind(password_hash)
+                .bind(user_id)
+                .execute(&self.pool),
+        )?;
+        Ok(())
+    }
+
+    pub fn create_session(
+        &self,
+        token: &str,
+        user_id: i64,
+        hours: i64,
+    ) -> Result<(), ApplicationError> {
+        self.runtime.block_on(
+            sqlx::query(
+                "INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, datetime('now', ?))",
+            )
+            .bind(token)
+            .bind(user_id)
+            .bind(format!("{:+} hours", hours))
+            .execute(&self.pool),
+        )?;
+        Ok(())
+    }
+
+    pub fn find_session_user(&self, token: &str) -> Result<Option<User>, ApplicationError> {
+        let row: Option<UserRow> = self.runtime.block_on(
+            sqlx::query_as(
+                "SELECT id, username, email, first_name, last_name, role, active, created_at \
+                 FROM users WHERE active = 1 AND id = ( \
+                     SELECT user_id FROM sessions WHERE token = ? AND expires_at > datetime('now'))",
+            )
+            .bind(token)
+            .fetch_optional(&self.pool),
+        )?;
+        row.map(row_to_user).transpose()
+    }
+
+    pub fn delete_session(&self, token: &str) -> Result<(), ApplicationError> {
+        self.runtime.block_on(
+            sqlx::query("DELETE FROM sessions WHERE token = ?")
+                .bind(token)
+                .execute(&self.pool),
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_expired_sessions(&self) -> Result<(), ApplicationError> {
+        self.runtime.block_on(
+            sqlx::query("DELETE FROM sessions WHERE expires_at <= datetime('now')")
+                .execute(&self.pool),
+        )?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::test_support::{create_test_user, test_database};
+
+    fn session_count(database: &Database) -> i64 {
+        let (count,): (i64,) = database
+            .runtime
+            .block_on(sqlx::query_as("SELECT COUNT(*) FROM sessions").fetch_one(&database.pool))
+            .unwrap();
+        count
+    }
+
+    fn changes() -> OperatorChanges {
+        OperatorChanges {
+            username: None,
+            email: None,
+            first_name: None,
+            last_name: None,
+            password: None,
+        }
+    }
+
+    #[test]
+    fn test_create_user_and_find_for_login() {
+        let database = test_database();
+        let created = create_test_user(&database, Role::Operador, "jperez");
+        assert_eq!(created.role, Role::Operador);
+        assert!(created.active);
+
+        let (by_username, hash) = database.find_user_for_login("jperez").unwrap().unwrap();
+        assert_eq!(by_username, created);
+        assert_eq!(hash, "hash");
+
+        let (by_email, _) = database
+            .find_user_for_login("jperez@fi.uba.ar")
+            .unwrap()
+            .unwrap();
+        assert_eq!(by_email, created);
+
+        assert!(database.find_user_for_login("nadie").unwrap().is_none());
+    }
+
+    #[test]
+    fn test_inactive_user_cannot_log_in() {
+        let database = test_database();
+        let operator = create_test_user(&database, Role::Operador, "jperez");
+        database.set_operator_active(operator.id, false).unwrap();
+        assert!(database.find_user_for_login("jperez").unwrap().is_none());
+    }
+
+    #[test]
+    fn test_duplicated_user_is_conflict() {
+        let database = test_database();
+        create_test_user(&database, Role::Operador, "jperez");
+
+        let same_username = NewOperator {
+            username: "jperez".to_string(),
+            email: "otro@fi.uba.ar".to_string(),
+            first_name: "Otro".to_string(),
+            last_name: "Pérez".to_string(),
+            password: String::new(),
+        };
+        match database.create_user(&same_username, Role::Operador, "hash") {
+            Err(ApplicationError::Conflict(reason)) => {
+                assert!(reason.contains("nombre de usuario"))
+            }
+            other => panic!("se esperaba Conflict, llegó {:?}", other),
+        }
+
+        let same_email = NewOperator {
+            username: "otro".to_string(),
+            email: "jperez@fi.uba.ar".to_string(),
+            ..same_username
+        };
+        match database.create_user(&same_email, Role::Operador, "hash") {
+            Err(ApplicationError::Conflict(reason)) => assert!(reason.contains("email")),
+            other => panic!("se esperaba Conflict, llegó {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_only_one_superadmin() {
+        let database = test_database();
+        assert!(!database.superadmin_exists().unwrap());
+        create_test_user(&database, Role::Superadmin, "lmafiuba");
+        assert!(database.superadmin_exists().unwrap());
+
+        let second = NewOperator {
+            username: "otro".to_string(),
+            email: "otro@fi.uba.ar".to_string(),
+            first_name: "Otro".to_string(),
+            last_name: "Admin".to_string(),
+            password: String::new(),
+        };
+        assert!(matches!(
+            database.create_user(&second, Role::Superadmin, "hash"),
+            Err(ApplicationError::Conflict(_))
+        ));
+    }
+
+    #[test]
+    fn test_list_operators_excludes_superadmin() {
+        let database = test_database();
+        create_test_user(&database, Role::Superadmin, "lmafiuba");
+        let operator = create_test_user(&database, Role::Operador, "jperez");
+        assert_eq!(database.list_operators().unwrap(), vec![operator]);
+    }
+
+    #[test]
+    fn test_update_operator_changes_only_given_fields() {
+        let database = test_database();
+        let operator = create_test_user(&database, Role::Operador, "jperez");
+
+        let updated = database
+            .update_operator(
+                operator.id,
+                &OperatorChanges {
+                    first_name: Some("Juana".to_string()),
+                    ..changes()
+                },
+                Some("hash nuevo"),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.first_name, "Juana");
+        assert_eq!(updated.email, operator.email);
+        assert_eq!(
+            database.password_hash_of(operator.id).unwrap().unwrap(),
+            "hash nuevo"
+        );
+    }
+
+    #[test]
+    fn test_superadmin_cannot_be_edited_or_disabled() {
+        let database = test_database();
+        let superadmin = create_test_user(&database, Role::Superadmin, "lmafiuba");
+
+        let edit = OperatorChanges {
+            first_name: Some("Otro".to_string()),
+            ..changes()
+        };
+        assert!(
+            database
+                .update_operator(superadmin.id, &edit, None)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            database
+                .set_operator_active(superadmin.id, false)
+                .unwrap()
+                .is_none()
+        );
+        assert!(database.find_user_for_login("lmafiuba").unwrap().is_some());
+    }
+
+    #[test]
+    fn test_disabling_operator_deletes_sessions() {
+        let database = test_database();
+        let operator = create_test_user(&database, Role::Operador, "jperez");
+        database.create_session("token-1", operator.id, 8).unwrap();
+        database.create_session("token-2", operator.id, 8).unwrap();
+
+        let disabled = database
+            .set_operator_active(operator.id, false)
+            .unwrap()
+            .unwrap();
+        assert!(!disabled.active);
+        assert_eq!(session_count(&database), 0);
+
+        let enabled = database
+            .set_operator_active(operator.id, true)
+            .unwrap()
+            .unwrap();
+        assert!(enabled.active);
+    }
+
+    #[test]
+    fn test_find_session_user() {
+        let database = test_database();
+        let operator = create_test_user(&database, Role::Operador, "jperez");
+        database.create_session("vigente", operator.id, 8).unwrap();
+        database.create_session("vencida", operator.id, -1).unwrap();
+
+        assert_eq!(
+            database.find_session_user("vigente").unwrap(),
+            Some(operator)
+        );
+        assert!(database.find_session_user("vencida").unwrap().is_none());
+        assert!(database.find_session_user("inventado").unwrap().is_none());
+
+        database.delete_session("vigente").unwrap();
+        assert!(database.find_session_user("vigente").unwrap().is_none());
+    }
+
+    #[test]
+    fn test_update_own_password_closes_other_sessions() {
+        let database = test_database();
+        let operator = create_test_user(&database, Role::Operador, "jperez");
+        let other = create_test_user(&database, Role::Operador, "mgomez");
+        database.create_session("actual", operator.id, 8).unwrap();
+        database.create_session("celular", operator.id, 8).unwrap();
+        database.create_session("de-otro", other.id, 8).unwrap();
+
+        database
+            .update_own_password(operator.id, "hash nuevo", "actual")
+            .unwrap();
+        assert_eq!(
+            database.password_hash_of(operator.id).unwrap().unwrap(),
+            "hash nuevo"
+        );
+        assert!(database.find_session_user("actual").unwrap().is_some());
+        assert!(database.find_session_user("celular").unwrap().is_none());
+        assert!(database.find_session_user("de-otro").unwrap().is_some());
+    }
+
+    fn make_session_deletes_fail(database: &Database) {
+        database
+            .runtime
+            .block_on(
+                sqlx::query(
+                    "CREATE TRIGGER fail_session_deletes BEFORE DELETE ON sessions \
+                     BEGIN SELECT RAISE(ABORT, 'falla de prueba'); END",
+                )
+                .execute(&database.pool),
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn test_update_own_password_is_all_or_nothing() {
+        let database = test_database();
+        let operator = create_test_user(&database, Role::Operador, "jperez");
+        database.create_session("actual", operator.id, 8).unwrap();
+        database.create_session("celular", operator.id, 8).unwrap();
+        make_session_deletes_fail(&database);
+
+        assert!(
+            database
+                .update_own_password(operator.id, "hash nuevo", "actual")
+                .is_err()
+        );
+        assert_eq!(database.password_hash_of(operator.id).unwrap().unwrap(), "hash");
+        assert!(database.find_session_user("celular").unwrap().is_some());
+    }
+
+    #[test]
+    fn test_update_operator_password_closes_their_sessions() {
+        let database = test_database();
+        let operator = create_test_user(&database, Role::Operador, "jperez");
+        database.create_session("compu", operator.id, 8).unwrap();
+        database.create_session("celular", operator.id, 8).unwrap();
+
+        let rename = OperatorChanges {
+            first_name: Some("Juana".to_string()),
+            ..changes()
+        };
+        database.update_operator(operator.id, &rename, None).unwrap();
+        assert_eq!(session_count(&database), 2);
+
+        let new_password = OperatorChanges {
+            password: Some("otra-clave".to_string()),
+            ..changes()
+        };
+        database
+            .update_operator(operator.id, &new_password, Some("hash nuevo"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(session_count(&database), 0);
+    }
+
+    #[test]
+    fn test_update_operator_is_all_or_nothing() {
+        let database = test_database();
+        let operator = create_test_user(&database, Role::Operador, "jperez");
+        database.create_session("compu", operator.id, 8).unwrap();
+        make_session_deletes_fail(&database);
+
+        let edit = OperatorChanges {
+            first_name: Some("Juana".to_string()),
+            password: Some("otra-clave".to_string()),
+            ..changes()
+        };
+        assert!(
+            database
+                .update_operator(operator.id, &edit, Some("hash nuevo"))
+                .is_err()
+        );
+        let (unchanged, hash) = database.find_user_for_login("jperez").unwrap().unwrap();
+        assert_eq!(unchanged.first_name, "Juan");
+        assert_eq!(hash, "hash");
+        assert_eq!(session_count(&database), 1);
+    }
+
+    #[test]
+    fn test_delete_expired_sessions() {
+        let database = test_database();
+        let operator = create_test_user(&database, Role::Operador, "jperez");
+        database.create_session("vigente", operator.id, 8).unwrap();
+        database.create_session("vencida", operator.id, -1).unwrap();
+
+        database.delete_expired_sessions().unwrap();
+        assert_eq!(session_count(&database), 1);
+        assert!(database.find_session_user("vigente").unwrap().is_some());
+    }
+}
