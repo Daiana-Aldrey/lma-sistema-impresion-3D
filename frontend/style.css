@@ -330,6 +330,7 @@ footer {
 /* Columna centrada del panel: el main.staff es de ancho completo por la agenda */
 .staff-content { max-width: 760px; margin: 0 auto; }
 .staff-content.narrow { max-width: 420px; }
+.staff-content.wide { max-width: none; }
 .login { max-width: 420px; }
 .staff-header {
   display: flex;

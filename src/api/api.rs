@@ -574,4 +574,29 @@ endsolid t
             201
         );
     }
+
+    #[test]
+    fn test_agenda_roles() {
+        assert_eq!(agenda_roles("POST", "/api/v1/printers"), SUPERADMIN);
+        assert_eq!(agenda_roles("DELETE", "/api/v1/printers/3"), SUPERADMIN);
+        assert_eq!(agenda_roles("GET", "/api/v1/printers"), STAFF);
+        assert_eq!(agenda_roles("PATCH", "/api/v1/printers/3/status"), STAFF);
+        assert_eq!(agenda_roles("GET", "/api/v1/scheduler/jobs"), STAFF);
+        assert_eq!(agenda_roles("POST", "/api/v1/scheduler/jobs"), STAFF);
+        assert_eq!(agenda_roles("DELETE", "/api/v1/scheduler/jobs/3"), STAFF);
+    }
+
+    #[test]
+    fn test_agenda_requires_session() {
+        let database = test_database();
+        let operator = session_for(&database, Role::Operador, "jperez");
+
+        assert_eq!(status(&send(&database, "GET", "/api/v1/printers", None, "")), 401);
+        assert_eq!(status(&get(&database, "/api/v1/printers", &operator)), 200);
+        assert_eq!(status(&get(&database, "/api/v1/scheduler/jobs", &operator)), 200);
+        assert_eq!(
+            status(&send(&database, "DELETE", "/api/v1/printers/1", Some(&operator), "")),
+            403
+        );
+    }
 }

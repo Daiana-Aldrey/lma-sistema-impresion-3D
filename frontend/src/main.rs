@@ -13,6 +13,7 @@ use leptos::task::spawn_local;
 use web_sys::File;
 
 use api::{PrintFile, PrintRequest, Role, SlicingStatus, StaffUser};
+use components::agenda::PrinterAgenda;
 use operators::{AccountPanel, OperatorsPanel};
 
 const MAPS_URL: &str = "https://www.google.com/maps/search/?api=1&query=Facultad+de+Ingenier%C3%ADa+UBA+Av.+Paseo+Col%C3%B3n+850+Buenos+Aires";
@@ -362,6 +363,7 @@ fn selected_file(input: &NodeRef<html::Input>) -> Result<File, String> {
 
 #[derive(Clone, Copy, PartialEq)]
 enum StaffTab {
+    Agenda,
     Requests,
     Operators,
     Account,
@@ -372,19 +374,27 @@ fn StaffPage(
     session: RwSignal<Option<StaffUser>>,
     checking_session: RwSignal<bool>,
 ) -> impl IntoView {
+    // true mientras está abierta la pestaña de la agenda, que necesita todo el ancho.
+    let wide = RwSignal::new(false);
+
     view! {
         <main class="staff w-full max-w-none px-4 md:px-8">
-            // El <main> del laboratorio ocupa todo el ancho (lo necesita la agenda); el resto
-            // del panel va en una columna centrada, como las demás páginas.
-            // Sin sesión se angosta al ancho del formulario de login, así queda centrado.
-            <div class="staff-content" class:narrow=move || session.get().is_none()>
+            // El <main> del laboratorio ocupa todo el ancho; el panel va en una columna
+            // centrada, que se angosta en el login y se ensancha con la agenda.
+            <div
+                class="staff-content"
+                class:narrow=move || session.get().is_none()
+                class:wide=move || session.get().is_some() && wide.get()
+            >
                 <a class="back" href="#">"← Volver"</a>
                 {move || {
                     if checking_session.get() {
                         return view! { <p class="empty">"Cargando..."</p> }.into_any();
                     }
                     match session.get() {
-                        Some(user) => view! { <StaffArea user=user session=session /> }.into_any(),
+                        Some(user) => {
+                            view! { <StaffArea user=user session=session wide=wide /> }.into_any()
+                        }
                         None => view! { <LoginForm session=session /> }.into_any(),
                     }
                 }}
@@ -394,9 +404,15 @@ fn StaffPage(
 }
 
 #[component]
-fn StaffArea(user: StaffUser, session: RwSignal<Option<StaffUser>>) -> impl IntoView {
-    let tab = RwSignal::new(StaffTab::Requests);
+fn StaffArea(
+    user: StaffUser,
+    session: RwSignal<Option<StaffUser>>,
+    wide: RwSignal<bool>,
+) -> impl IntoView {
+    let tab = RwSignal::new(StaffTab::Agenda);
     let is_superadmin = user.role == Role::Superadmin;
+
+    Effect::new(move |_| wide.set(tab.get() == StaffTab::Agenda));
 
     let on_logout = move |_| {
         spawn_local(async move {
@@ -425,11 +441,13 @@ fn StaffArea(user: StaffUser, session: RwSignal<Option<StaffUser>>) -> impl Into
             </button>
         </section>
         <nav class="tabs">
+            {tab_button(StaffTab::Agenda, "Agenda de impresoras")}
             {tab_button(StaffTab::Requests, "Solicitudes")}
             {is_superadmin.then(|| tab_button(StaffTab::Operators, "Operadores"))}
             {tab_button(StaffTab::Account, "Mi cuenta")}
         </nav>
         {move || match tab.get() {
+            StaffTab::Agenda => view! { <PrinterAgenda /> }.into_any(),
             StaffTab::Operators if is_superadmin => view! { <OperatorsPanel /> }.into_any(),
             StaffTab::Account => view! { <AccountPanel user=user.clone() /> }.into_any(),
             StaffTab::Requests | StaffTab::Operators => view! { <RequestList /> }.into_any(),
