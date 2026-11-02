@@ -14,11 +14,9 @@ use crate::print_request::{NewPrintRequest, print_requests_to_json};
 use crate::server::handle_health_check_request;
 use crate::server::http::{file_response, json_error, json_response, parse_form, Request};
 use crate::slicer::stl_file::{gcode_file_name, stl_download_name, validate_stl};
-use crate::server::http::{Request, file_response, json_error, json_response};
 use crate::server::multipart::parse_multipart;
 use crate::server::static_files::serve_static;
 use crate::service::auth_service::{STAFF, SUPERADMIN, authorize};
-use crate::stl_file::{gcode_file_name, stl_download_name, validate_stl};
 use crate::utils::error::ApplicationError;
 use crate::utils::logger::log_error;
 
