@@ -4,7 +4,7 @@ use crate::utils::ApplicationError;
 use crate::server::http::json_escape;
 use crate::slicer::stl_validation::validate_stl as deep_validate_stl;
 
-const MAX_STL_BYTES: usize = 10 * 1024 * 1024;
+const MAX_STL_BYTES: usize = 50 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct StlFile {

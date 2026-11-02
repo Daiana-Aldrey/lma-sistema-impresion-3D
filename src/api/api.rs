@@ -12,7 +12,7 @@ use crate::models::scheduler::{JobRequest, JobStatus, Priority, Scheduler};
 use crate::models::user::Role;
 use crate::print_request::{NewPrintRequest, print_requests_to_json};
 use crate::server::handle_health_check_request;
-use crate::server::http::{file_response, json_error, json_response, parse_form, Request};
+use crate::server::http::{file_response, json_error, json_response, Request};
 use crate::slicer::stl_file::{gcode_file_name, stl_download_name, validate_stl};
 use crate::server::multipart::parse_multipart;
 use crate::server::static_files::serve_static;

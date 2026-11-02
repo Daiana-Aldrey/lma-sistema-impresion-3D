@@ -1,3 +1,6 @@
+// Subida de archivos por chunks: todavía no está conectada al resto del servidor.
+#![allow(dead_code)]
+
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};

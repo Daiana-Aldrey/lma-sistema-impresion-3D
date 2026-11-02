@@ -72,9 +72,6 @@ impl StlError {
 
 impl std::error::Error for StlError {}
 
-// Validation result type containing metadata about the STL file
-pub type StlValidationResult = Result<StlMetadata, StlError>;
-
 // Deep validation of an STL file, returning metadata and error type.
 pub fn validate_stl(
     file_name: &str,
