@@ -1,6 +1,7 @@
 mod api;
 mod format;
 mod json;
+mod operators;
 
 use std::time::Duration;
 
@@ -9,18 +10,12 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use web_sys::File;
 
-use api::{PrintFile, PrintRequest, SlicingStatus, UploadError};
+use api::{PrintFile, PrintRequest, Role, SlicingStatus, StaffUser};
+use operators::{AccountPanel, OperatorsPanel};
 
 const MAPS_URL: &str = "https://www.google.com/maps/search/?api=1&query=Facultad+de+Ingenier%C3%ADa+UBA+Av.+Paseo+Col%C3%B3n+850+Buenos+Aires";
 const FORM_HASH: &str = "#solicitar";
 const STAFF_HASH: &str = "#laboratorio";
-
-// Acceso provisorio del personal del laboratorio. OJO: se controla solo en el navegador
-// (cualquiera puede leer estos valores en el .wasm) y la API sigue abierta. Sirve para que
-// la página pública no muestre los datos, pero no protege nada: hace falta autenticación
-// en el backend para eso.
-const STAFF_USER: &str = "LMAFIUBA";
-const STAFF_PASSWORD: &str = "123456";
 
 /// Cada cuánto se vuelve a pedir la lista mientras haya algún G-code generándose.
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
@@ -51,8 +46,15 @@ fn current_page() -> Page {
 fn App() -> impl IntoView {
     let page = RwSignal::new(current_page());
     // Vive en App y no en la página del laboratorio para que la sesión siga abierta
-    // si se va al inicio y se vuelve. Al recargar la página se pierde.
-    let logged_in = RwSignal::new(false);
+    // si se va al inicio y se vuelve. Al recargar se recupera con la cookie de sesión.
+    let session = RwSignal::new(None::<StaffUser>);
+    // true mientras se pregunta al backend si la sesión guardada sigue vigente.
+    let checking_session = RwSignal::new(true);
+
+    spawn_local(async move {
+        session.set(api::current_user().await);
+        checking_session.set(false);
+    });
 
     let _ = window_event_listener(leptos::ev::hashchange, move |_| {
         page.set(current_page());
@@ -87,7 +89,10 @@ fn App() -> impl IntoView {
         {move || match page.get() {
             Page::Home => view! { <Home /> }.into_any(),
             Page::Form => view! { <RequestPage /> }.into_any(),
-            Page::Staff => view! { <StaffPage logged_in=logged_in /> }.into_any(),
+            Page::Staff => view! {
+                <StaffPage session=session checking_session=checking_session />
+            }
+            .into_any(),
         }}
 
         <footer>
@@ -256,29 +261,26 @@ fn NewRequestForm() -> impl IntoView {
                 &name.get_untracked(),
                 &email.get_untracked(),
                 &description.get_untracked(),
+                &file,
             )
             .await;
 
+            // Si falla no se creó nada: se dejan los datos cargados para corregir y reenviar.
             match result {
-                Ok(created) => match api::upload_stl(created.id, &file).await {
-                    Ok(()) => {
-                        success.set(Some(format!(
-                            "Solicitud #{} creada con su archivo STL.",
-                            created.id
-                        )));
-                        name.set(String::new());
-                        email.set(String::new());
-                        description.set(String::new());
-                        if let Some(input) = stl_input.get_untracked() {
-                            input.set_value("");
-                        }
-                        file_name.set(None);
+                Ok(created) => {
+                    success.set(Some(format!(
+                        "Solicitud #{} creada con su archivo STL.",
+                        created.id
+                    )));
+                    name.set(String::new());
+                    email.set(String::new());
+                    description.set(String::new());
+                    if let Some(input) = stl_input.get_untracked() {
+                        input.set_value("");
                     }
-                    Err(upload_error) => {
-                        error.set(Some(upload_error_text(created.id, &upload_error)))
-                    }
-                },
-                Err(message) => error.set(Some(message)),
+                    file_name.set(None);
+                }
+                Err(message) => error.set(Some(format!("No se envió la solicitud: {}", message))),
             }
             sending.set(false);
         });
@@ -348,20 +350,6 @@ fn NewRequestForm() -> impl IntoView {
     }
 }
 
-/// El texto que ve el usuario cuando falla la subida del STL.
-fn upload_error_text(print_request_id: i64, error: &UploadError) -> String {
-    match error {
-        // La solicitud ya tenía un archivo: decir "se creó sin archivo" sería falso.
-        UploadError::AlreadyHasFile(message) => {
-            format!("No se subió el archivo: {}.", message)
-        }
-        UploadError::Failed(message) => format!(
-            "La solicitud #{} se creó sin archivo: {}",
-            print_request_id, message
-        ),
-    }
-}
-
 fn selected_file(input: &NodeRef<html::Input>) -> Result<File, String> {
     input
         .get_untracked()
@@ -370,29 +358,28 @@ fn selected_file(input: &NodeRef<html::Input>) -> Result<File, String> {
         .ok_or("Elegí un archivo STL.".to_string())
 }
 
-fn valid_credentials(user: &str, password: &str) -> bool {
-    user == STAFF_USER && password == STAFF_PASSWORD
+#[derive(Clone, Copy, PartialEq)]
+enum StaffTab {
+    Requests,
+    Operators,
+    Account,
 }
 
 #[component]
-fn StaffPage(logged_in: RwSignal<bool>) -> impl IntoView {
+fn StaffPage(
+    session: RwSignal<Option<StaffUser>>,
+    checking_session: RwSignal<bool>,
+) -> impl IntoView {
     view! {
         <main class="staff">
             <a class="back" href="#">"← Volver"</a>
             {move || {
-                if logged_in.get() {
-                    view! {
-                        <section class="intro staff-header">
-                            <h1>"Solicitudes recibidas"</h1>
-                            <button class="link-button" on:click=move |_| logged_in.set(false)>
-                                "Cerrar sesión"
-                            </button>
-                        </section>
-                        <RequestList />
-                    }
-                    .into_any()
-                } else {
-                    view! { <LoginForm logged_in=logged_in /> }.into_any()
+                if checking_session.get() {
+                    return view! { <p class="empty">"Cargando..."</p> }.into_any();
+                }
+                match session.get() {
+                    Some(user) => view! { <StaffArea user=user session=session /> }.into_any(),
+                    None => view! { <LoginForm session=session /> }.into_any(),
                 }
             }}
         </main>
@@ -400,19 +387,72 @@ fn StaffPage(logged_in: RwSignal<bool>) -> impl IntoView {
 }
 
 #[component]
-fn LoginForm(logged_in: RwSignal<bool>) -> impl IntoView {
-    let user = RwSignal::new(String::new());
+fn StaffArea(user: StaffUser, session: RwSignal<Option<StaffUser>>) -> impl IntoView {
+    let tab = RwSignal::new(StaffTab::Requests);
+    let is_superadmin = user.role == Role::Superadmin;
+
+    let on_logout = move |_| {
+        spawn_local(async move {
+            api::logout().await;
+            session.set(None);
+        });
+    };
+
+    let tab_button = move |target: StaffTab, label: &'static str| {
+        view! {
+            <button
+                class="tab"
+                class:active=move || tab.get() == target
+                on:click=move |_| tab.set(target)
+            >
+                {label}
+            </button>
+        }
+    };
+
+    view! {
+        <section class="intro staff-header">
+            <h1>{format!("Hola, {}", user.first_name)}</h1>
+            <button class="link-button" on:click=on_logout>
+                "Cerrar sesión"
+            </button>
+        </section>
+        <nav class="tabs">
+            {tab_button(StaffTab::Requests, "Solicitudes")}
+            {is_superadmin.then(|| tab_button(StaffTab::Operators, "Operadores"))}
+            {tab_button(StaffTab::Account, "Mi cuenta")}
+        </nav>
+        {move || match tab.get() {
+            StaffTab::Operators if is_superadmin => view! { <OperatorsPanel /> }.into_any(),
+            StaffTab::Account => view! { <AccountPanel user=user.clone() /> }.into_any(),
+            StaffTab::Requests | StaffTab::Operators => view! { <RequestList /> }.into_any(),
+        }}
+    }
+}
+
+#[component]
+fn LoginForm(session: RwSignal<Option<StaffUser>>) -> impl IntoView {
+    let login = RwSignal::new(String::new());
     let password = RwSignal::new(String::new());
+    let sending = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
+    let expired = api::take_session_expired();
 
     let on_submit = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        if valid_credentials(&user.get_untracked(), &password.get_untracked()) {
-            logged_in.set(true);
-        } else {
-            error.set(Some("Usuario o contraseña incorrectos.".to_string()));
-            password.set(String::new());
-        }
+        error.set(None);
+        sending.set(true);
+
+        spawn_local(async move {
+            match api::login(&login.get_untracked(), &password.get_untracked()).await {
+                Ok(user) => session.set(Some(user)),
+                Err(message) => {
+                    error.set(Some(message));
+                    password.set(String::new());
+                }
+            }
+            sending.set(false);
+        });
     };
 
     view! {
@@ -421,9 +461,12 @@ fn LoginForm(logged_in: RwSignal<bool>) -> impl IntoView {
             <p>"Solo para el personal del laboratorio."</p>
         </section>
         <form class="card login" on:submit=on_submit>
+            {expired.then(|| view! {
+                <p class="message error">"Tu sesión venció. Ingresá de nuevo."</p>
+            })}
             <div class="field">
-                <label for="user">"Usuario"</label>
-                <input id="user" type="text" required autocomplete="username" bind:value=user />
+                <label for="login">"Usuario o email"</label>
+                <input id="login" type="text" required autocomplete="username" bind:value=login />
             </div>
             <div class="field">
                 <label for="password">"Contraseña"</label>
@@ -436,7 +479,9 @@ fn LoginForm(logged_in: RwSignal<bool>) -> impl IntoView {
                 />
             </div>
             {move || error.get().map(|message| view! { <p class="message error">{message}</p> })}
-            <button class="button" type="submit">"Ingresar"</button>
+            <button class="button" type="submit" disabled=move || sending.get()>
+                {move || if sending.get() { "Ingresando..." } else { "Ingresar" }}
+            </button>
         </form>
     }
 }
@@ -565,7 +610,8 @@ fn FileStatus(print_request_id: i64, file: Option<PrintFile>) -> impl IntoView {
         SlicingStatus::Done => view! {
             <div class="file-status file-done">
                 <span class="file-name">"G-code listo"</span>
-                // Enlace común: el navegador hace la descarga con el nombre que manda el backend.
+                // Enlace común: el navegador manda solo la cookie de sesión y hace la descarga
+                // con el nombre que indica el backend.
                 <a class="download" href=api::gcode_url(print_request_id) download>
                     "Descargar G-code"
                 </a>
@@ -631,28 +677,5 @@ mod tests {
         assert!(!has_pending_slicing(&[]));
         assert!(!has_pending_slicing(&[done.clone(), without_file.clone()]));
         assert!(has_pending_slicing(&[done, without_file, pending]));
-    }
-
-    #[test]
-    fn test_upload_error_text() {
-        assert_eq!(
-            upload_error_text(
-                3,
-                &UploadError::AlreadyHasFile("la solicitud 3 ya tiene un archivo STL".to_string())
-            ),
-            "No se subió el archivo: la solicitud 3 ya tiene un archivo STL."
-        );
-        assert_eq!(
-            upload_error_text(3, &UploadError::Failed("el archivo está vacío".to_string())),
-            "La solicitud #3 se creó sin archivo: el archivo está vacío"
-        );
-    }
-
-    #[test]
-    fn test_valid_credentials() {
-        assert!(valid_credentials("LMAFIUBA", "123456"));
-        assert!(!valid_credentials("lmafiuba", "123456"));
-        assert!(!valid_credentials("LMAFIUBA", "1234567"));
-        assert!(!valid_credentials("", ""));
     }
 }

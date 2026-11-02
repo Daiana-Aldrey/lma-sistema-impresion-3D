@@ -13,11 +13,12 @@ mod validacion_stl;
 
 use std::sync::{Arc, Mutex};
 
-use config::ServerConfiguration;
+use config::{AuthConfig, ServerConfiguration};
 use db::Database;
 use models::lma::Printer;
 use models::scheduler::Scheduler;
 use server::Server;
+use service::auth_service;
 use slicer::SlicerConfig;
 use utils::{log_error, log_info, ApplicationError, LogLevel, Logger};
 
@@ -27,7 +28,10 @@ fn main() -> Result<(), ApplicationError> {
     log_info("Initializing LMA Server Application..");
 
     let configuration = ServerConfiguration::load_from_environment_variables();
+    let auth_config = AuthConfig::load_from_environment_variables();
     let server_address = configuration.get_address();
+    let static_dir = configuration.static_dir.clone();
+    log_info(&format!("Serving the web page from {}", static_dir.display()));
 
     let database = Database::connect(&configuration.database_url).map_err(|err| {
         log_error(&format!("Could not connect to the database: {}", err));
@@ -35,6 +39,11 @@ fn main() -> Result<(), ApplicationError> {
     })?;
     let database = Arc::new(database);
     log_info("Connected to the database and migrations applied");
+
+    auth_service::ensure_superadmin(&database, &auth_config).map_err(|err| {
+        log_error(&format!("Could not create the initial superadmin: {}", err));
+        err
+    })?;
 
     // Inicialización de la cola de laminación (Slicer)
     let slicer_config = SlicerConfig::load_from_environment_variables();
@@ -68,7 +77,16 @@ fn main() -> Result<(), ApplicationError> {
     let scheduler = Arc::clone(&scheduler);
 
     server
-        .listen(move |request| api::handle_request(&request, &database, &slicer_queue, &scheduler))
+        .listen(move |request| {
+            api::handle_request(
+                &request,
+                &database,
+                &slicer_queue,
+                &scheduler,
+                &auth_config,
+                &static_dir,
+            )
+        })
         .map_err(|err| {
             log_error(&format!("Fatal error running server: {}", err));
             ApplicationError::from(err)

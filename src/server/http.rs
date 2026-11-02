@@ -7,6 +7,7 @@ pub struct Request {
     pub method: String,
     pub path: String,
     pub query: String,
+    pub headers: HashMap<String, String>,
     pub body: Vec<u8>,
 }
 
@@ -21,7 +22,8 @@ impl Request {
         };
 
         let head = String::from_utf8_lossy(head);
-        let request_line = head.lines().next().unwrap_or("");
+        let mut lines = head.lines();
+        let request_line = lines.next().unwrap_or("");
         let mut parts = request_line.split_whitespace();
         let method = parts.next().unwrap_or("");
         let target = parts.next().unwrap_or("");
@@ -34,12 +36,36 @@ impl Request {
 
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
 
+        let headers = lines
+            .filter_map(|line| line.split_once(':'))
+            .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_string()))
+            .collect();
+
         Ok(Self {
             method: method.to_string(),
             path: path.to_string(),
             query: query.to_string(),
+            headers,
             body: body.to_vec(),
         })
+    }
+
+    pub fn cookie(&self, name: &str) -> Option<&str> {
+        self.headers
+            .get("cookie")?
+            .split(';')
+            .filter_map(|pair| pair.trim().split_once('='))
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value.trim())
+            .filter(|value| !value.is_empty())
+    }
+}
+
+
+pub fn with_header(response: String, header: &str) -> String {
+    match response.split_once("\r\n") {
+        Some((status_line, rest)) => format!("{}\r\n{}\r\n{}", status_line, header, rest),
+        None => response,
     }
 }
 
@@ -65,8 +91,6 @@ pub fn json_error(status: u16, message: &str) -> String {
     )
 }
 
-/// Respuesta para descargar un archivo. El cuerpo son bytes y no texto porque
-/// un STL binario no es UTF-8 válido y se rompería al pasarlo por un String.
 pub fn file_response(content_type: &str, file_name: &str, body: &[u8]) -> Vec<u8> {
     let head = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Disposition: attachment; filename=\"{}\"\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
@@ -79,11 +103,25 @@ pub fn file_response(content_type: &str, file_name: &str, body: &[u8]) -> Vec<u8
     response
 }
 
+pub fn static_response(content_type: &str, cache_control: &str, body: &[u8]) -> Vec<u8> {
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: {}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+        content_type,
+        body.len(),
+        cache_control
+    );
+    let mut response = head.into_bytes();
+    response.extend_from_slice(body);
+    response
+}
+
 fn reason_phrase(status: u16) -> &'static str {
     match status {
         200 => "OK",
         201 => "Created",
         400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
         409 => "Conflict",
@@ -164,6 +202,46 @@ mod tests {
         assert_eq!(request.path, "/api/v1/print-requests");
         assert_eq!(request.query, "x=1");
         assert_eq!(request.body, b"name=Ana");
+    }
+
+    #[test]
+    fn test_parse_headers_case_insensitive() {
+        let raw = b"GET / HTTP/1.1\r\nHost: localhost:8080\r\nAUTHORIZATION: Bearer abc\r\n\r\n";
+        let request = Request::parse(raw).unwrap();
+        assert_eq!(request.headers["host"], "localhost:8080");
+        assert_eq!(request.headers["authorization"], "Bearer abc");
+    }
+
+    #[test]
+    fn test_cookie() {
+        let request =
+            Request::parse(b"GET / HTTP/1.1\r\nCookie: tema=oscuro; lma_session=abc123\r\n\r\n")
+                .unwrap();
+        assert_eq!(request.cookie("lma_session"), Some("abc123"));
+        assert_eq!(request.cookie("tema"), Some("oscuro"));
+        assert_eq!(request.cookie("otra"), None);
+
+        let without_header = Request::parse(b"GET / HTTP/1.1\r\n\r\n").unwrap();
+        assert_eq!(without_header.cookie("lma_session"), None);
+
+        let empty = Request::parse(b"GET / HTTP/1.1\r\nCookie: lma_session=\r\n\r\n").unwrap();
+        assert_eq!(empty.cookie("lma_session"), None);
+
+        let similar = Request::parse(b"GET / HTTP/1.1\r\nCookie: x_lma_session=abc\r\n\r\n").unwrap();
+        assert_eq!(similar.cookie("lma_session"), None);
+    }
+
+    #[test]
+    fn test_with_header() {
+        let response = with_header(json_response(200, "{}"), "Set-Cookie: a=1");
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\nSet-Cookie: a=1\r\nContent-Type: "));
+        assert!(response.ends_with("\r\n\r\n{}"));
+    }
+
+    #[test]
+    fn test_reason_phrase_auth_errors() {
+        assert!(response(401, "text/plain", "").starts_with("HTTP/1.1 401 Unauthorized\r\n"));
+        assert!(response(403, "text/plain", "").starts_with("HTTP/1.1 403 Forbidden\r\n"));
     }
 
     #[test]
