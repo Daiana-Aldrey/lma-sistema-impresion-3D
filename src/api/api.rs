@@ -1,14 +1,24 @@
 use chrono::Utc;
+use std::path::Path;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
+use super::agenda::{handle_agenda_request, is_agenda_path, lock_scheduler};
+use super::users_api::{self, OPERATORS_PREFIX};
+use crate::config::AuthConfig;
 use crate::db::Database;
-use crate::models::lma::{Printer, PrinterStatus, Ticket};
+use crate::models::lma::Ticket;
 use crate::models::scheduler::{JobRequest, JobStatus, Priority, Scheduler};
+use crate::models::user::Role;
 use crate::print_request::{NewPrintRequest, print_requests_to_json};
 use crate::server::handle_health_check_request;
 use crate::server::http::{file_response, json_error, json_response, parse_form, Request};
 use crate::slicer::stl_file::{gcode_file_name, stl_download_name, validate_stl};
+use crate::server::http::{Request, file_response, json_error, json_response};
+use crate::server::multipart::parse_multipart;
+use crate::server::static_files::serve_static;
+use crate::service::auth_service::{STAFF, SUPERADMIN, authorize};
+use crate::stl_file::{gcode_file_name, stl_download_name, validate_stl};
 use crate::utils::error::ApplicationError;
 use crate::utils::logger::log_error;
 
@@ -19,6 +29,8 @@ pub fn handle_request(
     database: &Database,
     slicer_queue: &Sender<i64>,
     scheduler: &Arc<Mutex<Scheduler>>,
+    auth_config: &AuthConfig,
+    static_dir: &Path,
 ) -> Vec<u8> {
     let request = match Request::parse(raw_request) {
         Ok(request) => request,
@@ -31,40 +43,55 @@ pub fn handle_request(
             return handle_health_check_request(raw_str, || database.is_healthy()).into_bytes();
         }
         ("POST", "/api/v1/print-requests") => {
-            create_print_request(&request, database, scheduler).map(String::into_bytes)
+            create_print_request(&request, database, slicer_queue, scheduler)
+                .map(String::into_bytes)
         }
-        ("GET", "/api/v1/print-requests") => list_print_requests(database).map(String::into_bytes),
-        ("POST", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/stl") => {
-            upload_stl(&request, database, slicer_queue).map(String::into_bytes)
-        }
+        ("GET", "/api/v1/print-requests") => authorize(&request, database, STAFF)
+            .and_then(|_| list_print_requests(database))
+            .map(String::into_bytes),
         ("GET", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/stl") => {
-            download_stl(&request, database)
+            authorize(&request, database, STAFF).and_then(|_| download_stl(&request, database))
         }
         ("GET", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/gcode") => {
-            download_gcode(&request, database)
+            authorize(&request, database, STAFF).and_then(|_| download_gcode(&request, database))
         }
-        ("GET", "/api/v1/scheduler/status") => {
-            get_scheduler_status(scheduler).map(String::into_bytes)
+        // --- RUTAS DE SESIÓN Y OPERADORES ---
+        ("POST", "/api/v1/auth/login") => {
+            users_api::handle_login(&request, database, auth_config).map(String::into_bytes)
+        }
+        ("POST", "/api/v1/auth/logout") => {
+            users_api::handle_logout(&request, database).map(String::into_bytes)
+        }
+        ("GET", "/api/v1/auth/me") => {
+            users_api::current_user(&request, database).map(String::into_bytes)
+        }
+        ("PATCH", "/api/v1/auth/password") => {
+            users_api::update_own_password(&request, database).map(String::into_bytes)
+        }
+        ("GET", "/api/v1/operators") => {
+            users_api::list_operators(&request, database).map(String::into_bytes)
+        }
+        ("POST", "/api/v1/operators") => {
+            users_api::create_operator(&request, database).map(String::into_bytes)
+        }
+        ("PATCH", path) if path.starts_with(OPERATORS_PREFIX) && path.ends_with("/active") => {
+            users_api::set_operator_active(&request, database).map(String::into_bytes)
+        }
+        ("PATCH", path) if path.starts_with(OPERATORS_PREFIX) => {
+            users_api::update_operator(&request, database).map(String::into_bytes)
         }
 
-        // --- RUTAS DE IMPRESORAS ---
-        ("POST", "/api/v1/printers") => create_printer(&request, scheduler).map(String::into_bytes),
+        // --- RUTAS DE LA AGENDA (impresoras y trabajos) ---
+        // Las atiende agenda.rs; acá solo se controla quién puede usarlas.
+        (method, path) if is_agenda_path(path) => {
+            authorize(&request, database, agenda_roles(method, path))
+                .and_then(|_| handle_agenda_request(&request, scheduler))
+                .map(String::into_bytes)
+        }
 
-        (method, path)
-            if (method == "PATCH" || method == "PUT")
-                && path.starts_with("/api/v1/printers/")
-                && path.ends_with("/status") =>
-        {
-            let parts: Vec<&str> = path.split('/').collect();
-            if let Some(id_str) = parts.get(4) {
-                if let Ok(printer_id) = id_str.parse::<i64>() {
-                    update_printer_status(printer_id, &request, scheduler).map(String::into_bytes)
-                } else {
-                    Err(ApplicationError::BadRequest("ID de impresora inválido".to_string()))
-                }
-            } else {
-                Err(ApplicationError::BadRequest("Ruta mal formada".to_string()))
-            }
+        // Todo lo que no es de la API es la página: index.html, el .wasm, el CSS, el logo.
+        ("GET", path) if !path.starts_with("/api/") => {
+            return serve_static(static_dir, path);
         }
         _ => Err(ApplicationError::NotFound(request.path.clone())),
     };
@@ -75,15 +102,34 @@ pub fn handle_request(
     }
 }
 
+/// La solicitud llega en un solo pedido multipart, con los datos y el STL (campo "stl").
+/// Se valida todo antes de guardar, y se guarda todo junto o nada.
 fn create_print_request(
     request: &Request,
     database: &Database,
+    slicer_queue: &Sender<i64>,
     scheduler: &Arc<Mutex<Scheduler>>,
 ) -> Result<String, ApplicationError> {
-    let body_str = std::str::from_utf8(&request.body).unwrap_or("");
-    let form = parse_form(body_str);
+    let content_type = request
+        .headers
+        .get("content-type")
+        .map(String::as_str)
+        .unwrap_or("");
+    let mut multipart = parse_multipart(content_type, &request.body)?;
+    let form = multipart.fields;
     let new_request = NewPrintRequest::from_form(&form)?;
-    let created = database.create_print_request(&new_request)?;
+    let stl = multipart
+        .files
+        .remove("stl")
+        .ok_or_else(|| ApplicationError::BadRequest("falta el archivo STL".to_string()))?;
+    validate_stl(&stl.file_name, &stl.bytes)?;
+
+    let (created, file) =
+        database.create_print_request_with_stl(&new_request, &stl.file_name, &stl.bytes)?;
+
+    if slicer_queue.send(file.id).is_err() {
+        log_error("The slicer is not running; the file will be sliced on the next restart");
+    }
 
     let ticket = Ticket::new(
         created.id,
@@ -109,24 +155,12 @@ fn create_print_request(
     };
 
     {
-        let mut scheduler_lock = scheduler.lock().map_err(|_| {
-            ApplicationError::InternalServerError("Error al acceder al Scheduler".to_string())
-        })?;
+        let mut scheduler_lock = lock_scheduler(scheduler)?;
         scheduler_lock.enqueue_job(job);
         scheduler_lock.dispatch_next_job(Utc::now());
     }
 
-    Ok(json_response(201, &created.to_json()))
-}
-
-fn get_scheduler_status(scheduler: &Arc<Mutex<Scheduler>>) -> Result<String, ApplicationError> {
-    if let Ok(scheduler_lock) = scheduler.lock() {
-        Ok(json_response(200, &scheduler_lock.to_status_json()))
-    } else {
-        Err(ApplicationError::InternalServerError(
-            "Error al acceder al Scheduler".to_string(),
-        ))
-    }
+    Ok(json_response(201, &created.to_json_with_file(Some(&file))))
 }
 
 fn list_print_requests(database: &Database) -> Result<String, ApplicationError> {
@@ -139,35 +173,6 @@ fn list_print_requests(database: &Database) -> Result<String, ApplicationError> 
     }
 
     Ok(json_response(200, &print_requests_to_json(&items)))
-}
-
-fn upload_stl(
-    request: &Request,
-    database: &Database,
-    slicer_queue: &Sender<i64>,
-) -> Result<String, ApplicationError> {
-    let id = print_request_id_from_path(&request.path, "/stl")?;
-    if !database.print_request_exists(id)? {
-        return Err(ApplicationError::NotFound(format!("la solicitud {}", id)));
-    }
-    if database.get_file(id)?.is_some() {
-        return Err(ApplicationError::Conflict(format!(
-            "la solicitud {} ya tiene un archivo STL",
-            id
-        )));
-    }
-
-    let query = parse_form(&request.query);
-    let file_name = query.get("file_name").map(String::as_str).unwrap_or("");
-
-    validate_stl(file_name, &request.body)?;
-    let saved = database.save_stl(id, file_name, &request.body)?;
-
-    if slicer_queue.send(saved.id).is_err() {
-        log_error("The slicer is not running; the file will be sliced on the next restart");
-    }
-
-    Ok(json_response(201, &saved.to_json()))
 }
 
 fn download_gcode(request: &Request, database: &Database) -> Result<Vec<u8>, ApplicationError> {
@@ -236,6 +241,8 @@ fn error_response(error: &ApplicationError) -> String {
         ApplicationError::BadRequest(reason) => json_error(400, reason),
         ApplicationError::NotFound(resource) => json_error(404, &format!("no existe {}", resource)),
         ApplicationError::Conflict(reason) => json_error(409, reason),
+        ApplicationError::Unauthorized(reason) => json_error(401, reason),
+        ApplicationError::Forbidden(reason) => json_error(403, reason),
         ApplicationError::InternalServerError(details) => {
             log_error(details);
             json_error(500, "error interno del servidor")
@@ -243,93 +250,127 @@ fn error_response(error: &ApplicationError) -> String {
     }
 }
 
-fn create_printer(
-    request: &Request,
-    scheduler: &Arc<Mutex<Scheduler>>,
-) -> Result<String, ApplicationError> {
-    let body_str = std::str::from_utf8(&request.body).unwrap_or("");
-    let form = parse_form(body_str);
-
-    let id = Utc::now().timestamp_millis();
-    let name = form
-        .get("name")
-        .cloned()
-        .unwrap_or_else(|| format!("Impresora {id}"));
-
-    let max_capacity_mm3 = form.get("max_capacity_mm3").and_then(|c| c.parse().ok());
-    let printer = Printer::with_details(id, name, max_capacity_mm3);
-
-    {
-        let mut scheduler_lock = scheduler.lock().map_err(|_| {
-            ApplicationError::InternalServerError("Error al acceder al Scheduler".to_string())
-        })?;
-        scheduler_lock.add_printer(printer);
+/// Quién puede usar cada ruta de la agenda: dar de alta o eliminar impresoras es del
+/// superadmin; ver la agenda y manejar los trabajos, de todo el personal.
+fn agenda_roles(method: &str, path: &str) -> &'static [Role] {
+    let is_printer = path == "/api/v1/printers" || path.starts_with("/api/v1/printers/");
+    let changes_printer_list = matches!(method, "POST" | "DELETE") && !path.ends_with("/status");
+    if is_printer && changes_printer_list {
+        SUPERADMIN
+    } else {
+        STAFF
     }
-
-    Ok(json_response(
-        201,
-        &format!("{{\"message\":\"Impresora creada\",\"id\":{id}}}"),
-    ))
 }
 
-fn update_printer_status(
-    printer_id: i64,
-    request: &Request,
-    scheduler: &Arc<Mutex<Scheduler>>,
-) -> Result<String, ApplicationError> {
-    let body_str = std::str::from_utf8(&request.body).unwrap_or("");
-    let form = parse_form(body_str);
+/// Ayudas para los tests de la API: arman el pedido HTTP completo, con token si hace falta.
+#[cfg(test)]
+pub(super) mod test_support {
+    use std::path::Path;
+    use std::sync::mpsc::channel;
+    use std::sync::{Arc, Mutex};
 
-    let status_str = form
-        .get("status")
-        .ok_or_else(|| ApplicationError::BadRequest("Falta el campo 'status'".to_string()))?;
+    use super::handle_request;
+    use crate::config::AuthConfig;
+    use crate::db::Database;
+    use crate::db::test_support::create_test_user;
+    use crate::models::scheduler::Scheduler;
+    use crate::models::user::Role;
 
-    let new_status = match status_str.to_lowercase().as_str() {
-        "available" => PrinterStatus::Available,
-        "busy" => PrinterStatus::Busy,
-        "maintenance" => PrinterStatus::Maintenance,
-        "offline" => PrinterStatus::Offline,
-        "awaiting_confirmation" => PrinterStatus::AwaitingConfirmation,
-        _ => return Err(ApplicationError::BadRequest("Estado inválido".to_string())),
-    };
+    pub fn auth_config() -> AuthConfig {
+        AuthConfig {
+            admin_username: "LMAFIUBA".to_string(),
+            admin_email: "lma@fi.uba.ar".to_string(),
+            admin_password: "12345678".to_string(),
+            session_hours: 8,
+        }
+    }
 
-    let mut scheduler_lock = scheduler.lock().map_err(|_| {
-        ApplicationError::InternalServerError("Error al acceder al Scheduler".to_string())
-    })?;
+    pub fn send(
+        database: &Database,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+        body: &str,
+    ) -> Vec<u8> {
+        send_bytes(database, method, path, token, None, body.as_bytes())
+    }
 
-    if scheduler_lock.set_printer_status(printer_id, new_status) {
-        Ok(json_response(
-            200,
-            "{\"message\":\"Estado de impresora actualizado\"}",
-        ))
-    } else {
-        Err(ApplicationError::NotFound(
-            "Impresora no encontrada".to_string(),
-        ))
+    /// Como `send`, pero con un Content-Type y un cuerpo binario (para los multipart).
+    pub fn send_bytes(
+        database: &Database,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+        content_type: Option<&str>,
+        body: &[u8],
+    ) -> Vec<u8> {
+        let (slicer_queue, _receiver) = channel();
+        let scheduler = Arc::new(Mutex::new(Scheduler::new(vec![])));
+        let cookie = token
+            .map(|token| format!("Cookie: lma_session={}\r\n", token))
+            .unwrap_or_default();
+        let content_type = content_type
+            .map(|content_type| format!("Content-Type: {}\r\n", content_type))
+            .unwrap_or_default();
+        let mut raw = format!(
+            "{} {} HTTP/1.1\r\nHost: test\r\n{}{}Content-Length: {}\r\n\r\n",
+            method,
+            path,
+            cookie,
+            content_type,
+            body.len(),
+        )
+        .into_bytes();
+        raw.extend_from_slice(body);
+        handle_request(
+            &raw,
+            database,
+            &slicer_queue,
+            &scheduler,
+            &auth_config(),
+            Path::new("/no/existe"),
+        )
+    }
+
+    /// Crea un usuario con una sesión abierta sin pasar por el login (y sin el costo de argon2).
+    pub fn session_for(database: &Database, role: Role, username: &str) -> String {
+        let user = create_test_user(database, role, username);
+        let token = format!("token-{}", username);
+        database.create_session(&token, user.id, 8).unwrap();
+        token
+    }
+
+    pub fn status(response: &[u8]) -> u16 {
+        String::from_utf8_lossy(&response[9..12]).parse().unwrap()
+    }
+
+    pub fn body_text(response: &[u8]) -> String {
+        let text = String::from_utf8_lossy(response);
+        text.split_once("\r\n\r\n").map(|(_, body)| body.to_string()).unwrap_or_default()
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::test_support::{body_text, send, send_bytes, session_for, status};
     use super::*;
     use crate::db::test_support::{create_test_request, test_database};
-    use std::sync::mpsc::channel;
+    use crate::models::user::Role;
+    use crate::server::multipart::test_support::multipart_body;
 
-    fn get(database: &Database, path: &str) -> Vec<u8> {
-        let (slicer_queue, _receiver) = channel();
-        let scheduler = Arc::new(Mutex::new(Scheduler::new(vec![])));
-        let raw = format!("GET {} HTTP/1.1\r\nHost: test\r\n\r\n", path);
-        handle_request(raw.as_bytes(), database, &slicer_queue, &scheduler)
+    fn get(database: &Database, path: &str, token: &str) -> Vec<u8> {
+        send(database, "GET", path, Some(token), "")
     }
 
     #[test]
     fn test_download_stl_keeps_binary_bytes() {
         let database = test_database();
+        let token = session_for(&database, Role::Operador, "jperez");
         let id = create_test_request(&database).id;
         let stl = [0x00, 0xFF, 0x80, 0xC3, b'x'];
         database.save_stl(id, "Pieza.STL", &stl).unwrap();
 
-        let response = get(&database, &format!("/api/v1/print-requests/{}/stl", id));
+        let response = get(&database, &format!("/api/v1/print-requests/{}/stl", id), &token);
 
         let head = String::from_utf8_lossy(&response[..response.len() - stl.len()]);
         assert!(head.starts_with("HTTP/1.1 200 OK\r\n"));
@@ -341,25 +382,223 @@ mod tests {
     #[test]
     fn test_download_stl_without_file_is_not_found() {
         let database = test_database();
+        let token = session_for(&database, Role::Operador, "jperez");
         let id = create_test_request(&database).id;
 
-        let response = get(&database, &format!("/api/v1/print-requests/{}/stl", id));
+        let response = get(&database, &format!("/api/v1/print-requests/{}/stl", id), &token);
         assert!(response.starts_with(b"HTTP/1.1 404"));
 
-        let response = get(&database, "/api/v1/print-requests/999/stl");
+        let response = get(&database, "/api/v1/print-requests/999/stl", &token);
         assert!(response.starts_with(b"HTTP/1.1 404"));
     }
 
     #[test]
     fn test_download_stl_while_slicing_is_pending() {
         let database = test_database();
+        let token = session_for(&database, Role::Operador, "jperez");
         let id = create_test_request(&database).id;
         database.save_stl(id, "pieza.stl", b"solid x").unwrap();
 
-        let gcode = get(&database, &format!("/api/v1/print-requests/{}/gcode", id));
+        let gcode = get(&database, &format!("/api/v1/print-requests/{}/gcode", id), &token);
         assert!(gcode.starts_with(b"HTTP/1.1 409"));
-        let stl = get(&database, &format!("/api/v1/print-requests/{}/stl", id));
+        let stl = get(&database, &format!("/api/v1/print-requests/{}/stl", id), &token);
         assert!(stl.starts_with(b"HTTP/1.1 200"));
         assert!(stl.ends_with(b"solid x"));
+    }
+
+    #[test]
+    fn test_staff_routes_require_session() {
+        let database = test_database();
+        let path = "/api/v1/print-requests";
+
+        assert_eq!(status(&send(&database, "GET", path, None, "")), 401);
+        assert_eq!(status(&send(&database, "GET", path, Some("inventado"), "")), 401);
+
+        let token = session_for(&database, Role::Operador, "jperez");
+        assert_eq!(status(&get(&database, path, &token)), 200);
+        assert_eq!(status(&get(&database, "/api/v1/scheduler/status", &token)), 200);
+    }
+
+    #[test]
+    fn test_creating_print_request_is_still_public() {
+        let database = test_database();
+        let response = create_with_stl(&database, &REQUEST_FIELDS, Some(("pieza.stl", TETRAHEDRON)));
+        assert_eq!(status(&response), 201);
+    }
+
+    /// Un STL ASCII válido: un tetraedro de 10 mm.
+    const TETRAHEDRON: &[u8] = b"solid t
+facet normal 0 0 0
+ outer loop
+  vertex 0 0 0
+  vertex 0 10 0
+  vertex 10 0 0
+ endloop
+endfacet
+facet normal 0 0 0
+ outer loop
+  vertex 0 0 0
+  vertex 10 0 0
+  vertex 0 0 10
+ endloop
+endfacet
+facet normal 0 0 0
+ outer loop
+  vertex 10 0 0
+  vertex 0 10 0
+  vertex 0 0 10
+ endloop
+endfacet
+facet normal 0 0 0
+ outer loop
+  vertex 0 0 0
+  vertex 0 0 10
+  vertex 0 10 0
+ endloop
+endfacet
+endsolid t
+";
+
+    const REQUEST_FIELDS: [(&str, &str); 3] = [
+        ("name", "Ana"),
+        ("email", "ana@fi.uba.ar"),
+        ("description", "Engranaje"),
+    ];
+
+    fn create_with_stl(
+        database: &Database,
+        fields: &[(&str, &str)],
+        file: Option<(&str, &[u8])>,
+    ) -> Vec<u8> {
+        let (content_type, body) = multipart_body(
+            fields,
+            file.map(|(file_name, bytes)| ("stl", file_name, bytes)),
+        );
+        send_bytes(
+            database,
+            "POST",
+            "/api/v1/print-requests",
+            None,
+            Some(&content_type),
+            &body,
+        )
+    }
+
+    #[test]
+    fn test_create_print_request_saves_request_and_stl_together() {
+        let database = test_database();
+        let response = create_with_stl(&database, &REQUEST_FIELDS, Some(("Pieza.STL", TETRAHEDRON)));
+        assert_eq!(status(&response), 201);
+        let body = body_text(&response);
+        assert!(body.contains("\"file\":{"));
+        assert!(body.contains("\"slicing_status\":\"pending\""));
+
+        let requests = database.list_print_requests().unwrap();
+        assert_eq!(requests.len(), 1);
+        let file = database.get_file(requests[0].id).unwrap().unwrap();
+        assert_eq!(file.file_name, "Pieza.STL");
+        assert_eq!(file.size_bytes, TETRAHEDRON.len() as i64);
+    }
+
+    #[test]
+    fn test_create_print_request_without_valid_stl_saves_nothing() {
+        let database = test_database();
+
+        let without_file = create_with_stl(&database, &REQUEST_FIELDS, None);
+        assert_eq!(status(&without_file), 400);
+        assert!(body_text(&without_file).contains("falta el archivo STL"));
+
+        let not_stl = create_with_stl(&database, &REQUEST_FIELDS, Some(("pieza.stl", b"hola")));
+        assert_eq!(status(&not_stl), 400);
+
+        let missing_email = create_with_stl(
+            &database,
+            &REQUEST_FIELDS[..1],
+            Some(("pieza.stl", TETRAHEDRON)),
+        );
+        assert_eq!(status(&missing_email), 400);
+
+        assert!(database.list_print_requests().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_create_print_request_requires_multipart() {
+        let database = test_database();
+        let body = "name=Ana&email=ana%40fi.uba.ar&description=Engranaje";
+        assert_eq!(
+            status(&send(&database, "POST", "/api/v1/print-requests", None, body)),
+            400
+        );
+    }
+
+    #[test]
+    fn test_non_api_paths_go_to_the_web_page() {
+        let database = test_database();
+        // En los tests la carpeta de la página no existe: se recibe el aviso de compilarla.
+        let page = send(&database, "GET", "/", None, "");
+        assert_eq!(status(&page), 404);
+        assert!(body_text(&page).contains("trunk build"));
+
+        // Una ruta de la API que no existe sigue siendo un 404 de la API, no la página.
+        let api = send(&database, "GET", "/api/v1/nada", None, "");
+        assert_eq!(status(&api), 404);
+        assert!(body_text(&api).contains("no existe /api/v1/nada"));
+    }
+
+    #[test]
+    fn test_separate_stl_upload_no_longer_exists() {
+        let database = test_database();
+        let id = create_test_request(&database).id;
+        let response = send(
+            &database,
+            "POST",
+            &format!("/api/v1/print-requests/{}/stl?file_name=x.stl", id),
+            None,
+            "solid x",
+        );
+        assert_eq!(status(&response), 404);
+        assert!(database.get_file(id).unwrap().is_none());
+    }
+
+    #[test]
+    fn test_only_superadmin_creates_printers() {
+        let database = test_database();
+        let operator = session_for(&database, Role::Operador, "jperez");
+        let superadmin = session_for(&database, Role::Superadmin, "lmafiuba");
+
+        let body = "name=Prusa";
+        assert_eq!(
+            status(&send(&database, "POST", "/api/v1/printers", Some(&operator), body)),
+            403
+        );
+        assert_eq!(
+            status(&send(&database, "POST", "/api/v1/printers", Some(&superadmin), body)),
+            201
+        );
+    }
+
+    #[test]
+    fn test_agenda_roles() {
+        assert_eq!(agenda_roles("POST", "/api/v1/printers"), SUPERADMIN);
+        assert_eq!(agenda_roles("DELETE", "/api/v1/printers/3"), SUPERADMIN);
+        assert_eq!(agenda_roles("GET", "/api/v1/printers"), STAFF);
+        assert_eq!(agenda_roles("PATCH", "/api/v1/printers/3/status"), STAFF);
+        assert_eq!(agenda_roles("GET", "/api/v1/scheduler/jobs"), STAFF);
+        assert_eq!(agenda_roles("POST", "/api/v1/scheduler/jobs"), STAFF);
+        assert_eq!(agenda_roles("DELETE", "/api/v1/scheduler/jobs/3"), STAFF);
+    }
+
+    #[test]
+    fn test_agenda_requires_session() {
+        let database = test_database();
+        let operator = session_for(&database, Role::Operador, "jperez");
+
+        assert_eq!(status(&send(&database, "GET", "/api/v1/printers", None, "")), 401);
+        assert_eq!(status(&get(&database, "/api/v1/printers", &operator)), 200);
+        assert_eq!(status(&get(&database, "/api/v1/scheduler/jobs", &operator)), 200);
+        assert_eq!(
+            status(&send(&database, "DELETE", "/api/v1/printers/1", Some(&operator), "")),
+            403
+        );
     }
 }

@@ -1,4 +1,15 @@
-# compilación
+# compilación del frontend
+FROM rust:1-slim-bookworm AS frontend
+
+RUN rustup target add wasm32-unknown-unknown
+
+RUN cargo install trunk --version 0.21.14 --locked
+
+WORKDIR /frontend
+COPY frontend/ ./
+RUN trunk build --release
+
+# compilación del backend
 FROM rust:1-slim-bookworm AS builder
 
 WORKDIR /app
@@ -20,7 +31,11 @@ RUN apt-get update \
 WORKDIR /app
 
 COPY --from=builder /app/target/release/proyecto-lma .
+COPY --from=frontend /frontend/dist ./static
 COPY slicer ./slicer
+
+
+ENV STATIC_DIR=/app/static
 
 RUN mkdir -p /app/data
 

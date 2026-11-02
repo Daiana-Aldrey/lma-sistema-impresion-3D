@@ -7,6 +7,8 @@ pub enum ApplicationError {
     InternalServerError(String),
     BadRequest(String),
     Conflict(String),
+    Unauthorized(String),
+    Forbidden(String),
 }
 
 impl fmt::Display for ApplicationError {
@@ -23,6 +25,12 @@ impl fmt::Display for ApplicationError {
             }
             ApplicationError::Conflict(reason) => {
                 write!(formatter, "Conflict: {}", reason)
+            }
+            ApplicationError::Unauthorized(reason) => {
+                write!(formatter, "Unauthorized: {}", reason)
+            }
+            ApplicationError::Forbidden(reason) => {
+                write!(formatter, "Forbidden: {}", reason)
             }
         }
     }
@@ -66,6 +74,12 @@ mod tests {
             format!("{}", error),
             "Internal server error: Database timeout"
         );
+    }
+
+    #[test]
+    fn test_forbidden_display() {
+        let error = ApplicationError::Forbidden("solo el superadmin".to_string());
+        assert_eq!(format!("{}", error), "Forbidden: solo el superadmin");
     }
 
     #[test]

@@ -5,6 +5,9 @@ pub mod http;
 #[allow(clippy::module_inception)]
 pub mod server;
 pub mod streams;
+pub mod multipart;
+pub mod static_files;
+pub mod tcp;
 
 #[allow(unused_imports)]
 pub use client::{Client, FileUploadState};

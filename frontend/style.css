@@ -232,6 +232,7 @@ label { display: block; font-weight: 600; font-size: 0.9rem; margin-bottom: 0.35
 
 input[type="text"],
 input[type="email"],
+input[type="password"],
 textarea {
   width: 100%;
   padding: 0.6rem 0.75rem;
@@ -326,6 +327,10 @@ footer {
 
 /* ---------- Página del laboratorio ---------- */
 
+/* Columna centrada del panel: el main.staff es de ancho completo por la agenda */
+.staff-content { max-width: 760px; margin: 0 auto; }
+.staff-content.narrow { max-width: 420px; }
+.staff-content.wide { max-width: none; }
 .login { max-width: 420px; }
 .staff-header {
   display: flex;
@@ -345,6 +350,76 @@ footer {
 }
 .link-button:hover { text-decoration: underline; }
 .empty { color: var(--muted); }
+
+/* Pestañas: Solicitudes / Operadores / Mi cuenta */
+.tabs {
+  display: flex;
+  gap: 0.25rem;
+  margin-bottom: 1.25rem;
+  border-bottom: 1px solid var(--line);
+}
+.tab {
+  border: none;
+  border-bottom: 3px solid transparent;
+  background: none;
+  padding: 0.5rem 0.9rem;
+  margin-bottom: -1px;
+  color: var(--muted);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.tab:hover { color: var(--ink); }
+.tab.active { color: var(--fiuba-blue-dark); border-bottom-color: var(--fiuba-blue); }
+
+.panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+.panel-header h2 { margin: 0; font-size: 1.25rem; }
+.button-small { padding: 0.45rem 0.9rem; font-size: 0.9rem; }
+
+/* Operadores */
+.operator-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  padding: 1rem 1.25rem;
+}
+.operator-card h3 { margin: 0; font-size: 1.05rem; }
+.operator-card.inactive { background: #f5f7f9; }
+.operator-card.inactive h3 { color: var(--muted); }
+.operator-info { flex: 1; min-width: 12rem; }
+.operator-actions { display: flex; gap: 1rem; }
+.badge {
+  padding: 0.15rem 0.6rem;
+  border-radius: 999px;
+  background: #dcfce7;
+  color: #14532d;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+.badge.badge-off { background: #eceff1; color: var(--muted); }
+.operator-form { margin-bottom: 0.75rem; }
+.operator-form h3 { margin: 0 0 1rem; font-size: 1.05rem; }
+.form-actions { display: flex; align-items: center; gap: 1.25rem; }
+.form-actions .button { width: auto; margin-top: 0; }
+
+/* Mi cuenta */
+.account { margin-bottom: 1rem; }
+.account h2 { margin: 0 0 1rem; font-size: 1.15rem; }
+.account-data {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.4rem 1.25rem;
+  margin: 0;
+}
+.account-data dt { color: var(--muted); font-weight: 600; }
+.account-data dd { margin: 0; word-break: break-all; }
 
 .request-list { display: flex; flex-direction: column; gap: 0.75rem; }
 .request-card h3 { margin: 0 0 0.2rem; font-size: 1.05rem; }
@@ -373,7 +448,10 @@ footer {
 .download {
   margin-left: auto;
   padding: 0.35rem 0.8rem;
+  border: none;
   border-radius: 8px;
+  font: inherit;
+  cursor: pointer;
   background: #22a35a;
   color: white;
   font-weight: 600;
