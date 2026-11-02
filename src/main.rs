@@ -7,9 +7,7 @@ mod print_request;
 mod server;
 mod service;
 mod slicer;
-mod stl_file;
 mod utils;
-mod validacion_stl;
 
 use std::sync::{Arc, Mutex};
 

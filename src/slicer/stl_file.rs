@@ -2,7 +2,7 @@
 
 use crate::utils::ApplicationError;
 use crate::server::http::json_escape;
-use crate::validacion_stl::validar_stl;
+use crate::slicer::stl_validation::validate_stl as deep_validate_stl;
 
 const MAX_STL_BYTES: usize = 10 * 1024 * 1024;
 
@@ -38,7 +38,7 @@ impl StlFile {
 
 /// Esto solo revisa el nombre, la extensión y que no esté vacío.
 pub fn validate_stl(file_name: &str, bytes: &[u8]) -> Result<(), ApplicationError> {
-    validar_stl(file_name, bytes, MAX_STL_BYTES)
+    deep_validate_stl(file_name, bytes, MAX_STL_BYTES)
         .map(|_| ())
         .map_err(|error| ApplicationError::BadRequest(error.to_string()))
 }

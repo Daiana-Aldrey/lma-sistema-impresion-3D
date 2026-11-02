@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::server::http::json_escape;
-use crate::stl_file::StlFile;
+use crate::slicer::stl_file::StlFile;
 use crate::utils::error::ApplicationError;
 
 const MAX_NAME: usize = 100;
