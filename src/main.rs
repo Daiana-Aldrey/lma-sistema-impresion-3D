@@ -68,7 +68,7 @@ fn main() -> Result<(), ApplicationError> {
     let scheduler = Arc::clone(&scheduler);
 
     server
-        .listen(move |request| api::handle_request(&request, &database, &slicer_queue, &scheduler))
+        .listen(move |_id, _client, request| api::handle_request(&request, &database, &slicer_queue, &scheduler))
         .map_err(|err| {
             log_error(&format!("Fatal error running server: {}", err));
             ApplicationError::from(err)
