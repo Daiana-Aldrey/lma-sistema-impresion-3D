@@ -7,7 +7,7 @@ use tokio::runtime::Runtime;
 
 use crate::print_request::{NewPrintRequest, PrintRequest};
 use crate::utils::error::ApplicationError;
-use crate::stl_file::StlFile;
+use crate::slicer::stl_file::StlFile;
 
 type PrintRequestRow = (i64, String, String, String, String);
 fn row_to_print_request(

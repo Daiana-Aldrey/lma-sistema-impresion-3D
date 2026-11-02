@@ -82,7 +82,7 @@ pub fn start_worker(config: SlicerConfig, database: Arc<Database>) -> Sender<i64
     sender
 }
 
-fn process_file(config: &SlicerConfig, database: &Database, file_id: i64) {
+pub fn process_file(config: &SlicerConfig, database: &Database, file_id: i64) {
     let stl = match database.get_stl(file_id) {
         Ok(Some(stl)) => stl,
         Ok(None) => {

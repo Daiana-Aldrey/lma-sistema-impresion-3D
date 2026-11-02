@@ -7,9 +7,7 @@ mod print_request;
 mod server;
 mod service;
 mod slicer;
-mod stl_file;
 mod utils;
-mod validacion_stl;
 
 use std::sync::{Arc, Mutex};
 
@@ -77,7 +75,7 @@ fn main() -> Result<(), ApplicationError> {
     let scheduler = Arc::clone(&scheduler);
 
     server
-        .listen(move |request| {
+        .listen(move |_id, _client, request| {
             api::handle_request(
                 &request,
                 &database,
