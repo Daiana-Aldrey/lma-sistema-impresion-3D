@@ -1,4 +1,6 @@
 mod api;
+mod calendar;
+mod components;
 mod format;
 mod json;
 mod operators;
@@ -109,7 +111,7 @@ fn Home() -> impl IntoView {
             <div class="hero-inner">
                 <div class="hero-text">
                     <span class="eyebrow">"Impresión 3D en la facultad"</span>
-                    <h1>"¿Tenés una idea? " <span class="accent">"La imprimimos."</span></h1>
+                    <h1>"¿Tenés una idea? " <span class="accent">"La imprimimos."</span></h1>
                     <p class="lead">
                         "El laboratorio imprime piezas para estudiantes, docentes e investigadores "
                         "de FIUBA: prototipos, repuestos, maquetas y piezas para tus trabajos "
@@ -371,17 +373,22 @@ fn StaffPage(
     checking_session: RwSignal<bool>,
 ) -> impl IntoView {
     view! {
-        <main class="staff">
-            <a class="back" href="#">"← Volver"</a>
-            {move || {
-                if checking_session.get() {
-                    return view! { <p class="empty">"Cargando..."</p> }.into_any();
-                }
-                match session.get() {
-                    Some(user) => view! { <StaffArea user=user session=session /> }.into_any(),
-                    None => view! { <LoginForm session=session /> }.into_any(),
-                }
-            }}
+        <main class="staff w-full max-w-none px-4 md:px-8">
+            // El <main> del laboratorio ocupa todo el ancho (lo necesita la agenda); el resto
+            // del panel va en una columna centrada, como las demás páginas.
+            // Sin sesión se angosta al ancho del formulario de login, así queda centrado.
+            <div class="staff-content" class:narrow=move || session.get().is_none()>
+                <a class="back" href="#">"← Volver"</a>
+                {move || {
+                    if checking_session.get() {
+                        return view! { <p class="empty">"Cargando..."</p> }.into_any();
+                    }
+                    match session.get() {
+                        Some(user) => view! { <StaffArea user=user session=session /> }.into_any(),
+                        None => view! { <LoginForm session=session /> }.into_any(),
+                    }
+                }}
+            </div>
         </main>
     }
 }
@@ -488,10 +495,10 @@ fn LoginForm(session: RwSignal<Option<StaffUser>>) -> impl IntoView {
 
 #[component]
 fn RequestList() -> impl IntoView {
-    // None mientras llega la primera respuesta.
+     // None mientras llega la primera respuesta.
     let print_requests = RwSignal::new(None::<Vec<PrintRequest>>);
     let error = RwSignal::new(None::<String>);
-    // El temporizador de la próxima recarga, si hay una programada. Se guarda para
+        // El temporizador de la próxima recarga, si hay una programada. Se guarda para
     // cancelarlo cuando la lista deja de mostrarse (por ejemplo, al cerrar sesión).
     let next_reload = StoredValue::new(None::<TimeoutHandle>);
 
@@ -501,7 +508,7 @@ fn RequestList() -> impl IntoView {
 
     load_requests(print_requests, error, next_reload);
 
-    // Leptos corre esto antes de liberar las señales del componente.
+        // Leptos corre esto antes de liberar las señales del componente.
     on_cleanup(move || {
         if let Some(handle) = next_reload.try_update_value(Option::take).flatten() {
             handle.clear();
@@ -517,7 +524,7 @@ fn RequestList() -> impl IntoView {
                 <div class="request-list">
                     <For
                         each=move || print_requests.get().unwrap_or_default()
-                        // La clave incluye el estado: si cambia, la tarjeta se vuelve a dibujar.
+                                                // La clave incluye el estado: si cambia, la tarjeta se vuelve a dibujar.
                         key=|request| (request.id, request.file.as_ref().map(|file| file.slicing_status))
                         children=|request| view! { <RequestCard request=request /> }
                     />

@@ -327,6 +327,9 @@ footer {
 
 /* ---------- Página del laboratorio ---------- */
 
+/* Columna centrada del panel: el main.staff es de ancho completo por la agenda */
+.staff-content { max-width: 760px; margin: 0 auto; }
+.staff-content.narrow { max-width: 420px; }
 .login { max-width: 420px; }
 .staff-header {
   display: flex;
@@ -406,7 +409,7 @@ footer {
 .form-actions .button { width: auto; margin-top: 0; }
 
 /* Mi cuenta */
-.account { margin-bottom: 1rem; max-width: 560px; }
+.account { margin-bottom: 1rem; }
 .account h2 { margin: 0 0 1rem; font-size: 1.15rem; }
 .account-data {
   display: grid;
