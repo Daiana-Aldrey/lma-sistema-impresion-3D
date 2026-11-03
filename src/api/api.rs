@@ -19,6 +19,7 @@ use crate::server::static_files::serve_static;
 use crate::service::auth_service::{STAFF, SUPERADMIN, authorize};
 use crate::utils::error::ApplicationError;
 use crate::utils::logger::log_error;
+use crate::service::profile_service::{get_profile, list_profiles, upload_profile};
 
 const PRINT_REQUEST_PREFIX: &str = "/api/v1/print-requests/";
 
@@ -79,6 +80,28 @@ pub fn handle_request(
             users_api::update_operator(&request, database).map(String::into_bytes)
         }
 
+        // --- RUTAS DE PERFILES DE PRUSASLICER ---
+        ("POST", path)
+            if path.starts_with("/api/v1/printers/") && path.ends_with("/profiles") =>
+        {
+            authorize(&request, database, STAFF)
+                .and_then(|_| upload_printer_profile(&request, database, scheduler))
+                .map(String::into_bytes)
+        }
+        ("GET", path)
+            if path.starts_with("/api/v1/printers/") && path.ends_with("/profiles") =>
+        {
+            authorize(&request, database, STAFF)
+                .and_then(|_| list_printer_profiles(&request, database, scheduler))
+                .map(String::into_bytes)
+        }
+        ("GET", path)
+            if path.starts_with("/api/v1/printers/") && path.ends_with("/download") =>
+        {
+            authorize(&request, database, STAFF)
+                .and_then(|_| download_printer_profile(&request, database, scheduler))
+        }
+
         // --- RUTAS DE LA AGENDA (impresoras y trabajos) ---
         // Las atiende agenda.rs; acá solo se controla quién puede usarlas.
         (method, path) if is_agenda_path(path) => {
@@ -97,6 +120,55 @@ pub fn handle_request(
     match result {
         Ok(response) => response,
         Err(err) => error_response(&err).into_bytes(),
+    }
+}
+
+fn printer_id_from_profile_path(path: &str) -> Result<i64, ApplicationError> {
+    let id_text = path
+        .strip_prefix("/api/v1/printers/")
+        .and_then(|rest| rest.strip_suffix("/profiles"))
+        .unwrap_or("");
+
+    id_text
+        .parse()
+        .map_err(|_| ApplicationError::BadRequest(format!("'{}' no es un id válido", id_text)))
+}
+
+fn profile_ids_from_download_path(
+    path: &str,
+) -> Result<(i64, i64), ApplicationError> {
+    let ids = path
+        .strip_prefix("/api/v1/printers/")
+        .and_then(|rest| rest.strip_suffix("/download"))
+        .ok_or_else(|| ApplicationError::BadRequest("ruta de descarga inválida".to_string()))?;
+
+    let (printer_id, profile_id) = ids
+        .split_once("/profiles/")
+        .ok_or_else(|| ApplicationError::BadRequest("ruta de descarga inválida".to_string()))?;
+
+    let printer_id = printer_id
+        .parse()
+        .map_err(|_| ApplicationError::BadRequest("id de impresora inválido".to_string()))?;
+
+    let profile_id = profile_id
+        .parse()
+        .map_err(|_| ApplicationError::BadRequest("id de perfil inválido".to_string()))?;
+
+    Ok((printer_id, profile_id))
+}
+
+fn ensure_printer_exists(
+    printer_id: i64,
+    scheduler: &Arc<Mutex<Scheduler>>,
+) -> Result<(), ApplicationError> {
+    let scheduler = lock_scheduler(scheduler)?;
+
+    if scheduler.printers.iter().any(|printer| printer.id == printer_id) {
+        Ok(())
+    } else {
+        Err(ApplicationError::NotFound(format!(
+            "impresora {printer_id}"
+        )))
     }
 }
 
@@ -223,6 +295,87 @@ fn download_stl(request: &Request, database: &Database) -> Result<Vec<u8>, Appli
         &stl,
     ))
 }
+
+fn upload_printer_profile(request: &Request, database: &Database, scheduler: &Arc<Mutex<Scheduler>>) -> Result<String, ApplicationError> {
+        let printer_id = printer_id_from_profile_path(&request.path)?;
+
+        ensure_printer_exists(printer_id, scheduler)?;
+
+        let content_type = request
+            .headers
+            .get("content-type")
+            .map(String::as_str)
+            .unwrap_or("");
+
+        let mut multipart = parse_multipart(content_type, &request.body)?;
+
+        let profile = multipart
+            .files
+            .remove("profile")
+            .ok_or_else(|| {
+                ApplicationError::BadRequest("falta el archivo de perfil".to_string())
+            })?;
+
+        let saved = upload_profile(
+            database,
+            printer_id,
+            &profile.file_name,
+            &profile.bytes,
+        )?;
+
+        Ok(json_response(
+            201,
+            &format!(
+                "{{\"id\":{},\"printer_id\":{},\"file_name\":\"{}\"}}",
+                saved.id, saved.printer_id, saved.file_name
+            ),
+        ))
+    }
+
+    fn list_printer_profiles(request: &Request, database: &Database, scheduler: &Arc<Mutex<Scheduler>>) -> Result<String, ApplicationError> {
+        let printer_id = printer_id_from_profile_path(&request.path)?;
+
+        ensure_printer_exists(printer_id, scheduler)?;
+
+        let profiles = list_profiles(database, printer_id)?;
+
+        let items: Vec<String> = profiles
+            .iter()
+            .map(|profile| {
+                format!(
+                    "{{\"id\":{},\"printer_id\":{},\"file_name\":\"{}\",\"size_bytes\":{},\"layer_height\":{},\"nozzle_diameter\":{},\"temperature\":{},\"created_at\":\"{}\"}}",
+                    profile.id,
+                    profile.printer_id,
+                    profile.file_name,
+                    profile.size_bytes,
+                    profile.layer_height,
+                    profile.nozzle_diameter,
+                    profile.temperature,
+                    profile.created_at
+                )
+            })
+            .collect();
+
+        Ok(json_response(200, &format!("[{}]", items.join(","))))
+    }
+
+    fn download_printer_profile(request: &Request,database: &Database,scheduler: &Arc<Mutex<Scheduler>>) -> Result<Vec<u8>, ApplicationError> {
+        let (printer_id, profile_id) = profile_ids_from_download_path(&request.path)?;
+
+        ensure_printer_exists(printer_id, scheduler)?;
+
+        let (profile, bytes) = get_profile(database, printer_id, profile_id)?
+            .ok_or_else(|| {
+                ApplicationError::NotFound(format!("perfil {profile_id}"))
+            })?;
+
+        Ok(file_response(
+            "text/plain; charset=utf-8",
+            &profile.file_name,
+            &bytes,
+        ))
+    }
+
 
 fn print_request_id_from_path(path: &str, suffix: &str) -> Result<i64, ApplicationError> {
     let id_text = path
@@ -355,9 +508,44 @@ mod tests {
     use crate::db::test_support::{create_test_request, test_database};
     use crate::models::user::Role;
     use crate::server::multipart::test_support::multipart_body;
+    use crate::models::lma::Printer;
 
     fn get(database: &Database, path: &str, token: &str) -> Vec<u8> {
         send(database, "GET", path, Some(token), "")
+    }
+
+    fn send_profile_request(database: &Database, method: &str, path: &str, token: Option<&str>, content_type: Option<&str>, body: &[u8]) -> Vec<u8> {
+        let (slicer_queue, _receiver) = std::sync::mpsc::channel();
+        let scheduler = Arc::new(Mutex::new(Scheduler::new(vec![Printer::new(1)])));
+
+        let cookie = token
+            .map(|token| format!("Cookie: lma_session={}\r\n", token))
+            .unwrap_or_default();
+
+        let content_type = content_type
+            .map(|value| format!("Content-Type: {}\r\n", value))
+            .unwrap_or_default();
+
+        let mut raw = format!(
+            "{} {} HTTP/1.1\r\nHost: test\r\n{}{}Content-Length: {}\r\n\r\n",
+            method,
+            path,
+            cookie,
+            content_type,
+            body.len(),
+        )
+        .into_bytes();
+
+        raw.extend_from_slice(body);
+
+        handle_request(
+            &raw,
+            database,
+            &slicer_queue,
+            &scheduler,
+            &test_support::auth_config(),
+            std::path::Path::new("/no/existe"),
+        )
     }
 
     #[test]
@@ -598,5 +786,99 @@ endsolid t
             status(&send(&database, "DELETE", "/api/v1/printers/1", Some(&operator), "")),
             403
         );
+    }
+
+    #[test]
+    fn test_upload_printer_profile() {
+        let database = test_database();
+        let token = session_for(&database, Role::Operador, "jperez");
+        let profile_bytes = include_bytes!("../../slicer/config.ini");
+
+        let (content_type, body) = multipart_body(
+            &[],
+            Some(("profile", "config.ini", profile_bytes)),
+        );
+
+        let response = send_profile_request(
+            &database,
+            "POST",
+            "/api/v1/printers/1/profiles",
+            Some(&token),
+            Some(&content_type),
+            &body,
+        );
+
+        assert_eq!(status(&response), 201);
+
+        let profiles = database.list_printer_profiles(1).unwrap();
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].file_name, "config.ini");
+    }
+
+    #[test]
+    fn test_list_printer_profiles() {
+        let database = test_database();
+        let token = session_for(&database, Role::Operador, "jperez");
+        let profile_bytes = include_bytes!("../../slicer/config.ini");
+
+        let metadata = crate::prusa_profile_validation::validate_profile(
+            "config.ini",
+            profile_bytes,
+        )
+        .unwrap();
+
+        database
+            .save_printer_profile(1, &metadata, profile_bytes)
+            .unwrap();
+
+        let response = send_profile_request(
+            &database,
+            "GET",
+            "/api/v1/printers/1/profiles",
+            Some(&token),
+            None,
+            &[],
+        );
+
+        assert_eq!(status(&response), 200);
+        assert!(body_text(&response).contains("config.ini"));
+    }
+
+    #[test]
+    fn test_download_printer_profile() {
+        let database = test_database();
+        let token = session_for(&database, Role::Operador, "jperez");
+        let profile_bytes = include_bytes!("../../slicer/config.ini");
+
+        let metadata = crate::prusa_profile_validation::validate_profile(
+            "config.ini",
+            profile_bytes,
+        )
+        .unwrap();
+
+        let saved = database
+            .save_printer_profile(1, &metadata, profile_bytes)
+            .unwrap();
+
+        let response = send_profile_request(
+            &database,
+            "GET",
+            &format!(
+                "/api/v1/printers/1/profiles/{}/download",
+                saved.id
+            ),
+            Some(&token),
+            None,
+            &[],
+        );
+
+        assert!(response.starts_with(b"HTTP/1.1 200"));
+
+        let header_end = response
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .unwrap();
+
+        assert_eq!(&response[header_end + 4..], profile_bytes);
     }
 }
