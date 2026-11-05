@@ -8,7 +8,6 @@ mod server;
 mod service;
 mod slicer;
 mod utils;
-mod prusa_profile_validation;
 
 use std::sync::{Arc, Mutex};
 

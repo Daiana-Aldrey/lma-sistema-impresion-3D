@@ -8,7 +8,6 @@ use tokio::runtime::Runtime;
 use crate::print_request::{NewPrintRequest, PrintRequest};
 use crate::utils::error::ApplicationError;
 use crate::slicer::stl_file::StlFile;
-use crate::models::lma::{PrinterProfile, ProfileMetadata};
 
 type PrintRequestRow = (i64, String, String, String, String);
 fn row_to_print_request(
@@ -36,44 +35,6 @@ fn row_to_stl_file(
         created_at,
         slicing_status,
         slicing_error,
-    }
-}
-
-type PrinterProfileRow = (
-    i64,
-    i64,
-    String,
-    i64,
-    f64,
-    f64,
-    u32,
-    String,
-);
-
-/// Una fila de perfil seguida del contenido del .ini.
-type PrinterProfileWithIniRow = (i64, i64, String, i64, f64, f64, u32, String, Vec<u8>);
-
-fn row_to_printer_profile(
-    (
-        id,
-        printer_id,
-        file_name,
-        size_bytes,
-        layer_height,
-        nozzle_diameter,
-        temperature,
-        created_at,
-    ): PrinterProfileRow,
-) -> PrinterProfile {
-    PrinterProfile {
-        id,
-        printer_id,
-        file_name,
-        size_bytes,
-        layer_height,
-        nozzle_diameter,
-        temperature,
-        created_at,
     }
 }
 
@@ -267,96 +228,6 @@ impl Database {
                 .fetch_optional(&self.pool),
         )?;
         Ok(row.and_then(|(gcode,)| gcode))
-    }
-
-    pub fn save_printer_profile(&self, printer_id: i64, metadata: &ProfileMetadata, 
-        bytes: &[u8]) -> Result<PrinterProfile, ApplicationError> {
-        let row: PrinterProfileRow = self.runtime.block_on(
-            sqlx::query_as(
-                "INSERT INTO printer_profiles (
-                    printer_id,
-                    file_name,
-                    ini,
-                    layer_height,
-                    nozzle_diameter,
-                    temperature
-                )
-                VALUES (?, ?, ?, ?, ?, ?)
-                RETURNING
-                    id,
-                    printer_id,
-                    file_name,
-                    length(ini),
-                    layer_height,
-                    nozzle_diameter,
-                    temperature,
-                    created_at",
-            )
-            .bind(printer_id)
-            .bind(&metadata.file_name)
-            .bind(bytes)
-            .bind(metadata.layer_height)
-            .bind(metadata.nozzle_diameter)
-            .bind(metadata.temperature)
-            .fetch_one(&self.pool),
-        )?;
-
-        Ok(row_to_printer_profile(row))
-    }
-
-    pub fn list_printer_profiles(&self, printer_id: i64) -> Result<Vec<PrinterProfile>, ApplicationError> {
-        let rows: Vec<PrinterProfileRow> = self.runtime.block_on(
-            sqlx::query_as(
-                "SELECT id, printer_id, file_name, length(ini), layer_height, nozzle_diameter, temperature, created_at
-                FROM printer_profiles
-                WHERE printer_id = ?
-                ORDER BY id DESC",
-            ).bind(printer_id).fetch_all(&self.pool),
-        )?;
-
-        Ok(rows.into_iter().map(row_to_printer_profile).collect())
-    }
-
-    pub fn get_printer_profile(&self, printer_id: i64, profile_id: i64,
-    ) -> Result<Option<(PrinterProfile, Vec<u8>)>, ApplicationError> {
-        let row: Option<PrinterProfileWithIniRow> = self.runtime.block_on(
-        sqlx::query_as(
-                "SELECT id, printer_id, file_name, length(ini), layer_height, nozzle_diameter,
-                    temperature, created_at, ini
-                FROM printer_profiles
-                WHERE printer_id = ? AND id = ?",
-            )
-            .bind(printer_id)
-            .bind(profile_id)
-            .fetch_optional(&self.pool),
-        )?;
-
-        Ok(row.map(
-            |(
-                id,
-                printer_id,
-                file_name,
-                size_bytes,
-                layer_height,
-                nozzle_diameter,
-                temperature,
-                created_at,
-                bytes,
-            )| {
-                let profile = PrinterProfile {
-                    id,
-                    printer_id,
-                    file_name,
-                    size_bytes,
-                    layer_height,
-                    nozzle_diameter,
-                    temperature,
-                    created_at,
-                };
-
-                (profile, bytes)
-            },
-        ))
     }
 }
 
@@ -586,83 +457,5 @@ mod tests {
             database.get_gcode(saved.id).unwrap(),
             Some("G1 X10".to_string())
         );
-    }
-
-    #[test]
-    fn test_save_and_get_printer_profile() {
-        let database = test_database();
-
-        let metadata = ProfileMetadata {
-            file_name: "perfil_prusa.ini".to_string(),
-            layer_height: 0.2,
-            nozzle_diameter: 0.4,
-            temperature: 210,
-        };
-
-        let original_bytes = b"layer_height = 0.2\nnozzle_diameter = 0.4\ntemperature = 210";
-
-        let saved = database
-            .save_printer_profile(1, &metadata, original_bytes)
-            .unwrap();
-
-        assert_eq!(saved.printer_id, 1);
-        assert_eq!(saved.file_name, "perfil_prusa.ini");
-        assert_eq!(saved.size_bytes, original_bytes.len() as i64);
-        assert_eq!(saved.layer_height, 0.2);
-        assert_eq!(saved.nozzle_diameter, 0.4);
-        assert_eq!(saved.temperature, 210);
-
-        let (retrieved, bytes) = database
-            .get_printer_profile(1, saved.id)
-            .unwrap()
-            .unwrap();
-
-        assert_eq!(retrieved, saved);
-        assert_eq!(bytes, original_bytes);
-    }
-
-    #[test]
-    fn test_list_printer_profiles() {
-        let database = test_database();
-
-        let metadata_1 = ProfileMetadata {
-            file_name: "perfil_1.ini".to_string(),
-            layer_height: 0.2,
-            nozzle_diameter: 0.4,
-            temperature: 210,
-        };
-
-        let metadata_2 = ProfileMetadata {
-            file_name: "perfil_2.ini".to_string(),
-            layer_height: 0.1,
-            nozzle_diameter: 0.4,
-            temperature: 220,
-        };
-
-        database
-            .save_printer_profile(1, &metadata_1, b"perfil 1")
-            .unwrap();
-
-        database
-            .save_printer_profile(1, &metadata_2, b"perfil 2")
-            .unwrap();
-
-        database
-            .save_printer_profile(2, &metadata_1, b"perfil 3")
-            .unwrap();
-
-        let profiles = database.list_printer_profiles(1).unwrap();
-
-        assert_eq!(profiles.len(), 2);
-        assert!(profiles.iter().all(|profile| profile.printer_id == 1));
-
-        let other_profiles = database.list_printer_profiles(2).unwrap();
-
-        assert_eq!(other_profiles.len(), 1);
-        assert_eq!(other_profiles[0].file_name, "perfil_1.ini");
-
-        let empty_profiles = database.list_printer_profiles(3).unwrap();
-
-        assert!(empty_profiles.is_empty());
     }
 }
