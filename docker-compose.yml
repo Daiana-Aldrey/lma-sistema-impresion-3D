@@ -12,6 +12,7 @@ services:
       ADMIN_EMAIL: ${ADMIN_EMAIL:-lma@fi.uba.ar}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-12345678}
       SESSION_HOURS: ${SESSION_HOURS:-8}
+      TZ: America/Argentina/Buenos_Aires
     ports:
       - "${APP_PORT:-8080}:8080"
     volumes:

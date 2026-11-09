@@ -2,8 +2,6 @@
 
 use leptos::prelude::*;
 
-use crate::FORM_HASH;
-
 /// Una tarjeta de la guía: ícono, título, explicación corta y opciones (chips).
 struct Param {
     icon: &'static str,
@@ -61,11 +59,10 @@ const PARAMS: &[Param] = &[
 pub fn GuidePage() -> impl IntoView {
     view! {
         <main>
-            <a class="back" href=FORM_HASH>"← Volver a la solicitud"</a>
             <section class="intro">
                 <h1>"Guía de parámetros"</h1>
                 <p>
-                    "¿No conocés alguno? Dejalo en blanco y marcá "
+                    "¿No conocés alguno? Dejalo en blanco, cuando llenes el formulario, y marcá "
                     <strong>"\"No conozco los parámetros no completados\""</strong>
                     ": el laboratorio los define por vos."
                 </p>

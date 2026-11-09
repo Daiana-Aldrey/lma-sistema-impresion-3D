@@ -444,11 +444,11 @@ fn NewRequestForm() -> impl IntoView {
                     "No conozco los parámetros no completados (los define el laboratorio)"
                 </label>
 
-                <a class="guide-link" href=GUIDE_HASH>
+                <a class="guide-link" href=GUIDE_HASH target="_blank" rel="noopener noreferrer">
                     <span class="guide-link-icon" aria-hidden="true">"📖"</span>
                     <span>
                         <strong>"Consultar guía de parámetros"</strong>
-                        <small>"Qué es cada uno y qué valores elegir"</small>
+                        <small>"Qué es cada uno y qué valores elegir (se abre en otra pestaña)"</small>
                     </span>
                     <span class="guide-link-arrow" aria-hidden="true">"→"</span>
                 </a>
@@ -584,13 +584,10 @@ fn StaffPage(
     session: RwSignal<Option<StaffUser>>,
     checking_session: RwSignal<bool>,
 ) -> impl IntoView {
-    // true mientras está abierta la pestaña de la agenda, que necesita todo el ancho.
     let wide = RwSignal::new(false);
 
     view! {
         <main class="staff w-full max-w-none px-4 md:px-8">
-            // El <main> del laboratorio ocupa todo el ancho; el panel va en una columna
-            // centrada, que se angosta en el login y se ensancha con la agenda.
             <div
                 class="staff-content"
                 class:narrow=move || session.get().is_none()
@@ -723,22 +720,14 @@ fn LoginForm(session: RwSignal<Option<StaffUser>>) -> impl IntoView {
 
 #[component]
 fn RequestList() -> impl IntoView {
-     // None mientras llega la primera respuesta.
     let print_requests = RwSignal::new(None::<Vec<PrintRequest>>);
     let error = RwSignal::new(None::<String>);
-        // El temporizador de la próxima recarga, si hay una programada. Se guarda para
-    // cancelarlo cuando la lista deja de mostrarse (por ejemplo, al cerrar sesión).
     let next_reload = StoredValue::new(None::<TimeoutHandle>);
-
-    // El bloque de abajo solo depende de esto, y no de toda la lista: así el <For> no se
-    // vuelve a crear entero en cada recarga y solo se redibujan las tarjetas que cambiaron.
     let is_empty = Memo::new(move |_| print_requests.with(|list| list.as_ref().map(Vec::is_empty)));
 
     load_requests(print_requests, error, next_reload);
-    // Después de aprobar o subir un G-code se vuelve a pedir la lista.
     let reload = Callback::new(move |_: ()| load_requests(print_requests, error, next_reload));
 
-        // Leptos corre esto antes de liberar las señales del componente.
     on_cleanup(move || {
         if let Some(handle) = next_reload.try_update_value(Option::take).flatten() {
             handle.clear();
@@ -813,8 +802,6 @@ fn has_pending_slicing(print_requests: &[PrintRequest]) -> bool {
     })
 }
 
-/// Lo que identifica una versión de la tarjeta de una solicitud: su estado, el de sus
-/// archivos y el de sus piezas.
 fn request_key(request: &PrintRequest) -> String {
     let files: Vec<String> = request
         .files
@@ -825,7 +812,6 @@ fn request_key(request: &PrintRequest) -> String {
     format!("{}|{}|{}|{}", request.id, request.status, files.join(","), pieces.join(","))
 }
 
-/// El texto y la clase de la etiqueta de estado de una solicitud.
 fn request_status_label(status: &str) -> (&'static str, &'static str) {
     match status {
         "pendiente" => ("Pendiente de aprobación", "status-pending"),
