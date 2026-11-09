@@ -11,20 +11,37 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use self::api::{
-    assign_job_color, fetch_backend_jobs, fetch_backend_printers, initial_mock_jobs, initial_mock_printers,
-    send_cancel_job, send_complete_job, send_create_printer, send_delete_printer, send_printer_status,
-    send_reassign_job,
+    fetch_agenda, fetch_backend_printers, send_create_printer, send_delete_printer, send_entry_action,
+    send_move_entry, send_printer_status,
 };
-use self::job_card::JobCard;
-use self::modals::{JobDetailModal, NewJobFormData, NewJobModal, NewPrinterModal, PrinterStatusModal};
+use self::job_card::EntryCard;
+use self::modals::{EntryDetailModal, NewPrinterModal, PrinterStatusModal};
 use self::toasts::ToastContainer;
-pub use self::types::{ApiLogEntry, Printer, ScheduledJob, ToastKind, ToastNotification, ViewMode};
+pub use self::types::{AgendaEntry, ApiLogEntry, EntryState, Printer, ToastKind, ToastNotification, ViewMode};
 use self::week_view::WeekView;
-use crate::calendar::{CalendarDate, clock_label, js_sys, now_minutes};
+use crate::calendar::{CalendarDate, clock_label, format_date_time, js_sys, now_minutes};
 
-const START_HOUR: f64 = 8.0;
-const END_HOUR: f64 = 18.0;
-const SLOT_HEIGHT: f64 = 80.0; // 80px por cada hora 
+// Horas visibles en la vista diaria. El laboratorio abre de 13 a 20 (model_constants.rs
+// del backend), pero una impresión larga puede seguir después del cierre.
+const FIRST_HOUR: u32 = 12;
+const LAST_HOUR: u32 = 22;
+const START_HOUR: f64 = FIRST_HOUR as f64;
+const END_HOUR: f64 = LAST_HOUR as f64;
+const SLOT_HEIGHT: f64 = 80.0; // 80px por cada hora
+/// Cada cuánto se recarga la agenda sola (el servidor arranca los turnos cada 30 s).
+const AUTO_REFRESH: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// El mensaje que se muestra cuando una acción sobre un turno sale bien.
+fn action_message(action: &str) -> &'static str {
+    match action {
+        "confirm" => "Turno confirmado",
+        "start" => "Impresión iniciada",
+        "finish" => "Pieza impresa",
+        "fail" => "Falla registrada: la pieza vuelve a la agenda",
+        "cancel" => "Pieza cancelada",
+        _ => "Turno actualizado",
+    }
+}
 
 #[component]
 pub fn PrinterAgenda() -> impl IntoView {
@@ -33,14 +50,13 @@ pub fn PrinterAgenda() -> impl IntoView {
     let view_mode = RwSignal::new(ViewMode::Day);
 
     // Listas principales de datos
-    let printers = RwSignal::new(initial_mock_printers());
-    let jobs = RwSignal::new(initial_mock_jobs());
+    let printers = RwSignal::new(Vec::<Printer>::new());
+    let entries = RwSignal::new(Vec::<AgendaEntry>::new());
 
     // Estado de modales y selecciones
-    let selected_job = RwSignal::new(Option::<ScheduledJob>::None);
+    let selected_entry = RwSignal::new(Option::<AgendaEntry>::None);
     let selected_printer_for_status = RwSignal::new(Option::<Printer>::None);
     let show_new_printer_modal = RwSignal::new(false);
-    let show_new_job_modal = RwSignal::new(false);
 
     let is_refreshing = RwSignal::new(false);
     let toasts = RwSignal::new(Vec::<ToastNotification>::new());
@@ -82,64 +98,78 @@ pub fn PrinterAgenda() -> impl IntoView {
         );
     };
 
-    // Función de sincronización con el servidor Rust
+    // Trae del servidor las impresoras y los turnos del día (o de la semana) que se muestra.
     let sync_api_data = move || {
         is_refreshing.set(true);
+        let date = current_date.get_untracked();
+        let (from, to) = match view_mode.get_untracked() {
+            ViewMode::Day => (date, date),
+            ViewMode::Week => (date.monday_of_week(), date.monday_of_week().add_days(4)),
+        };
         spawn_local(async move {
             match fetch_backend_printers().await {
-                Ok(data) if !data.is_empty() => {
+                Ok(data) => {
                     printers.set(data);
-                    log_api_call(
-                        "GET /api/v1/printers",
-                        200,
-                        "Lista de impresoras actualizada desde backend.",
-                    );
-                }
-                Ok(_) => {
-                    log_api_call(
-                        "GET /api/v1/printers",
-                        200,
-                        "Servidor activo. Manteniendo datos locales.",
-                    );
+                    log_api_call("GET /api/v1/printers", 200, "Impresoras actualizadas.");
                 }
                 Err(err) => {
-                    log_api_call(
-                        "GET /api/v1/printers",
-                        0,
-                        &format!("Servidor local offline: {err}. Usando simulación local."),
-                    );
+                    log_api_call("GET /api/v1/printers", 0, &err);
+                    show_toast(&format!("No se pudieron cargar las impresoras: {err}"), ToastKind::Error);
                 }
             }
-
-            // Sincronizar trabajos
-            match fetch_backend_jobs().await {
-                Ok(data) if !data.is_empty() => {
-                    jobs.set(data);
-                    log_api_call(
-                        "GET /api/v1/scheduler/jobs",
-                        200,
-                        "Trabajos sincronizados con API Rust.",
-                    );
-                    show_toast("Datos sincronizados con API Rust", ToastKind::Success);
+            match fetch_agenda(from, to).await {
+                Ok(data) => {
+                    entries.set(data);
+                    log_api_call("GET /api/v1/agenda", 200, "Turnos actualizados.");
                 }
-                _ => {
-                    log_api_call(
-                        "GET /api/v1/scheduler/jobs",
-                        200,
-                        "Simulación local activa.",
-                    );
-                    show_toast("Datos sincronizados (Modo Local)", ToastKind::Info);
+                Err(err) => {
+                    log_api_call("GET /api/v1/agenda", 0, &err);
+                    show_toast(&format!("No se pudo cargar la agenda: {err}"), ToastKind::Error);
                 }
             }
-
             is_refreshing.set(false);
         });
     };
 
-    
+    // Se vuelve a pedir la agenda cada vez que cambia el día o la vista.
     Effect::new(move |_| {
+        current_date.track();
+        view_mode.track();
         sync_api_data();
     });
+
+    // Y cada tanto, para ver las piezas que arrancaron solas al llegar su hora.
+    if let Ok(handle) = set_interval_with_handle(sync_api_data, AUTO_REFRESH) {
+        on_cleanup(move || handle.clear());
+    }
+
+    // Las acciones sobre un turno se guardan en el servidor y después se recarga la
+    // agenda, porque una acción puede cambiar otros turnos (por ejemplo, una falla crea
+    // una sugerencia nueva).
+    let run_action = move |entry_id: i64, action: &'static str| {
+        spawn_local(async move {
+            match send_entry_action(entry_id, action).await {
+                Ok(()) => {
+                    selected_entry.set(None);
+                    show_toast(action_message(action), ToastKind::Success);
+                    sync_api_data();
+                }
+                Err(err) => show_toast(&err, ToastKind::Error),
+            }
+        });
+    };
+    let move_entry = move |entry_id: i64, printer_id: i64, start: String| {
+        spawn_local(async move {
+            match send_move_entry(entry_id, printer_id, &start).await {
+                Ok(()) => {
+                    selected_entry.set(None);
+                    show_toast("Turno movido", ToastKind::Success);
+                }
+                Err(err) => show_toast(&err, ToastKind::Error),
+            }
+            sync_api_data();
+        });
+    };
 
     // Horario actual para la línea roja indicadora
     let current_time_decimal = move || (now_minutes() as f64) / 60.0;
@@ -167,7 +197,7 @@ pub fn PrinterAgenda() -> impl IntoView {
                         </button>
                         <button
                             on:click=move |_| {
-                                current_date.set(CalendarDate::new(2026, 9, 16).unwrap_or_else(CalendarDate::today));
+                                current_date.set(CalendarDate::today());
                                 show_toast("Mostrando fecha actual", ToastKind::Info);
                             }
                             title="Ir a hoy"
@@ -243,7 +273,7 @@ pub fn PrinterAgenda() -> impl IntoView {
                     <button
                         on:click=move |_| sync_api_data()
                         class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold border border-slate-200 transition flex items-center gap-1.5"
-                        title="Consultar /api/v1/scheduler/status"
+                        title="Volver a cargar la agenda"
                     >
                         <i
                             class=move || {
@@ -253,47 +283,27 @@ pub fn PrinterAgenda() -> impl IntoView {
                                 )
                             }
                         ></i>
-                        <span>"Actualizar datos API"</span>
+                        <span>"Actualizar"</span>
                     </button>
 
-                    // Acciones principales: Nueva Impresora al lado de Asignar Trabajo
-                    <div class="flex items-center gap-2">
-                        <button
-                            on:click=move |_| show_new_printer_modal.set(true)
-                            class="px-3 py-1.5 bg-fiuba-blue hover:bg-fiuba-celeb text-white rounded-lg text-xs font-semibold transition shadow-sm flex items-center gap-1.5"
-                        >
-                            <i class="fa-solid fa-plus"></i>
-                            <span>"Nueva Impresora"</span>
-                        </button>
-
-                        <button
-                            on:click=move |_| show_new_job_modal.set(true)
-                            class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold transition shadow-sm flex items-center gap-1.5"
-                        >
-                            <i class="fa-solid fa-calendar-plus"></i>
-                            <span>"Asignar Trabajo"</span>
-                        </button>
-                    </div>
+                    <button
+                        on:click=move |_| show_new_printer_modal.set(true)
+                        class="px-3 py-1.5 bg-fiuba-blue hover:bg-fiuba-celeb text-white rounded-lg text-xs font-semibold transition shadow-sm flex items-center gap-1.5"
+                    >
+                        <i class="fa-solid fa-plus"></i>
+                        <span>"Nueva Impresora"</span>
+                    </button>
                 </div>
             </div>
 
-            // PRIORIDADES (Regular: Verde, Alta: Amarillo, Urgente: Rojo)
-            <div class="flex items-center justify-end text-xs text-slate-500 bg-white px-4 py-2 rounded-xl border border-slate-200 shadow-sm">
-                <div class="flex items-center space-x-3">
-                    <span class="font-semibold text-slate-700">"Prioridad Trabajo:"</span>
-                    <span class="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-semibold border border-emerald-300 flex items-center gap-1.5">
-                        <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-                        "Regular"
-                    </span>
-                    <span class="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 font-semibold border border-amber-300 flex items-center gap-1.5">
-                        <span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
-                        "Alta"
-                    </span>
-                    <span class="px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-800 font-semibold border border-rose-300 flex items-center gap-1.5">
-                        <span class="w-1.5 h-1.5 rounded-full bg-rose-500"></span>
-                        "Urgente"
-                    </span>
-                </div>
+            // REFERENCIAS: las piezas aparecen solas como sugerencia y se agendan al confirmarlas.
+            <div class="flex flex-wrap items-center justify-end gap-3 text-xs text-slate-600 bg-white px-4 py-2 rounded-xl border border-slate-200 shadow-sm">
+                <span class="font-semibold text-slate-700">"Turnos:"</span>
+                <span class="flex items-center gap-1.5"><span class="legend-swatch entry-suggested border-2 border-dashed border-fiuba-blue"></span>"Sugerido (sin confirmar)"</span>
+                <span class="flex items-center gap-1.5"><span class="legend-swatch bg-sky-100 border border-sky-400"></span>"Confirmado (arranca solo a su hora)"</span>
+                <span class="flex items-center gap-1.5"><span class="legend-swatch bg-fiuba-blue"></span>"Imprimiendo"</span>
+                <span class="flex items-center gap-1.5"><span class="legend-swatch bg-emerald-100 border border-emerald-500"></span>"Impreso"</span>
+                <span class="flex items-center gap-1.5"><span class="legend-swatch bg-rose-50 border border-rose-500"></span>"Falló"</span>
             </div>
 
             // GRILLA DE LA AGENDA 
@@ -304,7 +314,7 @@ pub fn PrinterAgenda() -> impl IntoView {
                             <WeekView
                                 current_date=current_date.into()
                                 printers=printers.into()
-                                jobs=jobs.into()
+                                entries=entries.into()
                             />
                         }
                             .into_any()
@@ -333,7 +343,7 @@ pub fn PrinterAgenda() -> impl IntoView {
                         };
 
                         let now_dec = current_time_decimal();
-                        let is_within_schedule = now_dec >= START_HOUR && now_dec <= END_HOUR;
+                        let is_within_schedule = (START_HOUR..=END_HOUR).contains(&now_dec);
                         let time_line_top = (now_dec - START_HOUR) * SLOT_HEIGHT;
                         let time_label = format!(
                             "{:02}:{:02}",
@@ -409,9 +419,9 @@ pub fn PrinterAgenda() -> impl IntoView {
 
                                     // Cuerpo del Timeline
                                     <div class="relative flex w-full">
-                                        // Eje Vertical de Horarios (08:00 a 18:00)
+                                        // Eje vertical de horarios
                                         <div class="w-16 shrink-0 border-r border-slate-200 bg-slate-50 select-none text-[11px] text-slate-400 font-medium sticky left-0 z-10">
-                                            {(8..=18)
+                                            {(FIRST_HOUR..=LAST_HOUR)
                                                 .map(|hour| {
                                                     let time_str = format!("{:02}:00", hour);
                                                     let half_str = format!("{:02}:30", hour);
@@ -449,17 +459,23 @@ pub fn PrinterAgenda() -> impl IntoView {
                                                 .into_iter()
                                                 .map(|printer| {
                                                     let printer_id = printer.id;
-                                                    let printer_jobs = move || {
-                                                        jobs.get()
+                                                    // Los turnos de esta impresora que empiezan el día que se muestra.
+                                                    let printer_entries = move || {
+                                                        let day = current_date.get();
+                                                        entries.get()
                                                             .into_iter()
-                                                            .filter(|j| j.printer_id == printer_id)
+                                                            .filter(|entry| {
+                                                                entry.printer_id == printer_id
+                                                                    && entry.date == day
+                                                                    && entry.state() != EntryState::Cancelled
+                                                            })
                                                             .collect::<Vec<_>>()
                                                     };
 
                                                     view! {
                                                         <div class="relative h-full select-none min-h-[880px] min-w-0">
                                                             // Horas de la columna
-                                                            {(8..=18)
+                                                            {(FIRST_HOUR..=LAST_HOUR)
                                                                 .map(|hour| {
                                                                     let hour_f = hour as f64;
                                                                     let is_drag_over = move || {
@@ -486,23 +502,10 @@ pub fn PrinterAgenda() -> impl IntoView {
                                                                             on:drop=move |ev| {
                                                                                 ev.prevent_default();
                                                                                 drag_over_slot.set(None);
-                                                                                if let Some(job_id) = dragged_job_id.get() {
-                                                                                    jobs.update(|list| {
-                                                                                        if let Some(j) = list.iter_mut().find(|j| j.id == job_id) {
-                                                                                            j.printer_id = printer_id;
-                                                                                            j.start_hour = hour_f;
-                                                                                        }
-                                                                                    });
-                                                                                    show_toast("Trabajo reasignado mediante arrastre", ToastKind::Success);
-                                                                                    log_api_call(
-                                                                                        &format!("PATCH /api/v1/scheduler/jobs/{job_id}"),
-                                                                                        200,
-                                                                                        "Reasignación de impresora y horario guardada.",
-                                                                                    );
-                                                                                    let start_str = format!("2026-09-16T{:02}:00", hour);
-                                                                                    spawn_local(async move {
-                                                                                        let _ = send_reassign_job(job_id, printer_id, &start_str).await;
-                                                                                    });
+                                                                                if let Some(entry_id) = dragged_job_id.get() {
+                                                                                    dragged_job_id.set(None);
+                                                                                    let start = format_date_time(current_date.get(), hour * 60);
+                                                                                    move_entry(entry_id, printer_id, start);
                                                                                 }
                                                                             }
                                                                         >
@@ -512,16 +515,20 @@ pub fn PrinterAgenda() -> impl IntoView {
                                                                 })
                                                                 .collect_view()}
 
-                                                            // Tarjetas de trabajos en esta impresora
+                                                            // Turnos de esta impresora
                                                             {move || {
-                                                                printer_jobs()
+                                                                printer_entries()
                                                                     .into_iter()
-                                                                    .map(|job| {
+                                                                    .map(|entry| {
                                                                         view! {
-                                                                            <JobCard
-                                                                                job=job
-                                                                                on_select=move |selected| selected_job.set(Some(selected))
+                                                                            <EntryCard
+                                                                                entry=entry
+                                                                                first_hour=START_HOUR
+                                                                                last_hour=END_HOUR
+                                                                                slot_height=SLOT_HEIGHT
+                                                                                on_select=move |selected| selected_entry.set(Some(selected))
                                                                                 on_drag_start=move |id| dragged_job_id.set(Some(id))
+                                                                                on_confirm=move |id| run_action(id, "confirm")
                                                                             />
                                                                         }
                                                                     })
@@ -541,71 +548,23 @@ pub fn PrinterAgenda() -> impl IntoView {
                 }}
             </div>
 
-            // MODALES INTERACTIVOS 
-            // Modal de Detalles de Trabajo
+            // MODALES INTERACTIVOS
+            // Detalle de un turno
             {move || {
-                selected_job.get().map(|job| {
+                selected_entry.get().map(|entry| {
                     view! {
-                        <JobDetailModal
-                            job=job
+                        <EntryDetailModal
+                            entry=entry
                             printers=printers.get()
-                            on_close=move || selected_job.set(None)
-                            on_reassign=move |job_id, new_printer_id| {
-                                jobs.update(|list| {
-                                    if let Some(j) = list.iter_mut().find(|j| j.id == job_id) {
-                                        j.printer_id = new_printer_id;
-                                    }
-                                });
-                                selected_job.set(None);
-                                show_toast("Trabajo reasignado a otra impresora", ToastKind::Success);
-                                log_api_call(
-                                    &format!("PATCH /api/v1/scheduler/jobs/{job_id}"),
-                                    200,
-                                    "Reasignación de impresora guardada.",
-                                );
-                                spawn_local(async move {
-                                    let _ = send_reassign_job(job_id, new_printer_id, "2026-09-16T10:00").await;
-                                });
-                            }
-                            on_cancel=move |job_id| {
-                                jobs.update(|list| list.retain(|j| j.id != job_id));
-                                selected_job.set(None);
-                                show_toast("Trabajo cancelado", ToastKind::Info);
-                                log_api_call(
-                                    &format!("DELETE /api/v1/scheduler/jobs/{job_id}"),
-                                    200,
-                                    "Trabajo removido de la agenda.",
-                                );
-                                spawn_local(async move {
-                                    let _ = send_cancel_job(job_id).await;
-                                });
-                            }
-                            on_complete=move |job_id| {
-                                if let Some(target_job) = jobs.get().iter().find(|j| j.id == job_id).cloned() {
-                                    printers.update(|p_list| {
-                                        if let Some(p) = p_list.iter_mut().find(|p| p.id == target_job.printer_id) {
-                                            p.status = "available".to_string();
-                                        }
-                                    });
-                                }
-                                jobs.update(|list| list.retain(|j| j.id != job_id));
-                                selected_job.set(None);
-                                show_toast("Impresión marcada como completada", ToastKind::Success);
-                                log_api_call(
-                                    &format!("POST /api/v1/scheduler/jobs/{job_id}/complete"),
-                                    200,
-                                    "Impresión finalizada.",
-                                );
-                                spawn_local(async move {
-                                    let _ = send_complete_job(job_id).await;
-                                });
-                            }
+                            on_close=move || selected_entry.set(None)
+                            on_action=run_action
+                            on_move=move_entry
                         />
                     }
                 })
             }}
 
-            // Modal de Estado de Impresora
+            // Estado de una impresora
             {move || {
                 selected_printer_for_status.get().map(|printer| {
                     view! {
@@ -613,38 +572,23 @@ pub fn PrinterAgenda() -> impl IntoView {
                             printer=printer
                             on_close=move || selected_printer_for_status.set(None)
                             on_save=move |printer_id, new_status| {
-                                printers.update(|list| {
-                                    if let Some(p) = list.iter_mut().find(|p| p.id == printer_id) {
-                                        p.status = new_status.clone();
-                                    }
-                                });
                                 selected_printer_for_status.set(None);
-                                show_toast("Estado de impresora actualizado", ToastKind::Success);
-                                log_api_call(
-                                    &format!("PATCH /api/v1/printers/{printer_id}/status"),
-                                    200,
-                                    &format!("Estado cambiado a '{new_status}'"),
-                                );
                                 spawn_local(async move {
-                                    let _ = send_printer_status(printer_id, &new_status).await;
+                                    match send_printer_status(printer_id, &new_status).await {
+                                        Ok(()) => show_toast("Estado de impresora actualizado", ToastKind::Success),
+                                        Err(err) => show_toast(&err, ToastKind::Error),
+                                    }
+                                    sync_api_data();
                                 });
                             }
                             on_delete=move |printer_id| {
-                                printers.update(|list| {
-                                    list.retain(|p| p.id != printer_id);
-                                });
-                                jobs.update(|list| {
-                                    list.retain(|j| j.printer_id != printer_id);
-                                });
                                 selected_printer_for_status.set(None);
-                                show_toast("Impresora eliminada", ToastKind::Success);
-                                log_api_call(
-                                    &format!("DELETE /api/v1/printers/{printer_id}"),
-                                    200,
-                                    "Impresora eliminada del cronograma.",
-                                );
                                 spawn_local(async move {
-                                    let _ = send_delete_printer(printer_id).await;
+                                    match send_delete_printer(printer_id).await {
+                                        Ok(()) => show_toast("Impresora eliminada", ToastKind::Success),
+                                        Err(err) => show_toast(&err, ToastKind::Error),
+                                    }
+                                    sync_api_data();
                                 });
                             }
                         />
@@ -652,93 +596,25 @@ pub fn PrinterAgenda() -> impl IntoView {
                 })
             }}
 
-            // Modal de Registrar Nueva Impresora
+            // Alta de impresora
             {move || {
-                if show_new_printer_modal.get() {
+                show_new_printer_modal.get().then(|| {
                     view! {
                         <NewPrinterModal
                             on_close=move || show_new_printer_modal.set(false)
                             on_create=move |name, cap| {
-                                let new_id = (printers.get().len() + 1) as i64;
-                                let cap_str = cap.map(|c| format!("{c} mm³")).unwrap_or_else(|| "220x220x250 mm".to_string());
-                                printers.update(|list| {
-                                    list.push(Printer {
-                                        id: new_id,
-                                        name: name.clone(),
-                                        status: "available".to_string(),
-                                        max_capacity: cap_str,
-                                    });
-                                });
                                 show_new_printer_modal.set(false);
-                                show_toast(&format!("Impresora '{name}' agregada con éxito"), ToastKind::Success);
-                                log_api_call(
-                                    "POST /api/v1/printers",
-                                    201,
-                                    &format!("Impresora '{name}' creada."),
-                                );
                                 spawn_local(async move {
-                                    let _ = send_create_printer(&name, cap).await;
-                                });
-                            }
-                        />
-                    }
-                        .into_any()
-                } else {
-                    view! { <span></span> }.into_any()
-                }
-            }}
-
-            // Modal de Asignar Trabajo
-            {move || {
-                if show_new_job_modal.get() {
-                    view! {
-                        <NewJobModal
-                            printers=printers.get()
-                            on_close=move || show_new_job_modal.set(false)
-                            on_submit_job=move |form_data: NewJobFormData| {
-                                let parts: Vec<&str> = form_data.start_time.split(':').collect();
-                                let h = parts.first().and_then(|v| v.parse::<f64>().ok()).unwrap_or(12.0);
-                                let m = parts.get(1).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
-                                let start_hour = h + (m / 60.0);
-
-                                let color_bg = assign_job_color(&form_data.priority);
-
-                                let new_job = ScheduledJob {
-                                    id: js_sys::Date::now() as i64,
-                                    code: form_data.code.clone(),
-                                    title: form_data.title.clone(),
-                                    printer_id: form_data.printer_id,
-                                    start_hour,
-                                    duration: form_data.duration,
-                                    requester: form_data.requester.clone(),
-                                    email: form_data.email.clone(),
-                                    priority: form_data.priority.clone(),
-                                    gcode_name: format!("{}.gcode", form_data.title.to_lowercase().replace(' ', "_")),
-                                    desc: "Trabajo asignado mediante la agenda interactiva del laboratorio.".to_string(),
-                                    color_bg,
-                                };
-
-                                printers.update(|list| {
-                                    if let Some(p) = list.iter_mut().find(|p| p.id == form_data.printer_id) {
-                                        p.status = "busy".to_string();
+                                    match send_create_printer(&name, cap).await {
+                                        Ok(()) => show_toast(&format!("Impresora '{name}' agregada"), ToastKind::Success),
+                                        Err(err) => show_toast(&err, ToastKind::Error),
                                     }
+                                    sync_api_data();
                                 });
-
-                                jobs.update(|list| list.push(new_job));
-                                show_new_job_modal.set(false);
-                                show_toast(&format!("Trabajo {} programado", form_data.code), ToastKind::Success);
-                                log_api_call(
-                                    "POST /api/v1/print-requests",
-                                    201,
-                                    &format!("Trabajo {} encolado y agendado.", form_data.code),
-                                );
                             }
                         />
                     }
-                        .into_any()
-                } else {
-                    view! { <span></span> }.into_any()
-                }
+                })
             }}
 
             // Contenedor de Notificaciones Toast

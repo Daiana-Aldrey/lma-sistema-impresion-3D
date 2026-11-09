@@ -1,7 +1,7 @@
 // Model constants used throughout the project
 #![allow(dead_code)]
 /// Horario base de atención del laboratorio (lunes a viernes)
-pub const LAB_HOURS_START: i32 = 12;
+pub const LAB_HOURS_START: i32 = 13;
 pub const LAB_HOURS_END: i32 = 20;
 
 /// margen de tiempo agregado por el slicer (en minutos)
@@ -24,3 +24,9 @@ pub const WEEKDAY_START: i32 = 1;
 
 /// Día de la semana de cierre del laboratorio (domingo = 7)
 pub const WEEKDAY_END: i32 = 7;
+
+/// Máximo de archivos STL distintos en una solicitud
+pub const MAX_FILES_PER_REQUEST: usize = 20;
+
+/// Máximo de copias que se pueden pedir de un mismo archivo
+pub const MAX_COPIES_PER_FILE: u32 = 20;

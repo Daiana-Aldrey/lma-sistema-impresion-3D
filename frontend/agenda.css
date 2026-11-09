@@ -99,3 +99,32 @@ main.staff {
   color: white;
   border-color: #1f9bd7;
 }
+
+/* Turno sugerido por la agenda, todavía sin confirmar: rayado y con borde punteado */
+.entry-suggested {
+  background: repeating-linear-gradient(135deg, rgba(31, 155, 215, 0.12) 0 6px, #ffffff 6px 12px);
+}
+
+/* Botón chico para confirmar una sugerencia desde la tarjeta */
+.entry-confirm {
+  padding: 0 0.45rem;
+  border: 1px solid #1f9bd7;
+  border-radius: 4px;
+  background: #ffffff;
+  color: #137bb0;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.5;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.entry-confirm:hover { background: #e6f4fb; }
+.entry-confirm:focus-visible { outline: 2px solid #1f9bd7; outline-offset: 1px; }
+
+/* Muestras de color de la leyenda de turnos */
+.legend-swatch {
+  display: inline-block;
+  width: 18px;
+  height: 12px;
+  border-radius: 3px;
+}

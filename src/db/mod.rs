@@ -1,3 +1,4 @@
+mod agenda;
 pub mod database;
 mod users;
 

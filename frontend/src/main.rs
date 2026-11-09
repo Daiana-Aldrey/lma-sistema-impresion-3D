@@ -2,6 +2,7 @@ mod api;
 mod calendar;
 mod components;
 mod format;
+mod guide;
 mod json;
 mod operators;
 
@@ -12,18 +13,22 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use web_sys::File;
 
-use api::{PrintFile, PrintRequest, Role, SlicingStatus, StaffUser};
+use api::{Piece, PrintFile, PrintParamsForm, PrintRequest, Role, SlicingStatus, StaffUser};
 use components::agenda::PrinterAgenda;
 use operators::{AccountPanel, OperatorsPanel};
 
 const MAPS_URL: &str = "https://www.google.com/maps/search/?api=1&query=Facultad+de+Ingenier%C3%ADa+UBA+Av.+Paseo+Col%C3%B3n+850+Buenos+Aires";
-const FORM_HASH: &str = "#solicitar";
+pub(crate) const FORM_HASH: &str = "#solicitar";
 const STAFF_HASH: &str = "#laboratorio";
+const GUIDE_HASH: &str = "#guia";
 
 /// Cada cuánto se vuelve a pedir la lista mientras haya algún G-code generándose.
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 /// El mensaje del slicer puede ser toda la ayuda de PrusaSlicer: se muestra solo el principio.
 const MAX_SLICING_ERROR_CHARS: usize = 200;
+/// Los mismos límites que valida el backend (stl_file.rs y model_constants.rs).
+const MAX_STL_MB: u32 = 50;
+const MAX_COPIES_PER_FILE: u32 = 20;
 
 fn main() {
     leptos::mount::mount_to_body(App);
@@ -34,6 +39,7 @@ enum Page {
     Home,
     Form,
     Staff,
+    Guide,
 }
 
 fn current_page() -> Page {
@@ -41,6 +47,7 @@ fn current_page() -> Page {
     match hash.as_str() {
         FORM_HASH => Page::Form,
         STAFF_HASH => Page::Staff,
+        GUIDE_HASH => Page::Guide,
         _ => Page::Home,
     }
 }
@@ -96,6 +103,7 @@ fn App() -> impl IntoView {
                 <StaffPage session=session checking_session=checking_session />
             }
             .into_any(),
+            Page::Guide => view! { <guide::GuidePage /> }.into_any(),
         }}
 
         <footer>
@@ -237,7 +245,19 @@ fn NewRequestForm() -> impl IntoView {
     let email = RwSignal::new(String::new());
     let description = RwSignal::new(String::new());
     let stl_input = NodeRef::<html::Input>::new();
-    let file_name = RwSignal::new(None::<String>);
+    // Los archivos elegidos, cada uno con su cantidad de copias. `File` es un objeto del
+    // navegador y no se puede compartir entre hilos, por eso la señal es local.
+    let chosen = RwSignal::new_local(Vec::<ChosenFile>::new());
+
+    // Parámetros de impresión. Cada uno es texto; el vacío significa "no lo completó".
+    let material = RwSignal::new(String::new());
+    let layer_height = RwSignal::new(String::new());
+    let infill_percent = RwSignal::new(String::new());
+    let infill_pattern = RwSignal::new(String::new());
+    let supports = RwSignal::new(String::new());
+    let orientation = RwSignal::new(String::new());
+    let quality = RwSignal::new(String::new());
+    let params_unknown = RwSignal::new(false);
 
     let sending = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
@@ -249,22 +269,36 @@ fn NewRequestForm() -> impl IntoView {
         error.set(None);
         success.set(None);
 
-        let file = match selected_file(&stl_input) {
-            Ok(file) => file,
-            Err(message) => {
-                error.set(Some(message));
-                return;
-            }
-        };
+        let files: Vec<(File, u32)> = chosen
+            .get_untracked()
+            .into_iter()
+            .map(|chosen| (chosen.file, chosen.copies))
+            .collect();
+        if files.is_empty() {
+            error.set(Some("Agregá al menos un archivo STL.".to_string()));
+            return;
+        }
 
         sending.set(true);
+
+        let parameters = PrintParamsForm {
+            material: material.get_untracked(),
+            layer_height: layer_height.get_untracked(),
+            infill_percent: infill_percent.get_untracked(),
+            infill_pattern: infill_pattern.get_untracked(),
+            supports: supports.get_untracked(),
+            orientation: orientation.get_untracked(),
+            quality: quality.get_untracked(),
+            params_unknown: params_unknown.get_untracked(),
+        };
 
         spawn_local(async move {
             let result = api::create_print_request(
                 &name.get_untracked(),
                 &email.get_untracked(),
                 &description.get_untracked(),
-                &file,
+                &parameters,
+                &files,
             )
             .await;
 
@@ -272,16 +306,25 @@ fn NewRequestForm() -> impl IntoView {
             match result {
                 Ok(created) => {
                     success.set(Some(format!(
-                        "Solicitud #{} creada con su archivo STL.",
-                        created.id
+                        "Solicitud {} creada: {} {} y {} {} para imprimir.",
+                        created.ticket,
+                        created.files.len(),
+                        if created.files.len() == 1 { "archivo" } else { "archivos" },
+                        created.pieces.len(),
+                        if created.pieces.len() == 1 { "pieza" } else { "piezas" },
                     )));
                     name.set(String::new());
                     email.set(String::new());
                     description.set(String::new());
-                    if let Some(input) = stl_input.get_untracked() {
-                        input.set_value("");
-                    }
-                    file_name.set(None);
+                    material.set(String::new());
+                    layer_height.set(String::new());
+                    infill_percent.set(String::new());
+                    infill_pattern.set(String::new());
+                    supports.set(String::new());
+                    orientation.set(String::new());
+                    quality.set(String::new());
+                    params_unknown.set(false);
+                    chosen.set(Vec::new());
                 }
                 Err(message) => error.set(Some(format!("No se envió la solicitud: {}", message))),
             }
@@ -289,8 +332,22 @@ fn NewRequestForm() -> impl IntoView {
         });
     };
 
+    // Los archivos nuevos se suman a los que ya estaban, con 1 copia cada uno. Después se
+    // vacía el input para poder volver a elegir el mismo archivo si se quitó por error.
     let on_file_change = move |_| {
-        file_name.set(selected_file(&stl_input).ok().map(|file| file.name()));
+        let Some(input) = stl_input.get_untracked() else {
+            return;
+        };
+        if let Some(list) = input.files() {
+            chosen.update(|chosen| {
+                for index in 0..list.length() {
+                    if let Some(file) = list.get(index) {
+                        chosen.push(ChosenFile { file, copies: 1 });
+                    }
+                }
+            });
+        }
+        input.set_value("");
     };
 
     view! {
@@ -312,35 +369,111 @@ fn NewRequestForm() -> impl IntoView {
                     id="description"
                     rows="4"
                     required
-                    placeholder="Para qué es, material o color preferido, cantidad de copias..."
+                    placeholder="Para qué es, material o color preferido..."
                     bind:value=description
                 ></textarea>
             </div>
 
+            <fieldset class="params">
+                <legend>"Parámetros de impresión"</legend>
+                <p class="params-help">
+                    "Completá los que conozcas. Si no sabés alguno, dejalo en blanco y marcá la opción del final."
+                </p>
+
+                <div class="row">
+                    <div class="field">
+                        <label for="material">"Material"</label>
+                        <select id="material" bind:value=material>
+                            <option value="">"Elegir..."</option>
+                            <option value="PLA">"PLA"</option>
+                            <option value="PETG">"PETG"</option>
+                            <option value="ABS">"ABS"</option>
+                            <option value="TPU">"TPU"</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="quality">"Calidad de impresión"</label>
+                        <select id="quality" bind:value=quality>
+                            <option value="">"Elegir..."</option>
+                            <option value="borrador">"Borrador"</option>
+                            <option value="normal">"Normal"</option>
+                            <option value="alta">"Alta"</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="row">
+                    <div class="field">
+                        <label for="layer_height">"Altura de capa (mm)"</label>
+                        <input id="layer_height" type="number" step="0.01" min="0.08" max="0.40" placeholder="0.2" bind:value=layer_height />
+                    </div>
+                    <div class="field">
+                        <label for="infill_percent">"Relleno (%)"</label>
+                        <input id="infill_percent" type="number" min="0" max="100" placeholder="20" bind:value=infill_percent />
+                    </div>
+                </div>
+
+                <div class="row">
+                    <div class="field">
+                        <label for="infill_pattern">"Patrón de relleno"</label>
+                        <select id="infill_pattern" bind:value=infill_pattern>
+                            <option value="">"Elegir..."</option>
+                            <option value="rectilíneo">"Rectilíneo"</option>
+                            <option value="giroide">"Giroide"</option>
+                            <option value="panal">"Panal"</option>
+                            <option value="concéntrico">"Concéntrico"</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="supports">"Soportes"</label>
+                        <select id="supports" bind:value=supports>
+                            <option value="">"Elegir..."</option>
+                            <option value="si">"Sí"</option>
+                            <option value="no">"No"</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="field">
+                    <label for="orientation">"Orientación de la pieza"</label>
+                    <input id="orientation" type="text" placeholder="Ej.: cara plana hacia abajo" bind:value=orientation />
+                </div>
+
+                <label class="checkbox">
+                    <input type="checkbox" bind:checked=params_unknown />
+                    "No conozco los parámetros no completados (los define el laboratorio)"
+                </label>
+
+                <a class="guide-link" href=GUIDE_HASH>
+                    <span class="guide-link-icon" aria-hidden="true">"📖"</span>
+                    <span>
+                        <strong>"Consultar guía de parámetros"</strong>
+                        <small>"Qué es cada uno y qué valores elegir"</small>
+                    </span>
+                    <span class="guide-link-arrow" aria-hidden="true">"→"</span>
+                </a>
+            </fieldset>
+
             <div class="field">
-                <label for="stl">"Modelo 3D"</label>
-                <div class="dropzone" class:has-file=move || file_name.get().is_some()>
+                <label for="stl">"Modelos 3D"</label>
+                <div class="dropzone">
                     <input
                         id="stl"
                         type="file"
                         accept=".stl"
-                        required
+                        multiple
                         node_ref=stl_input
                         on:change=on_file_change
                     />
-                    {move || match file_name.get() {
-                        Some(name) => view! {
-                            <span class="dropzone-title">{name}</span>
-                            <span class="dropzone-hint">"Hacé clic para elegir otro archivo"</span>
-                        }
-                        .into_any(),
-                        None => view! {
-                            <span class="dropzone-title">"Elegí o arrastrá un archivo .stl"</span>
-                            <span class="dropzone-hint">"Hasta 50 MB"</span>
-                        }
-                        .into_any(),
-                    }}
+                    <span class="dropzone-title">"Elegí o arrastrá tus archivos .stl"</span>
+                    <span class="dropzone-hint">
+                        {format!(
+                            "Podés subir varios (uno por parte). Hasta {} MB cada uno.",
+                            MAX_STL_MB
+                        )}
+                    </span>
                 </div>
+                <ChosenFileList chosen=chosen />
             </div>
 
             {move || error.get().map(|message| view! { <p class="message error">{message}</p> })}
@@ -353,12 +486,89 @@ fn NewRequestForm() -> impl IntoView {
     }
 }
 
-fn selected_file(input: &NodeRef<html::Input>) -> Result<File, String> {
-    input
-        .get_untracked()
-        .and_then(|input| input.files())
-        .and_then(|files| files.get(0))
-        .ok_or("Elegí un archivo STL.".to_string())
+/// Un archivo elegido en el formulario, con la cantidad de copias que se piden.
+#[derive(Clone)]
+struct ChosenFile {
+    file: File,
+    copies: u32,
+}
+
+/// La lista de archivos elegidos: cada uno con su cantidad y un botón para quitarlo.
+/// Abajo se resume cuántas piezas se van a imprimir en total.
+#[component]
+fn ChosenFileList(chosen: RwSignal<Vec<ChosenFile>, LocalStorage>) -> impl IntoView {
+    let change_copies = move |index: usize, delta: i32| {
+        chosen.update(|chosen| {
+            if let Some(item) = chosen.get_mut(index) {
+                let copies = item.copies as i32 + delta;
+                item.copies = copies.clamp(1, MAX_COPIES_PER_FILE as i32) as u32;
+            }
+        });
+    };
+    let remove = move |index: usize| {
+        chosen.update(|chosen| {
+            if index < chosen.len() {
+                chosen.remove(index);
+            }
+        });
+    };
+
+    move || {
+        let items = chosen.get();
+        if items.is_empty() {
+            return None;
+        }
+        let pieces: u32 = items.iter().map(|item| item.copies).sum();
+        let summary = format!(
+            "{} {} · {} {} para imprimir",
+            items.len(),
+            if items.len() == 1 { "archivo" } else { "archivos" },
+            pieces,
+            if pieces == 1 { "pieza" } else { "piezas" },
+        );
+        let rows = items
+            .into_iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let name = item.file.name();
+                view! {
+                    <li class="chosen-file">
+                        <span class="chosen-name">
+                            <strong>{name.clone()}</strong>
+                            <small>{format::megabytes(item.file.size() as i64)}</small>
+                        </span>
+                        <span class="copies" role="group" aria-label=format!("Copias de {}", name)>
+                            <button
+                                type="button"
+                                aria-label="Una copia menos"
+                                disabled={item.copies <= 1}
+                                on:click=move |_| change_copies(index, -1)
+                            >
+                                "−"
+                            </button>
+                            <output>{item.copies}</output>
+                            <button
+                                type="button"
+                                aria-label="Una copia más"
+                                disabled={item.copies >= MAX_COPIES_PER_FILE}
+                                on:click=move |_| change_copies(index, 1)
+                            >
+                                "+"
+                            </button>
+                            <small>"copias"</small>
+                        </span>
+                        <button type="button" class="link-button" on:click=move |_| remove(index)>
+                            "Quitar"
+                        </button>
+                    </li>
+                }
+            })
+            .collect_view();
+        Some(view! {
+            <ul class="chosen-files">{rows}</ul>
+            <p class="chosen-summary">{summary}</p>
+        })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -525,6 +735,8 @@ fn RequestList() -> impl IntoView {
     let is_empty = Memo::new(move |_| print_requests.with(|list| list.as_ref().map(Vec::is_empty)));
 
     load_requests(print_requests, error, next_reload);
+    // Después de aprobar o subir un G-code se vuelve a pedir la lista.
+    let reload = Callback::new(move |_: ()| load_requests(print_requests, error, next_reload));
 
         // Leptos corre esto antes de liberar las señales del componente.
     on_cleanup(move || {
@@ -543,8 +755,9 @@ fn RequestList() -> impl IntoView {
                     <For
                         each=move || print_requests.get().unwrap_or_default()
                                                 // La clave incluye el estado: si cambia, la tarjeta se vuelve a dibujar.
-                        key=|request| (request.id, request.file.as_ref().map(|file| file.slicing_status))
-                        children=|request| view! { <RequestCard request=request /> }
+                        // La clave incluye todo lo que puede cambiar: si cambia, la tarjeta se redibuja.
+                        key=|request| request_key(request)
+                        children=move |request| view! { <RequestCard request=request on_change=reload /> }
                     />
                 </div>
             }
@@ -594,82 +807,242 @@ fn load_requests(
 fn has_pending_slicing(print_requests: &[PrintRequest]) -> bool {
     print_requests.iter().any(|request| {
         request
-            .file
-            .as_ref()
-            .is_some_and(|file| file.slicing_status == SlicingStatus::Pending)
+            .files
+            .iter()
+            .any(|file| file.slicing_status == SlicingStatus::Pending)
     })
 }
 
+/// Lo que identifica una versión de la tarjeta de una solicitud: su estado, el de sus
+/// archivos y el de sus piezas.
+fn request_key(request: &PrintRequest) -> String {
+    let files: Vec<String> = request
+        .files
+        .iter()
+        .map(|file| format!("{:?}/{}/{:?}", file.slicing_status, file.operator_gcode, file.estimated_minutes))
+        .collect();
+    let pieces: Vec<&str> = request.pieces.iter().map(|piece| piece.status.as_str()).collect();
+    format!("{}|{}|{}|{}", request.id, request.status, files.join(","), pieces.join(","))
+}
+
+/// El texto y la clase de la etiqueta de estado de una solicitud.
+fn request_status_label(status: &str) -> (&'static str, &'static str) {
+    match status {
+        "pendiente" => ("Pendiente de aprobación", "status-pending"),
+        "aprobada" => ("Aprobada", "status-approved"),
+        "en_ejecucion" => ("En ejecución", "status-running"),
+        "finalizada" => ("Finalizada · lista para retirar", "status-done"),
+        _ => ("Estado desconocido", "status-pending"),
+    }
+}
+
 #[component]
-fn RequestCard(request: PrintRequest) -> impl IntoView {
+fn RequestCard(request: PrintRequest, on_change: Callback<()>) -> impl IntoView {
     let mailto = format!("mailto:{}", request.email);
+    let error = RwSignal::new(None::<String>);
+    let working = RwSignal::new(false);
+    let request_id = request.id;
+    let (status_label, status_class) = request_status_label(&request.status);
+
+    let on_approve = move |_| {
+        working.set(true);
+        error.set(None);
+        spawn_local(async move {
+            match api::approve_request(request_id).await {
+                Ok(()) => on_change.run(()),
+                Err(message) => error.set(Some(format!("No se pudo aprobar: {}", message))),
+            }
+            working.set(false);
+        });
+    };
+
+    let files = if request.files.is_empty() {
+        view! { <div class="file-status file-none">"Sin archivos STL"</div> }.into_any()
+    } else {
+        request
+            .files
+            .iter()
+            .map(|file| {
+                let pieces: Vec<Piece> = request.pieces_of(file.file_number).cloned().collect();
+                view! {
+                    <FileStatus
+                        print_request_id=request.id
+                        file=file.clone()
+                        pieces=pieces
+                        on_change=on_change
+                        error=error
+                    />
+                }
+            })
+            .collect_view()
+            .into_any()
+    };
     view! {
         <article class="card request-card">
-            <h3>{format!("#{} · {}", request.id, request.name)}</h3>
+            <div class="request-head">
+                <h3>{format!("{} · {}", request.ticket, request.name)}</h3>
+                <span class=format!("request-status {}", status_class)>{status_label}</span>
+            </div>
             <div class="request-meta">
                 <a href=mailto>{request.email}</a>
                 " · "
                 {request.created_at}
             </div>
             <p class="request-description">{request.description}</p>
-            <FileStatus print_request_id=request.id file=request.file />
+            {(request.status == "pendiente").then(|| view! {
+                <div class="request-actions">
+                    <button class="button" type="button" disabled=move || working.get() on:click=on_approve>
+                        {move || if working.get() { "Aprobando..." } else { "Aprobar solicitud" }}
+                    </button>
+                    <small>"Al aprobarla, sus piezas aparecen como sugerencias en la agenda."</small>
+                </div>
+            })}
+            {move || error.get().map(|message| view! { <p class="message error">{message}</p> })}
+            <div class="request-files">{files}</div>
         </article>
     }
 }
 
+/// Un archivo de la solicitud: los subtickets de sus piezas, el G-code (con la opción de
+/// subir el del operador, que reemplaza al automático) y el STL.
 #[component]
-fn FileStatus(print_request_id: i64, file: Option<PrintFile>) -> impl IntoView {
-    let Some(file) = file else {
-        return view! { <div class="file-status file-none">"Sin archivo STL"</div> }.into_any();
+fn FileStatus(
+    print_request_id: i64,
+    file: PrintFile,
+    pieces: Vec<Piece>,
+    on_change: Callback<()>,
+    error: RwSignal<Option<String>>,
+) -> impl IntoView {
+    let file_number = file.file_number;
+    let uploading = RwSignal::new(false);
+    let gcode_input = NodeRef::<html::Input>::new();
+
+    let on_gcode_chosen = move |_| {
+        let Some(input) = gcode_input.get_untracked() else {
+            return;
+        };
+        let Some(chosen) = input.files().and_then(|files| files.get(0)) else {
+            return;
+        };
+        input.set_value("");
+        uploading.set(true);
+        error.set(None);
+        spawn_local(async move {
+            match api::upload_gcode(print_request_id, file_number, &chosen).await {
+                Ok(()) => on_change.run(()),
+                Err(message) => error.set(Some(format!("No se pudo subir el G-code: {}", message))),
+            }
+            uploading.set(false);
+        });
     };
 
-    // Arriba va el estado del G-code y abajo el STL original, que se puede bajar
-    // apenas se sube, aunque el G-code todavía se esté generando o haya fallado.
-    let gcode = match file.slicing_status {
-        SlicingStatus::Pending => view! {
-            <div class="file-status file-pending">
-                <span>"Generando G-code…"</span>
-            </div>
-        }
-        .into_any(),
-        SlicingStatus::Done => view! {
+    let estimate = file
+        .estimated_minutes
+        .map(|minutes| format!(" · {}", calendar::format_duration(minutes.max(0) as u32)))
+        .unwrap_or_default();
+    // El G-code vigente: el del operador si lo subió; si no, el automático, que solo
+    // sirve para estimar el tiempo (y que puede estar generándose o haber fallado).
+    let gcode = if file.operator_gcode {
+        view! {
             <div class="file-status file-done">
-                <span class="file-name">"G-code listo"</span>
-                // Enlace común: el navegador manda solo la cookie de sesión y hace la descarga
-                // con el nombre que indica el backend.
-                <a class="download" href=api::gcode_url(print_request_id) download>
+                <span class="file-name">{format!("G-code del operador{}", estimate)}</span>
+                <a class="download" href=api::gcode_url(print_request_id, file_number) download>
                     "Descargar G-code"
                 </a>
             </div>
         }
-        .into_any(),
-        SlicingStatus::Error => {
-            let message = file
-                .slicing_error
-                .map(|message| format::shorten(&message, MAX_SLICING_ERROR_CHARS));
-            view! {
-                <div class="file-status file-error">
-                    <span class="file-name">"No se pudo generar el G-code"</span>
-                    {message.map(|message| view! { <pre class="slicing-error">{message}</pre> })}
+        .into_any()
+    } else {
+        match file.slicing_status {
+            SlicingStatus::Pending => view! {
+                <div class="file-status file-pending">
+                    <span>"Generando G-code automático…"</span>
                 </div>
             }
-            .into_any()
+            .into_any(),
+            SlicingStatus::Done => view! {
+                <div class="file-status file-auto">
+                    <span class="file-name">{format!("G-code automático{}", estimate)}</span>
+                    <span>"Se puede imprimir con este o reemplazarlo por el del operador."</span>
+                    <a class="download" href=api::gcode_url(print_request_id, file_number) download>
+                        "Descargar"
+                    </a>
+                </div>
+            }
+            .into_any(),
+            SlicingStatus::Error => {
+                let message = file
+                    .slicing_error
+                    .map(|message| format::shorten(&message, MAX_SLICING_ERROR_CHARS));
+                view! {
+                    <div class="file-status file-error">
+                        <span class="file-name">"No se pudo generar el G-code automático"</span>
+                        {message.map(|message| view! { <pre class="slicing-error">{message}</pre> })}
+                    </div>
+                }
+                .into_any()
+            }
         }
     };
 
+    let copies = pieces.len();
     view! {
-        <div class="file-boxes">
-            {gcode}
-            <div class="file-status file-stl">
-                <span class="file-name">{file.file_name}</span>
-                <span>{format::megabytes(file.size_bytes)}</span>
-                <a class="download download-stl" href=api::stl_url(print_request_id) download>
-                    "Descargar STL"
-                </a>
+        <section class="request-file">
+            <div class="piece-codes">
+                {pieces
+                    .into_iter()
+                    .map(|piece| {
+                        let label = piece_status_label(&piece.status);
+                        view! {
+                            <span class=format!("piece-code piece-{}", piece.status) title=label>
+                                {piece.code}
+                            </span>
+                        }
+                    })
+                    .collect_view()}
+                {(copies > 1).then(|| view! { <small>{format!("{} copias", copies)}</small> })}
             </div>
-        </div>
+            <div class="file-boxes">
+                {gcode}
+                <label class="upload-gcode" class:busy=move || uploading.get()>
+                    <input
+                        type="file"
+                        accept=".gcode,.gco"
+                        node_ref=gcode_input
+                        on:change=on_gcode_chosen
+                        disabled=move || uploading.get()
+                    />
+                    {move || {
+                        if uploading.get() {
+                            "Subiendo G-code…"
+                        } else if file.operator_gcode {
+                            "Reemplazar G-code del operador"
+                        } else {
+                            "Subir G-code del operador"
+                        }
+                    }}
+                </label>
+                <div class="file-status file-stl">
+                    <span class="file-name">{file.file_name}</span>
+                    <span>{format::megabytes(file.size_bytes)}</span>
+                    <a class="download download-stl" href=api::stl_url(print_request_id, file_number) download>
+                        "Descargar STL"
+                    </a>
+                </div>
+            </div>
+        </section>
     }
-    .into_any()
+}
+
+fn piece_status_label(status: &str) -> &'static str {
+    match status {
+        "pendiente" => "Pendiente",
+        "programada" => "Programada",
+        "en_ejecucion" => "Imprimiéndose",
+        "finalizada" => "Impresa",
+        "cancelada" => "Cancelada",
+        _ => "Estado desconocido",
+    }
 }
 
 #[cfg(test)]
@@ -679,17 +1052,25 @@ mod tests {
     fn request_with_status(id: i64, status: Option<SlicingStatus>) -> PrintRequest {
         PrintRequest {
             id,
+            ticket: format!("LMA-2026-10-{:05}", id),
             name: "Ana".to_string(),
             email: "ana@fi.uba.ar".to_string(),
             description: "Engranaje".to_string(),
             created_at: "2026-10-25 03:08:19".to_string(),
-            file: status.map(|slicing_status| PrintFile {
-                id,
-                file_name: "pieza.stl".to_string(),
-                size_bytes: 10,
-                slicing_status,
-                slicing_error: None,
-            }),
+            status: "pendiente".to_string(),
+            files: status
+                .map(|slicing_status| PrintFile {
+                    file_number: 1,
+                    file_name: "pieza.stl".to_string(),
+                    size_bytes: 10,
+                    slicing_status,
+                    slicing_error: None,
+                    operator_gcode: false,
+                    estimated_minutes: None,
+                })
+                .into_iter()
+                .collect(),
+            pieces: Vec::new(),
         }
     }
 

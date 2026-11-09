@@ -1,21 +1,18 @@
-use chrono::Utc;
 use std::path::Path;
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex};
 
-use super::agenda::{handle_agenda_request, is_agenda_path, lock_scheduler};
+use super::agenda::{handle_agenda_request, is_agenda_path};
 use super::users_api::{self, OPERATORS_PREFIX};
 use crate::config::AuthConfig;
 use crate::db::Database;
-use crate::models::lma::Ticket;
-use crate::models::scheduler::{JobRequest, JobStatus, Priority, Scheduler};
 use crate::models::user::Role;
-use crate::print_request::{NewPrintRequest, print_requests_to_json};
+use crate::print_request::{NewPrintFile, NewPrintRequest, print_requests_to_json};
 use crate::server::handle_health_check_request;
 use crate::server::http::{file_response, json_error, json_response, Request};
-use crate::slicer::stl_file::{gcode_file_name, stl_download_name, validate_stl};
+use crate::slicer::stl_file::{FileKey, StlFile, gcode_file_name, stl_download_name};
 use crate::server::multipart::parse_multipart;
 use crate::server::static_files::serve_static;
+use crate::service::agenda_service;
 use crate::service::auth_service::{STAFF, SUPERADMIN, authorize};
 use crate::utils::error::ApplicationError;
 use crate::utils::logger::log_error;
@@ -25,8 +22,7 @@ const PRINT_REQUEST_PREFIX: &str = "/api/v1/print-requests/";
 pub fn handle_request(
     raw_request: &[u8],
     database: &Database,
-    slicer_queue: &Sender<i64>,
-    scheduler: &Arc<Mutex<Scheduler>>,
+    slicer_queue: &Sender<FileKey>,
     auth_config: &AuthConfig,
     static_dir: &Path,
 ) -> Vec<u8> {
@@ -41,8 +37,7 @@ pub fn handle_request(
             return handle_health_check_request(raw_str, || database.is_healthy()).into_bytes();
         }
         ("POST", "/api/v1/print-requests") => {
-            create_print_request(&request, database, slicer_queue, scheduler)
-                .map(String::into_bytes)
+            create_print_request(&request, database, slicer_queue).map(String::into_bytes)
         }
         ("GET", "/api/v1/print-requests") => authorize(&request, database, STAFF)
             .and_then(|_| list_print_requests(database))
@@ -52,6 +47,16 @@ pub fn handle_request(
         }
         ("GET", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/gcode") => {
             authorize(&request, database, STAFF).and_then(|_| download_gcode(&request, database))
+        }
+        ("POST", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/gcode") => {
+            authorize(&request, database, STAFF)
+                .and_then(|_| upload_gcode(&request, database))
+                .map(String::into_bytes)
+        }
+        ("POST", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/approve") => {
+            authorize(&request, database, STAFF)
+                .and_then(|_| approve_print_request(&request, database))
+                .map(String::into_bytes)
         }
         // --- RUTAS DE SESIÓN Y OPERADORES ---
         ("POST", "/api/v1/auth/login") => {
@@ -83,7 +88,7 @@ pub fn handle_request(
         // Las atiende agenda.rs; acá solo se controla quién puede usarlas.
         (method, path) if is_agenda_path(path) => {
             authorize(&request, database, agenda_roles(method, path))
-                .and_then(|_| handle_agenda_request(&request, scheduler))
+                .and_then(|_| handle_agenda_request(&request, database))
                 .map(String::into_bytes)
         }
 
@@ -100,13 +105,13 @@ pub fn handle_request(
     }
 }
 
-/// La solicitud llega en un solo pedido multipart, con los datos y el STL (campo "stl").
+/// La solicitud llega en un solo pedido multipart, con los datos y los STL ("stl_1",
+/// "stl_2", …), cada uno con su cantidad de copias ("quantity_1", …).
 /// Se valida todo antes de guardar, y se guarda todo junto o nada.
 fn create_print_request(
     request: &Request,
     database: &Database,
-    slicer_queue: &Sender<i64>,
-    scheduler: &Arc<Mutex<Scheduler>>,
+    slicer_queue: &Sender<FileKey>,
 ) -> Result<String, ApplicationError> {
     let content_type = request
         .headers
@@ -116,69 +121,31 @@ fn create_print_request(
     let mut multipart = parse_multipart(content_type, &request.body)?;
     let form = multipart.fields;
     let new_request = NewPrintRequest::from_form(&form)?;
-    let stl = multipart
-        .files
-        .remove("stl")
-        .ok_or_else(|| ApplicationError::BadRequest("falta el archivo STL".to_string()))?;
-    validate_stl(&stl.file_name, &stl.bytes)?;
+    let new_files = NewPrintFile::from_multipart(&mut multipart.files, &form)?;
 
-    let (created, file) =
-        database.create_print_request_with_stl(&new_request, &stl.file_name, &stl.bytes)?;
+    let (created, files, pieces) =
+        database.create_print_request_with_files(&new_request, &new_files)?;
 
-    if slicer_queue.send(file.id).is_err() {
-        log_error("The slicer is not running; the file will be sliced on the next restart");
+    // El G-code automático es uno por archivo, no por pieza: las copias usan el mismo.
+    for file in &files {
+        if slicer_queue.send(file.key()).is_err() {
+            log_error("The slicer is not running; the files will be sliced on the next restart");
+            break;
+        }
     }
 
-    let ticket = Ticket::new(
-        created.id,
-        created.name.clone(),
-        created.email.clone(),
-        form.get("phone")
-            .cloned()
-            .filter(|value| !value.trim().is_empty()),
-        created.description.clone(),
-        form.get("stl_reference")
-            .cloned()
-            .filter(|value| !value.trim().is_empty()),
-        Utc::now(),
-    );
-    let job = JobRequest {
-        priority: Priority::from_email(&created.email),
-        ticket,
-        duration_minutes: 60,
-        gcode_path: format!("/gcodes/job_{}.gcode", created.id),
-        required_capacity_mm3: None,
-        required_material: None,
-        status: JobStatus::Pending,
-    };
-
-    {
-        let mut scheduler_lock = lock_scheduler(scheduler)?;
-        scheduler_lock.enqueue_job(job);
-        scheduler_lock.dispatch_next_job(Utc::now());
-    }
-
-    Ok(json_response(201, &created.to_json_with_file(Some(&file))))
+    // Las piezas entran en la agenda recién cuando un operador aprueba la solicitud.
+    Ok(json_response(201, &created.to_json_with_files(&files, &pieces)))
 }
 
 fn list_print_requests(database: &Database) -> Result<String, ApplicationError> {
-    let print_requests = database.list_print_requests()?;
-
-    let mut items = Vec::new();
-    for print_request in print_requests {
-        let file = database.get_file(print_request.id)?;
-        items.push((print_request, file));
-    }
-
+    let items = database.list_print_requests_with_files()?;
     Ok(json_response(200, &print_requests_to_json(&items)))
 }
 
 fn download_gcode(request: &Request, database: &Database) -> Result<Vec<u8>, ApplicationError> {
-    let id = print_request_id_from_path(&request.path, "/gcode")?;
-
-    let file = database.get_file(id)?.ok_or_else(|| {
-        ApplicationError::NotFound(format!("un archivo para la solicitud {}", id))
-    })?;
+    let key = file_key_from_path(&request.path, "/gcode")?;
+    let file = find_file(database, key)?;
 
     match file.slicing_status.as_str() {
         "done" => {}
@@ -195,8 +162,8 @@ fn download_gcode(request: &Request, database: &Database) -> Result<Vec<u8>, App
         }
     }
 
-    let gcode = database.get_gcode(file.id)?.ok_or_else(|| {
-        ApplicationError::InternalServerError(format!("file {} is done but has no G-code", file.id))
+    let gcode = database.get_gcode(key)?.ok_or_else(|| {
+        ApplicationError::InternalServerError(format!("file {} is done but has no G-code", key))
     })?;
 
     Ok(file_response(
@@ -207,14 +174,11 @@ fn download_gcode(request: &Request, database: &Database) -> Result<Vec<u8>, App
 }
 
 fn download_stl(request: &Request, database: &Database) -> Result<Vec<u8>, ApplicationError> {
-    let id = print_request_id_from_path(&request.path, "/stl")?;
+    let key = file_key_from_path(&request.path, "/stl")?;
+    let file = find_file(database, key)?;
 
-    let file = database.get_file(id)?.ok_or_else(|| {
-        ApplicationError::NotFound(format!("un archivo para la solicitud {}", id))
-    })?;
-
-    let stl = database.get_stl(file.id)?.ok_or_else(|| {
-        ApplicationError::InternalServerError(format!("file {} has no STL", file.id))
+    let stl = database.get_stl(key)?.ok_or_else(|| {
+        ApplicationError::InternalServerError(format!("file {} has no STL", key))
     })?;
 
     Ok(file_response(
@@ -224,14 +188,76 @@ fn download_stl(request: &Request, database: &Database) -> Result<Vec<u8>, Appli
     ))
 }
 
-fn print_request_id_from_path(path: &str, suffix: &str) -> Result<i64, ApplicationError> {
-    let id_text = path
+/// Un operador aprueba la solicitud: sus piezas pasan a la agenda como sugerencias.
+fn approve_print_request(request: &Request, database: &Database) -> Result<String, ApplicationError> {
+    let id_text = request
+        .path
+        .strip_prefix(PRINT_REQUEST_PREFIX)
+        .and_then(|rest| rest.strip_suffix("/approve"))
+        .unwrap_or("");
+    let id = id_text
+        .parse()
+        .map_err(|_| ApplicationError::BadRequest(format!("'{}' no es un id válido", id_text)))?;
+    agenda_service::approve_request(database, id)?;
+    Ok(json_response(200, "{\"message\":\"Solicitud aprobada\"}"))
+}
+
+/// El G-code que sube un operador (campo "gcode" de un multipart) reemplaza al automático.
+fn upload_gcode(request: &Request, database: &Database) -> Result<String, ApplicationError> {
+    let key = file_key_from_path(&request.path, "/gcode")?;
+    let content_type = request
+        .headers
+        .get("content-type")
+        .map(String::as_str)
+        .unwrap_or("");
+    let mut multipart = parse_multipart(content_type, &request.body)?;
+    let file = multipart
+        .files
+        .remove("gcode")
+        .ok_or_else(|| ApplicationError::BadRequest("falta el archivo G-code".to_string()))?;
+    let gcode = validate_gcode(&file.file_name, file.bytes)?;
+
+    agenda_service::upload_gcode(database, key, &gcode)?;
+    Ok(json_response(200, "{\"message\":\"G-code guardado\"}"))
+}
+
+/// Un G-code de texto (.gcode o .gco), no vacío.
+fn validate_gcode(file_name: &str, bytes: Vec<u8>) -> Result<String, ApplicationError> {
+    let extension = file_name.rsplit_once('.').map(|(_, extension)| extension.to_lowercase());
+    if !matches!(extension.as_deref(), Some("gcode" | "gco")) {
+        return Err(ApplicationError::BadRequest(
+            "el archivo tiene que ser un G-code de texto (.gcode o .gco)".to_string(),
+        ));
+    }
+    let gcode = String::from_utf8(bytes)
+        .map_err(|_| ApplicationError::BadRequest("el G-code no es un archivo de texto".to_string()))?;
+    if gcode.trim().is_empty() {
+        return Err(ApplicationError::BadRequest("el G-code está vacío".to_string()));
+    }
+    Ok(gcode)
+}
+
+fn find_file(database: &Database, key: FileKey) -> Result<StlFile, ApplicationError> {
+    database.get_file(key)?.ok_or_else(|| {
+        ApplicationError::NotFound(format!(
+            "el archivo {} de la solicitud {}",
+            key.file_number, key.print_request_id
+        ))
+    })
+}
+
+/// Lee "/api/v1/print-requests/{id}/files/{número}{sufijo}".
+fn file_key_from_path(path: &str, suffix: &str) -> Result<FileKey, ApplicationError> {
+    let rest = path
         .strip_prefix(PRINT_REQUEST_PREFIX)
         .and_then(|rest| rest.strip_suffix(suffix))
         .unwrap_or("");
-    id_text
-        .parse()
-        .map_err(|_| ApplicationError::BadRequest(format!("'{}' no es un id válido", id_text)))
+    let invalid = || ApplicationError::BadRequest(format!("'{}' no es una ruta de archivo válida", path));
+    let (id, file_number) = rest.split_once("/files/").ok_or_else(invalid)?;
+    Ok(FileKey {
+        print_request_id: id.parse().map_err(|_| invalid())?,
+        file_number: file_number.parse().map_err(|_| invalid())?,
+    })
 }
 
 fn error_response(error: &ApplicationError) -> String {
@@ -265,13 +291,11 @@ fn agenda_roles(method: &str, path: &str) -> &'static [Role] {
 pub(super) mod test_support {
     use std::path::Path;
     use std::sync::mpsc::channel;
-    use std::sync::{Arc, Mutex};
 
     use super::handle_request;
     use crate::config::AuthConfig;
     use crate::db::Database;
     use crate::db::test_support::create_test_user;
-    use crate::models::scheduler::Scheduler;
     use crate::models::user::Role;
 
     pub fn auth_config() -> AuthConfig {
@@ -303,7 +327,6 @@ pub(super) mod test_support {
         body: &[u8],
     ) -> Vec<u8> {
         let (slicer_queue, _receiver) = channel();
-        let scheduler = Arc::new(Mutex::new(Scheduler::new(vec![])));
         let cookie = token
             .map(|token| format!("Cookie: lma_session={}\r\n", token))
             .unwrap_or_default();
@@ -324,7 +347,6 @@ pub(super) mod test_support {
             &raw,
             database,
             &slicer_queue,
-            &scheduler,
             &auth_config(),
             Path::new("/no/existe"),
         )
@@ -360,6 +382,17 @@ mod tests {
         send(database, "GET", path, Some(token), "")
     }
 
+    fn file_key(print_request_id: i64, file_number: i64) -> FileKey {
+        FileKey {
+            print_request_id,
+            file_number,
+        }
+    }
+
+    fn file_path(print_request_id: i64, file_number: i64, suffix: &str) -> String {
+        format!("/api/v1/print-requests/{}/files/{}/{}", print_request_id, file_number, suffix)
+    }
+
     #[test]
     fn test_download_stl_keeps_binary_bytes() {
         let database = test_database();
@@ -368,7 +401,7 @@ mod tests {
         let stl = [0x00, 0xFF, 0x80, 0xC3, b'x'];
         database.save_stl(id, "Pieza.STL", &stl).unwrap();
 
-        let response = get(&database, &format!("/api/v1/print-requests/{}/stl", id), &token);
+        let response = get(&database, &file_path(id, 1, "stl"), &token);
 
         let head = String::from_utf8_lossy(&response[..response.len() - stl.len()]);
         assert!(head.starts_with("HTTP/1.1 200 OK\r\n"));
@@ -383,11 +416,15 @@ mod tests {
         let token = session_for(&database, Role::Operador, "jperez");
         let id = create_test_request(&database).id;
 
-        let response = get(&database, &format!("/api/v1/print-requests/{}/stl", id), &token);
+        let response = get(&database, &file_path(id, 1, "stl"), &token);
         assert!(response.starts_with(b"HTTP/1.1 404"));
 
-        let response = get(&database, "/api/v1/print-requests/999/stl", &token);
+        let response = get(&database, &file_path(999, 1, "stl"), &token);
         assert!(response.starts_with(b"HTTP/1.1 404"));
+
+        // La ruta vieja, sin número de archivo, ya no es válida.
+        let response = get(&database, &format!("/api/v1/print-requests/{}/stl", id), &token);
+        assert!(response.starts_with(b"HTTP/1.1 400"));
     }
 
     #[test]
@@ -397,11 +434,28 @@ mod tests {
         let id = create_test_request(&database).id;
         database.save_stl(id, "pieza.stl", b"solid x").unwrap();
 
-        let gcode = get(&database, &format!("/api/v1/print-requests/{}/gcode", id), &token);
+        let gcode = get(&database, &file_path(id, 1, "gcode"), &token);
         assert!(gcode.starts_with(b"HTTP/1.1 409"));
-        let stl = get(&database, &format!("/api/v1/print-requests/{}/stl", id), &token);
+        let stl = get(&database, &file_path(id, 1, "stl"), &token);
         assert!(stl.starts_with(b"HTTP/1.1 200"));
         assert!(stl.ends_with(b"solid x"));
+    }
+
+    #[test]
+    fn test_each_file_of_a_request_is_downloaded_separately() {
+        let database = test_database();
+        let token = session_for(&database, Role::Operador, "jperez");
+        let id = create_test_request(&database).id;
+        database.save_stl(id, "uno.stl", b"solid uno").unwrap();
+        database.save_stl(id, "dos.stl", b"solid dos").unwrap();
+        database.save_gcode(file_key(id, 2), "G1 X2").unwrap();
+
+        assert!(get(&database, &file_path(id, 1, "stl"), &token).ends_with(b"solid uno"));
+        assert!(get(&database, &file_path(id, 2, "stl"), &token).ends_with(b"solid dos"));
+        assert!(get(&database, &file_path(id, 1, "gcode"), &token).starts_with(b"HTTP/1.1 409"));
+        let gcode = get(&database, &file_path(id, 2, "gcode"), &token);
+        assert!(String::from_utf8_lossy(&gcode).contains("filename=\"dos.gcode\""));
+        assert!(gcode.ends_with(b"G1 X2"));
     }
 
     #[test]
@@ -414,13 +468,13 @@ mod tests {
 
         let token = session_for(&database, Role::Operador, "jperez");
         assert_eq!(status(&get(&database, path, &token)), 200);
-        assert_eq!(status(&get(&database, "/api/v1/scheduler/status", &token)), 200);
+        assert_eq!(status(&get(&database, "/api/v1/agenda", &token)), 200);
     }
 
     #[test]
     fn test_creating_print_request_is_still_public() {
         let database = test_database();
-        let response = create_with_stl(&database, &REQUEST_FIELDS, Some(("pieza.stl", TETRAHEDRON)));
+        let response = create_with_stl(&database, &REQUEST_FIELDS, &[("pieza.stl", TETRAHEDRON)]);
         assert_eq!(status(&response), 201);
     }
 
@@ -457,21 +511,26 @@ endfacet
 endsolid t
 ";
 
-    const REQUEST_FIELDS: [(&str, &str); 3] = [
+    const REQUEST_FIELDS: [(&str, &str); 4] = [
         ("name", "Ana"),
         ("email", "ana@fi.uba.ar"),
         ("description", "Engranaje"),
+        ("params_unknown", "true"),
     ];
 
+    /// Manda una solicitud nueva con los archivos dados, como "stl_1", "stl_2", …
     fn create_with_stl(
         database: &Database,
         fields: &[(&str, &str)],
-        file: Option<(&str, &[u8])>,
+        files: &[(&str, &[u8])],
     ) -> Vec<u8> {
-        let (content_type, body) = multipart_body(
-            fields,
-            file.map(|(file_name, bytes)| ("stl", file_name, bytes)),
-        );
+        let names: Vec<String> = (1..=files.len()).map(|n| format!("stl_{}", n)).collect();
+        let parts: Vec<(&str, &str, &[u8])> = names
+            .iter()
+            .zip(files)
+            .map(|(name, (file_name, bytes))| (name.as_str(), *file_name, *bytes))
+            .collect();
+        let (content_type, body) = multipart_body(fields, &parts);
         send_bytes(
             database,
             "POST",
@@ -485,34 +544,103 @@ endsolid t
     #[test]
     fn test_create_print_request_saves_request_and_stl_together() {
         let database = test_database();
-        let response = create_with_stl(&database, &REQUEST_FIELDS, Some(("Pieza.STL", TETRAHEDRON)));
+        let response = create_with_stl(&database, &REQUEST_FIELDS, &[("Pieza.STL", TETRAHEDRON)]);
         assert_eq!(status(&response), 201);
         let body = body_text(&response);
-        assert!(body.contains("\"file\":{"));
+        assert!(body.contains("\"files\":[{\"file_number\":1,"));
         assert!(body.contains("\"slicing_status\":\"pending\""));
+        assert!(body.contains("\"status\":\"pendiente\""));
 
         let requests = database.list_print_requests().unwrap();
         assert_eq!(requests.len(), 1);
-        let file = database.get_file(requests[0].id).unwrap().unwrap();
+        let file = database.get_file(file_key(requests[0].id, 1)).unwrap().unwrap();
         assert_eq!(file.file_name, "Pieza.STL");
         assert_eq!(file.size_bytes, TETRAHEDRON.len() as i64);
+    }
+
+    #[test]
+    fn test_create_print_request_with_several_files_and_copies() {
+        let database = test_database();
+        let mut fields = REQUEST_FIELDS.to_vec();
+        fields.push(("quantity_2", "2"));
+        let response = create_with_stl(
+            &database,
+            &fields,
+            &[("fuselaje.stl", TETRAHEDRON), ("ala.stl", TETRAHEDRON)],
+        );
+        assert_eq!(status(&response), 201);
+
+        let body = body_text(&response);
+        let ticket = database.list_print_requests().unwrap()[0].ticket();
+        for (piece, file) in [(1, 1), (2, 2), (3, 2)] {
+            assert!(body.contains(&format!(
+                "{{\"piece_number\":{},\"code\":\"{}-{:02}\",\"file_number\":{},",
+                piece, ticket, piece, file
+            )));
+        }
+        assert!(!body.contains("\"piece_number\":4"));
+    }
+
+    fn upload(database: &Database, path: &str, token: Option<&str>, file_name: &str, gcode: &[u8]) -> Vec<u8> {
+        let (content_type, body) = multipart_body(&[], &[("gcode", file_name, gcode)]);
+        send_bytes(database, "POST", path, token, Some(&content_type), &body)
+    }
+
+    #[test]
+    fn test_operator_approves_and_uploads_gcode() {
+        let database = test_database();
+        let token = session_for(&database, Role::Operador, "jperez");
+        create_with_stl(&database, &REQUEST_FIELDS, &[("pieza.stl", TETRAHEDRON)]);
+        let id = database.list_print_requests().unwrap()[0].id;
+        let approve = format!("/api/v1/print-requests/{}/approve", id);
+        let gcode_path = file_path(id, 1, "gcode");
+
+        // Sin sesión no se puede ni aprobar ni subir.
+        assert_eq!(status(&send(&database, "POST", &approve, None, "")), 401);
+        assert_eq!(status(&upload(&database, &gcode_path, None, "pieza.gcode", b"G28")), 401);
+
+        assert_eq!(status(&send(&database, "POST", &approve, Some(&token), "")), 200);
+        assert_eq!(status(&send(&database, "POST", &approve, Some(&token), "")), 409);
+        assert_eq!(database.list_print_requests().unwrap()[0].status, "aprobada");
+
+        let wrong = upload(&database, &gcode_path, Some(&token), "pieza.3mf", b"G28");
+        assert_eq!(status(&wrong), 400);
+        let empty = upload(&database, &gcode_path, Some(&token), "pieza.gcode", b"  ");
+        assert_eq!(status(&empty), 400);
+        let missing = upload(&database, &file_path(id, 9, "gcode"), Some(&token), "pieza.gcode", b"G28");
+        assert_eq!(status(&missing), 404);
+
+        let gcode = b"; estimated printing time (normal mode) = 1h 30m 0s\nG28\n";
+        assert_eq!(status(&upload(&database, &gcode_path, Some(&token), "pieza.gcode", gcode)), 200);
+        assert!(get(&database, &gcode_path, &token).ends_with(gcode));
+        let list = body_text(&get(&database, "/api/v1/print-requests", &token));
+        assert!(list.contains("\"gcode_origin\":\"operador\",\"estimated_minutes\":90"), "{list}");
     }
 
     #[test]
     fn test_create_print_request_without_valid_stl_saves_nothing() {
         let database = test_database();
 
-        let without_file = create_with_stl(&database, &REQUEST_FIELDS, None);
+        let without_file = create_with_stl(&database, &REQUEST_FIELDS, &[]);
         assert_eq!(status(&without_file), 400);
         assert!(body_text(&without_file).contains("falta el archivo STL"));
 
-        let not_stl = create_with_stl(&database, &REQUEST_FIELDS, Some(("pieza.stl", b"hola")));
+        let not_stl = create_with_stl(&database, &REQUEST_FIELDS, &[("pieza.stl", b"hola")]);
         assert_eq!(status(&not_stl), 400);
+
+        // Un archivo inválido entre varios válidos: no se guarda ninguno.
+        let one_invalid = create_with_stl(
+            &database,
+            &REQUEST_FIELDS,
+            &[("bien.stl", TETRAHEDRON), ("roto.stl", b"hola")],
+        );
+        assert_eq!(status(&one_invalid), 400);
+        assert!(body_text(&one_invalid).contains("roto.stl"));
 
         let missing_email = create_with_stl(
             &database,
             &REQUEST_FIELDS[..1],
-            Some(("pieza.stl", TETRAHEDRON)),
+            &[("pieza.stl", TETRAHEDRON)],
         );
         assert_eq!(status(&missing_email), 400);
 
@@ -555,7 +683,7 @@ endsolid t
             "solid x",
         );
         assert_eq!(status(&response), 404);
-        assert!(database.get_file(id).unwrap().is_none());
+        assert!(database.get_file(file_key(id, 1)).unwrap().is_none());
     }
 
     #[test]
@@ -581,9 +709,9 @@ endsolid t
         assert_eq!(agenda_roles("DELETE", "/api/v1/printers/3"), SUPERADMIN);
         assert_eq!(agenda_roles("GET", "/api/v1/printers"), STAFF);
         assert_eq!(agenda_roles("PATCH", "/api/v1/printers/3/status"), STAFF);
-        assert_eq!(agenda_roles("GET", "/api/v1/scheduler/jobs"), STAFF);
-        assert_eq!(agenda_roles("POST", "/api/v1/scheduler/jobs"), STAFF);
-        assert_eq!(agenda_roles("DELETE", "/api/v1/scheduler/jobs/3"), STAFF);
+        assert_eq!(agenda_roles("GET", "/api/v1/agenda"), STAFF);
+        assert_eq!(agenda_roles("POST", "/api/v1/agenda/3/confirm"), STAFF);
+        assert_eq!(agenda_roles("PATCH", "/api/v1/agenda/3"), STAFF);
     }
 
     #[test]
@@ -593,7 +721,7 @@ endsolid t
 
         assert_eq!(status(&send(&database, "GET", "/api/v1/printers", None, "")), 401);
         assert_eq!(status(&get(&database, "/api/v1/printers", &operator)), 200);
-        assert_eq!(status(&get(&database, "/api/v1/scheduler/jobs", &operator)), 200);
+        assert_eq!(status(&get(&database, "/api/v1/agenda", &operator)), 200);
         assert_eq!(
             status(&send(&database, "DELETE", "/api/v1/printers/1", Some(&operator), "")),
             403

@@ -1,5 +1,6 @@
 pub mod agenda_json;
 pub mod calendar;
+pub mod planner;
 pub mod queue;
 #[allow(clippy::module_inception)]
 pub mod scheduler;

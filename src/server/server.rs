@@ -12,7 +12,8 @@ use crate::utils::logger::log_error;
 
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_HEADER_SIZE: usize = 16 * 1024;
-const MAX_BODY_SIZE: usize = 50 * 1024 * 1024;
+/// Una solicitud puede traer varios STL (cada uno de hasta 50 MB): este es el total del pedido.
+const MAX_BODY_SIZE: usize = 100 * 1024 * 1024;
 const HEADER_END: &[u8] = b"\r\n\r\n";
 
 const WORKER_COUNT: usize = 4;
