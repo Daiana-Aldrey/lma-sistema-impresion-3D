@@ -2,10 +2,9 @@
 //!
 //! Contains STL validation, slicing logic, and configuration.
 
+#[allow(clippy::module_inception)]
 pub mod slicer;
 pub mod stl_file;
 pub mod stl_validation;
 
-pub use crate::slicer::slicer::{SlicerConfig, slice, start_worker, process_file};
-pub use crate::slicer::stl_file::{StlFile, validate_stl as basic_validate_stl, gcode_file_name, stl_download_name};
-pub use crate::slicer::stl_validation::{StlError, StlMetadata, validate_stl as deep_validate_stl};
+pub use crate::slicer::slicer::{SlicerConfig, start_worker};

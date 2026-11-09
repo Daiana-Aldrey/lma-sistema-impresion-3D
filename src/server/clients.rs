@@ -65,6 +65,7 @@ impl Clients {
     // actualizo la última actividad
     // falta acompañar con un flag process_active
     // para que el servidor sepa que un hilo está trabajando con ese cliente
+    #[allow(dead_code)]
     pub fn touch(&self, id: u64) -> bool {
         let Ok(Some(client)) = self.get(id) else {
             return false;
