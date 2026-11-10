@@ -2,7 +2,6 @@
 
 use leptos::prelude::*;
 
-/// Una tarjeta de la guía: ícono, título, explicación corta y opciones (chips).
 struct Param {
     icon: &'static str,
     title: &'static str,

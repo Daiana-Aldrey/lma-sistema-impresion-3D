@@ -1,5 +1,3 @@
-//! Definiciones de tipos y modelos de datos para la Agenda de Impresoras.
-
 use crate::calendar::{CalendarDate, format_duration, format_time};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -17,7 +15,6 @@ impl Printer {
     }
 }
 
-/// En qué quedó un turno de la agenda. Define cómo se dibuja y qué se puede hacer con él.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryState {
     /// Lo propuso la agenda; el operador todavía no lo confirmó.
@@ -41,11 +38,9 @@ impl EntryState {
         }
     }
 
-    /// Clases de Tailwind de la tarjeta según el estado.
     pub fn card_classes(self) -> &'static str {
         match self {
             EntryState::Suggested => "entry-suggested border-dashed border-2 border-fiuba-blue text-slate-800",
-            // Confirmado: celeste clarito. Imprimiendo: azul. Impreso: verde.
             EntryState::Confirmed => "bg-sky-100 border-sky-400 text-sky-900",
             EntryState::Printing => "bg-fiuba-blue border-fiuba-blue-dark text-white",
             EntryState::Finished => "bg-emerald-100 border-emerald-500 text-emerald-900",
@@ -116,7 +111,6 @@ impl AgendaEntry {
         matches!(self.gcode_source.as_str(), "operador" | "auto")
     }
 
-    /// Con qué G-code se va a imprimir, para mostrarlo en la tarjeta y en el detalle.
     pub fn gcode_label(&self) -> &'static str {
         match self.gcode_source.as_str() {
             "operador" => "G-code del operador",

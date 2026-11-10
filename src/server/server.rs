@@ -70,7 +70,6 @@ impl Server {
     where
         F: Fn(u64, Client, Vec<u8>) -> Vec<u8> + Send + Sync + 'static,
     {
-        // Setup channels
         let (work_tx, work_rx) = mpsc::sync_channel::<WorkTask>(PIPELINE_QUEUE_CAPACITY);
         let (response_tx, response_rx) =
             mpsc::sync_channel::<ResponseTask>(PIPELINE_QUEUE_CAPACITY);

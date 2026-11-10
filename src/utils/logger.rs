@@ -1,11 +1,7 @@
 use chrono::Utc;
 use std::sync::OnceLock;
 
-// con derive le pido que cree traits:
-/// con clone y copy el compilador ahorra espacio y evito pasar ownership
-/// con partialeq y eq puedo comparar los niveles de log
-/// partialord y ord hace que el orden haga que sean mayores.
-/// Error > Warn > Info > Debug > Trace
+/// El orden de las variantes importa: `Ord` las compara así para filtrar por nivel.
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum LogLevel {
@@ -16,7 +12,6 @@ pub enum LogLevel {
     Error,
 }
 
-/// convierto el LogLevel en un string para controlar el formato
 impl LogLevel {
     fn as_str(&self) -> &'static str {
         match self {
@@ -29,9 +24,6 @@ impl LogLevel {
     }
 }
 
-/// SINGLETON THREAD SAFE
-/// elegí oncelock porque puedo crearlo ni bien arranca el programa.
-/// capaz mas adelante cambie a lazylock porque vamos a tener los parametros de entrada
 static LOGGER_INSTANCE: OnceLock<Logger> = OnceLock::new();
 
 pub struct Logger {
@@ -39,7 +31,6 @@ pub struct Logger {
 }
 
 impl Logger {
-    // inicializacion del logger --- se llama una sola vez al inicio
     pub fn init(level: LogLevel) {
         let logger = Logger { level };
         let _ = LOGGER_INSTANCE.set(logger);
@@ -47,14 +38,11 @@ impl Logger {
 
     pub fn log(level: LogLevel, message: &str) {
         if let Some(logger) = LOGGER_INSTANCE.get() {
-            // Filtrar mensajes por debajo del nivel configurado
             if level < logger.level {
                 return;
             }
 
             let timestamp = Utc::now().format("%Y-%m-%d %H:%M:%S UTC");
-
-            // formato e impresion por consola
 
             let formatted = format!("[{}] [{}] {}\n", timestamp, level.as_str(), message);
 

@@ -1,0 +1,374 @@
+use leptos::html;
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use web_sys::File;
+
+use super::GUIDE_HASH;
+use crate::api::{self, PrintParamsForm};
+use crate::format;
+use crate::params::{ChoiceOptions, MATERIAL_OPTIONS, PATTERN_OPTIONS, QUALITY_OPTIONS, SUPPORT_OPTIONS};
+
+/// Los mismos límites que valida el backend (stl_file.rs y model_constants.rs).
+const MAX_STL_MB: u32 = 50;
+const MAX_COPIES_PER_FILE: u32 = 20;
+
+#[component]
+pub fn RequestPage() -> impl IntoView {
+    view! {
+        <main>
+            <a class="back" href="#">"← Volver"</a>
+            <section class="intro">
+                <h1>"Solicitud de impresión 3D"</h1>
+                <p>
+                    "Completá tus datos, contanos qué pieza necesitás y adjuntá el modelo en "
+                    "formato STL. El laboratorio te va a contactar por email."
+                </p>
+            </section>
+
+            <NewRequestForm />
+
+            <aside class="notice">
+                <svg class="notice-icon" viewBox="0 0 48 48" width="44" height="44" aria-hidden="true">
+                    <circle cx="24" cy="24" r="21" fill="none" stroke="currentColor" stroke-width="3" />
+                    <circle cx="24" cy="24" r="15" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.5" />
+                    <circle cx="24" cy="24" r="10" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.5" />
+                    <circle cx="24" cy="24" r="5" fill="currentColor" />
+                </svg>
+                <div>
+                    <h2>"Sin costo monetario"</h2>
+                    <p>
+                        "La impresión es gratuita. A cambio, por cada metro de filamento que se use "
+                        "en tu pieza, te pedimos que traigas "
+                        <strong>"un metro de filamento"</strong>
+                        " cuando la vayas a retirar. Así el laboratorio puede seguir imprimiendo para todos."
+                    </p>
+                </div>
+            </aside>
+        </main>
+    }
+}
+
+#[component]
+fn NewRequestForm() -> impl IntoView {
+    let name = RwSignal::new(String::new());
+    let email = RwSignal::new(String::new());
+    let description = RwSignal::new(String::new());
+    let stl_input = NodeRef::<html::Input>::new();
+    // Los archivos elegidos, cada uno con su cantidad de copias. `File` es un objeto del
+    // navegador y no se puede compartir entre hilos, por eso la señal es local.
+    let chosen = RwSignal::new_local(Vec::<ChosenFile>::new());
+
+    // Parámetros de impresión. Cada uno es texto; el vacío significa "no lo completó".
+    let material = RwSignal::new(String::new());
+    let layer_height = RwSignal::new(String::new());
+    let infill_percent = RwSignal::new(String::new());
+    let infill_pattern = RwSignal::new(String::new());
+    let supports = RwSignal::new(String::new());
+    let orientation = RwSignal::new(String::new());
+    let quality = RwSignal::new(String::new());
+    let params_unknown = RwSignal::new(false);
+
+    let sending = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
+    let success = RwSignal::new(None::<String>);
+
+    let on_submit = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+
+        error.set(None);
+        success.set(None);
+
+        let files: Vec<(File, u32)> = chosen
+            .get_untracked()
+            .into_iter()
+            .map(|chosen| (chosen.file, chosen.copies))
+            .collect();
+        if files.is_empty() {
+            error.set(Some("Agregá al menos un archivo STL.".to_string()));
+            return;
+        }
+
+        sending.set(true);
+
+        let parameters = PrintParamsForm {
+            material: material.get_untracked(),
+            layer_height: layer_height.get_untracked(),
+            infill_percent: infill_percent.get_untracked(),
+            infill_pattern: infill_pattern.get_untracked(),
+            supports: supports.get_untracked(),
+            orientation: orientation.get_untracked(),
+            quality: quality.get_untracked(),
+            params_unknown: params_unknown.get_untracked(),
+        };
+
+        spawn_local(async move {
+            let result = api::create_print_request(
+                &name.get_untracked(),
+                &email.get_untracked(),
+                &description.get_untracked(),
+                &parameters,
+                &files,
+            )
+            .await;
+
+            // Si falla no se creó nada: se dejan los datos cargados para corregir y reenviar.
+            match result {
+                Ok(created) => {
+                    success.set(Some(format!(
+                        "Solicitud {} creada: {} {} y {} {} para imprimir.",
+                        created.ticket,
+                        created.files.len(),
+                        if created.files.len() == 1 { "archivo" } else { "archivos" },
+                        created.pieces.len(),
+                        if created.pieces.len() == 1 { "pieza" } else { "piezas" },
+                    )));
+                    name.set(String::new());
+                    email.set(String::new());
+                    description.set(String::new());
+                    material.set(String::new());
+                    layer_height.set(String::new());
+                    infill_percent.set(String::new());
+                    infill_pattern.set(String::new());
+                    supports.set(String::new());
+                    orientation.set(String::new());
+                    quality.set(String::new());
+                    params_unknown.set(false);
+                    chosen.set(Vec::new());
+                }
+                Err(message) => error.set(Some(format!("No se envió la solicitud: {}", message))),
+            }
+            sending.set(false);
+        });
+    };
+
+    // Los archivos nuevos se suman a los que ya estaban, con 1 copia cada uno. Después se
+    // vacía el input para poder volver a elegir el mismo archivo si se quitó por error.
+    let on_file_change = move |_| {
+        let Some(input) = stl_input.get_untracked() else {
+            return;
+        };
+        if let Some(list) = input.files() {
+            chosen.update(|chosen| {
+                for index in 0..list.length() {
+                    if let Some(file) = list.get(index) {
+                        chosen.push(ChosenFile { file, copies: 1 });
+                    }
+                }
+            });
+        }
+        input.set_value("");
+    };
+
+    view! {
+        <form class="card" on:submit=on_submit>
+            <div class="row">
+                <div class="field">
+                    <label for="name">"Nombre y apellido"</label>
+                    <input id="name" type="text" required bind:value=name />
+                </div>
+                <div class="field">
+                    <label for="email">"Email"</label>
+                    <input id="email" type="email" required placeholder="usuario@fi.uba.ar" bind:value=email />
+                </div>
+            </div>
+
+            <div class="field">
+                <label for="description">"Descripción de la pieza"</label>
+                <textarea
+                    id="description"
+                    rows="4"
+                    required
+                    placeholder="Para qué es, material o color preferido..."
+                    bind:value=description
+                ></textarea>
+            </div>
+
+            <fieldset class="params">
+                <legend>"Parámetros de impresión"</legend>
+                <p class="params-help">
+                    "Completá los que conozcas. Si no sabés alguno, dejalo en blanco y marcá la opción del final."
+                </p>
+
+                <div class="row">
+                    <div class="field">
+                        <label for="material">"Material"</label>
+                        <select id="material" bind:value=material>
+                            <ChoiceOptions options=MATERIAL_OPTIONS value=material />
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="quality">"Calidad de impresión"</label>
+                        <select id="quality" bind:value=quality>
+                            <ChoiceOptions options=QUALITY_OPTIONS value=quality />
+                        </select>
+                    </div>
+                </div>
+
+                <div class="row">
+                    <div class="field">
+                        <label for="layer_height">"Altura de capa (mm)"</label>
+                        // Texto y no "number": un campo numérico informa vacío mientras el número
+                        // está a medio escribir ("0,") y la señal borraba la coma o el punto.
+                        <input
+                            id="layer_height"
+                            type="text"
+                            inputmode="decimal"
+                            title="Entre 0,08 y 0,40 mm"
+                            placeholder="0,2"
+                            bind:value=layer_height
+                        />
+                    </div>
+                    <div class="field">
+                        <label for="infill_percent">"Relleno (%)"</label>
+                        <input id="infill_percent" type="number" min="0" max="100" placeholder="20" bind:value=infill_percent />
+                    </div>
+                </div>
+
+                <div class="row">
+                    <div class="field">
+                        <label for="infill_pattern">"Patrón de relleno"</label>
+                        <select id="infill_pattern" bind:value=infill_pattern>
+                            <ChoiceOptions options=PATTERN_OPTIONS value=infill_pattern />
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="supports">"Soportes"</label>
+                        <select id="supports" bind:value=supports>
+                            <ChoiceOptions options=SUPPORT_OPTIONS value=supports />
+                        </select>
+                    </div>
+                </div>
+
+                <div class="field">
+                    <label for="orientation">"Orientación de la pieza"</label>
+                    <input id="orientation" type="text" placeholder="Ej.: cara plana hacia abajo" bind:value=orientation />
+                </div>
+
+                <label class="checkbox">
+                    <input type="checkbox" bind:checked=params_unknown />
+                    "No conozco los parámetros no completados (los define el laboratorio)"
+                </label>
+
+                <a class="guide-link" href=GUIDE_HASH target="_blank" rel="noopener noreferrer">
+                    <span class="guide-link-icon" aria-hidden="true">"📖"</span>
+                    <span>
+                        <strong>"Consultar guía de parámetros"</strong>
+                        <small>"Qué es cada uno y qué valores elegir (se abre en otra pestaña)"</small>
+                    </span>
+                    <span class="guide-link-arrow" aria-hidden="true">"→"</span>
+                </a>
+            </fieldset>
+
+            <div class="field">
+                <label for="stl">"Modelos 3D"</label>
+                <div class="dropzone">
+                    <input
+                        id="stl"
+                        type="file"
+                        accept=".stl"
+                        multiple
+                        node_ref=stl_input
+                        on:change=on_file_change
+                    />
+                    <span class="dropzone-title">"Elegí o arrastrá tus archivos .stl"</span>
+                    <span class="dropzone-hint">
+                        {format!(
+                            "Podés subir varios (uno por parte). Hasta {} MB cada uno.",
+                            MAX_STL_MB
+                        )}
+                    </span>
+                </div>
+                <ChosenFileList chosen=chosen />
+            </div>
+
+            {move || error.get().map(|message| view! { <p class="message error">{message}</p> })}
+            {move || success.get().map(|message| view! { <p class="message success">{message}</p> })}
+
+            <button class="button" type="submit" disabled=move || sending.get()>
+                {move || if sending.get() { "Enviando..." } else { "Enviar solicitud" }}
+            </button>
+        </form>
+    }
+}
+
+#[derive(Clone)]
+struct ChosenFile {
+    file: File,
+    copies: u32,
+}
+
+#[component]
+fn ChosenFileList(chosen: RwSignal<Vec<ChosenFile>, LocalStorage>) -> impl IntoView {
+    let change_copies = move |index: usize, delta: i32| {
+        chosen.update(|chosen| {
+            if let Some(item) = chosen.get_mut(index) {
+                let copies = item.copies as i32 + delta;
+                item.copies = copies.clamp(1, MAX_COPIES_PER_FILE as i32) as u32;
+            }
+        });
+    };
+    let remove = move |index: usize| {
+        chosen.update(|chosen| {
+            if index < chosen.len() {
+                chosen.remove(index);
+            }
+        });
+    };
+
+    move || {
+        let items = chosen.get();
+        if items.is_empty() {
+            return None;
+        }
+        let pieces: u32 = items.iter().map(|item| item.copies).sum();
+        let summary = format!(
+            "{} {} · {} {} para imprimir",
+            items.len(),
+            if items.len() == 1 { "archivo" } else { "archivos" },
+            pieces,
+            if pieces == 1 { "pieza" } else { "piezas" },
+        );
+        let rows = items
+            .into_iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let name = item.file.name();
+                view! {
+                    <li class="chosen-file">
+                        <span class="chosen-name">
+                            <strong>{name.clone()}</strong>
+                            <small>{format::megabytes(item.file.size() as i64)}</small>
+                        </span>
+                        <span class="copies" role="group" aria-label=format!("Copias de {}", name)>
+                            <button
+                                type="button"
+                                aria-label="Una copia menos"
+                                disabled={item.copies <= 1}
+                                on:click=move |_| change_copies(index, -1)
+                            >
+                                "−"
+                            </button>
+                            <output>{item.copies}</output>
+                            <button
+                                type="button"
+                                aria-label="Una copia más"
+                                disabled={item.copies >= MAX_COPIES_PER_FILE}
+                                on:click=move |_| change_copies(index, 1)
+                            >
+                                "+"
+                            </button>
+                            <small>"copias"</small>
+                        </span>
+                        <button type="button" class="link-button" on:click=move |_| remove(index)>
+                            "Quitar"
+                        </button>
+                    </li>
+                }
+            })
+            .collect_view();
+        Some(view! {
+            <ul class="chosen-files">{rows}</ul>
+            <p class="chosen-summary">{summary}</p>
+        })
+    }
+}

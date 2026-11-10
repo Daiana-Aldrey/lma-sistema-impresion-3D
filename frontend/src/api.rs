@@ -115,7 +115,6 @@ impl PrintRequest {
         })
     }
 
-    /// Las piezas que salen de un archivo (una por copia).
     pub fn pieces_of(&self, file_number: i64) -> impl Iterator<Item = &Piece> {
         self.pieces
             .iter()
@@ -323,7 +322,6 @@ pub struct PrintParamsForm {
 }
 
 impl PrintParamsForm {
-    /// Cada campo con el nombre que espera el backend.
     fn fields(&self) -> [(&'static str, &str); 7] {
         [
             ("material", self.material.as_str()),
@@ -353,7 +351,6 @@ pub async fn create_print_request(
     form.append_with_str("description", description)
         .map_err(js_error)?;
 
-    // Solo se mandan los parámetros con valor; los vacíos se omiten.
     for (field, value) in parameters.fields() {
         if !value.is_empty() {
             form.append_with_str(field, value).map_err(js_error)?;
@@ -590,7 +587,6 @@ fn form_body(form: String) -> Body {
     }
 }
 
-/// Lo que se manda en el cuerpo de un pedido: texto o un formulario con archivos.
 struct Body {
     content: JsValue,
     /// None cuando el navegador lo arma solo (un FormData).

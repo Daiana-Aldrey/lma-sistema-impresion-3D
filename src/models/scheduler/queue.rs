@@ -102,7 +102,6 @@ impl JobQueue {
         Some(job)
     }
 
-    // Recorre los trabajos en espera.
     pub fn iter(&self) -> impl Iterator<Item = &JobRequest> {
         self.queue.iter()
     }

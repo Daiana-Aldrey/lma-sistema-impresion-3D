@@ -16,7 +16,6 @@ use crate::utils::error::ApplicationError;
 const API_PREFIX: &str = "/api/v1/";
 const DATE_FORMAT: &str = "%Y-%m-%d";
 
-/// Indica si la ruta pertenece a la agenda (impresoras o turnos).
 pub fn is_agenda_path(path: &str) -> bool {
     path.starts_with("/api/v1/printers") || path.starts_with("/api/v1/agenda")
 }

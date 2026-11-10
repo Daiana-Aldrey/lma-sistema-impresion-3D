@@ -26,7 +26,6 @@ impl LabHours {
         Self::from_hours(&LAB_HOURS, LAST_SUGGESTED_START_MINUTES)
     }
 
-    /// Arma el horario a partir de horas enteras por día.
     pub fn from_hours(hours: &[Option<(u32, u32)>; 7], last_start_minutes: i64) -> Self {
         let time = |hour: u32| NaiveTime::from_hms_opt(hour.min(23), 0, 0).unwrap_or(NaiveTime::MIN);
         Self {
@@ -35,7 +34,6 @@ impl LabHours {
         }
     }
 
-    /// Apertura y cierre de ese día, o `None` si ese día está cerrado.
     fn open_hours(&self, day: NaiveDate) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
         let (opening, closing) = self.days[day.weekday().num_days_from_monday() as usize]?;
         Some((day.and_time(opening).and_utc(), day.and_time(closing).and_utc()))

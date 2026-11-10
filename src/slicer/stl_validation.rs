@@ -13,7 +13,6 @@ const HEADER_SIZE: usize = 80;
 const TRIANGLE_SIZE: usize = 4;
 const BYTES_PER_TRIANGLE: u64 = 50;
 
-// Struct containing metadata about a validated STL file
 #[derive(Debug, Clone, PartialEq)]
 pub struct StlMetadata {
     pub name: String,
@@ -23,7 +22,6 @@ pub struct StlMetadata {
     pub alto: f64,
 }
 
-// Enum for STL validation errors
 #[derive(Debug, PartialEq)]
 pub enum StlError {
     InvalidName,
@@ -72,7 +70,6 @@ impl StlError {
 
 impl std::error::Error for StlError {}
 
-// Deep validation of an STL file, returning metadata and error type.
 pub fn validate_stl(
     file_name: &str,
     bytes: &[u8],
@@ -274,8 +271,6 @@ endfacet
         stl_ascii(&triangle_of_box(10.1, 20.25, 5.333333))
     }
 
-    // ---------- size ----------
-
     #[test]
     fn rejects_empty_file() {
         assert_eq!(
@@ -314,8 +309,6 @@ endfacet
             Err(StlError::FileTooLarge)
         );
     }
-
-    // ---------- name and extension ----------
 
     #[test]
     fn rejects_wrong_extension() {
@@ -362,8 +355,6 @@ za.stl", &ascii_box(), LIMIT),
             Err(StlError::InvalidName)
         );
     }
-
-    // ---------- content ----------
 
     #[test]
     fn rejects_not_valid_stl() {
@@ -419,8 +410,6 @@ endsolid vacio
             Err(StlError::InvalidCoordinates)
         );
     }
-
-    // ---------- HTTP status codes ----------
 
     #[test]
     fn each_error_has_its_http_code() {

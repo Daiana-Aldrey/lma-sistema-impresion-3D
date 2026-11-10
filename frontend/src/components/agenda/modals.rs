@@ -1,10 +1,6 @@
-//! Modales de la agenda: detalle de un turno, estado de una impresora y alta de impresoras.
-
 use leptos::prelude::*;
 
 use super::types::{AgendaEntry, EntryState, Printer};
-
-// DETALLE DE UN TURNO
 
 /// Detalle de un turno, con las acciones que corresponden a su estado:
 /// sugerido → confirmar · confirmado → iniciar · imprimiendo → finalizó bien / falló.
@@ -193,8 +189,6 @@ where
     }
 }
 
-// AVISO DE COMIENZO FUERA DE HORARIO
-
 /// Se muestra cuando el operador mueve un turno a una hora en la que no hay nadie en el
 /// laboratorio para ponerlo a imprimir. Aceptar lo mueve igual; Rechazar lo deja como estaba.
 #[component]
@@ -249,8 +243,6 @@ where
     }
 }
 
-// GESTIÓN DE ESTADO DE IMPRESORA
-
 #[component]
 pub fn PrinterStatusModal<FClose, FSave, FDelete>(
     printer: Printer,
@@ -296,7 +288,6 @@ where
                             "Seleccionar Nuevo Estado"
                         </label>
                         <div class="space-y-2">
-                            // Disponible
                             <label class="flex items-center p-3 rounded-xl border border-slate-200 hover:bg-slate-50 cursor-pointer transition">
                                 <input
                                     type="radio"
@@ -312,7 +303,6 @@ where
                                 </span>
                             </label>
 
-                            // Mantenimiento
                             <label class="flex items-center p-3 rounded-xl border border-slate-200 hover:bg-slate-50 cursor-pointer transition">
                                 <input
                                     type="radio"
@@ -328,7 +318,6 @@ where
                                 </span>
                             </label>
 
-                            // Offline
                             <label class="flex items-center p-3 rounded-xl border border-slate-200 hover:bg-slate-50 cursor-pointer transition">
                                 <input
                                     type="radio"
@@ -380,8 +369,6 @@ where
         </div>
     }
 }
-
-//  AGREGAR NUEVA IMPRESORA
 
 #[component]
 pub fn NewPrinterModal<FClose, FCreate>(

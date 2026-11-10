@@ -135,7 +135,6 @@ impl UpdatedParameters {
 }
 
 impl PrintRequest {
-    /// El código del ticket, por ejemplo "LMA-2026-11-00042".
     pub fn ticket(&self) -> String {
         ticket_code(self.id, &self.created_at)
     }
@@ -191,7 +190,6 @@ pub struct Piece {
 }
 
 impl Piece {
-    /// El subticket: el código del ticket y el número de pieza, "LMA-2026-11-00042-03".
     pub fn code(&self, ticket: &str) -> String {
         piece_code(ticket, self.piece_number)
     }
@@ -346,8 +344,6 @@ pub(crate) fn is_valid_email(email: &str) -> bool {
         None => false,
     }
 }
-
-// --- Parámetros opcionales -------------------------------------------------
 
 /// Nombre legible de cada parámetro, para los mensajes de error.
 fn param_label(name: &str) -> &str {
@@ -513,8 +509,6 @@ fn optional_bool(
         },
     }
 }
-
-// --- Serialización JSON de opcionales --------------------------------------
 
 fn json_opt_string(value: &Option<String>) -> String {
     match value {

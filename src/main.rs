@@ -44,7 +44,6 @@ fn main() -> Result<(), ApplicationError> {
         err
     })?;
 
-    // Inicialización de la cola de laminación (Slicer)
     let slicer_config = SlicerConfig::load_from_environment_variables();
     let slicer_queue = slicer::start_worker(slicer_config, Arc::clone(&database));
 
@@ -63,7 +62,6 @@ fn main() -> Result<(), ApplicationError> {
         log_error(&format!("Could not refresh the agenda suggestions: {}", err));
     }
 
-    // Cada medio minuto se arrancan los turnos confirmados cuya hora ya llegó.
     {
         let database = Arc::clone(&database);
         std::thread::spawn(move || loop {
@@ -82,7 +80,6 @@ fn main() -> Result<(), ApplicationError> {
     let listening_address = server.local_addr()?;
     log_info(&format!("Server listening on http://{}", listening_address));
 
-    // Clonamos las referencias para moverlas al closure del servidor HTTP
     let database = Arc::clone(&database);
 
     server

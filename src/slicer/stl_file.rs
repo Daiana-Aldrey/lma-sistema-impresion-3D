@@ -1,5 +1,3 @@
-//! Archivos STL de las solicitudes.
-
 use crate::utils::ApplicationError;
 use crate::server::http::json_escape;
 use crate::slicer::stl_validation::validate_stl as deep_validate_stl;

@@ -1,5 +1,3 @@
-//! Cliente API para la Agenda de Impresoras (LMA FIUBA).
-
 use wasm_bindgen::JsCast;
 use wasm_bindgen::JsValue;
 use wasm_bindgen_futures::JsFuture;
@@ -63,7 +61,6 @@ fn js_error(error: JsValue) -> String {
     format!("error del navegador: {:?}", error)
 }
 
-// Obtiene las impresoras desde el backend.
 pub async fn fetch_backend_printers() -> Result<Vec<Printer>, String> {
     let (status, body) = send("GET", "/api/v1/printers", None).await?;
     if status != 200 {
@@ -160,7 +157,6 @@ pub async fn send_entry_action(entry_id: i64, action: &str) -> Result<(), String
 /// laboratorio (OUTSIDE_LAB_HOURS en service/agenda_service.rs del backend).
 const OUTSIDE_LAB_HOURS: &str = "comienzo de impresión fuera de horario laboral";
 
-/// Por qué no se pudo mover un turno.
 pub enum MoveError {
     /// Arranca fuera del horario del laboratorio: se puede volver a pedir con
     /// `outside_hours` si el operador lo acepta.
@@ -196,7 +192,6 @@ pub async fn send_move_entry(
     }
 }
 
-// Elimina una impresora en el backend.
 pub async fn send_delete_printer(printer_id: i64) -> Result<(), String> {
     let (status, resp) = send("DELETE", &format!("/api/v1/printers/{printer_id}"), None).await?;
     if status == 200 || status == 204 {
@@ -206,7 +201,6 @@ pub async fn send_delete_printer(printer_id: i64) -> Result<(), String> {
     }
 }
 
-// Actualiza el estado de una impresora en el backend.
 pub async fn send_printer_status(printer_id: i64, new_status: &str) -> Result<(), String> {
     let form = format!("status={}", url_encode(new_status));
     let body = Body {
@@ -221,7 +215,6 @@ pub async fn send_printer_status(printer_id: i64, new_status: &str) -> Result<()
     }
 }
 
-// Crea una nueva impresora en el backend.
 pub async fn send_create_printer(name: &str, max_capacity_mm3: Option<i64>) -> Result<(), String> {
     let cap_param = max_capacity_mm3.map(|c| format!("&max_capacity_mm3={c}")).unwrap_or_default();
     let form = format!("name={}{}", url_encode(name), cap_param);

@@ -8,7 +8,6 @@ use super::scheduler::{ScheduledJob, slot_bounds};
 use crate::models::lma::Printer;
 use crate::server::http::json_escape;
 
-// Formato de fecha y hora: "2026-10-26T09:30".
 pub const AGENDA_DATE_TIME_FORMAT: &str = "%Y-%m-%dT%H:%M";
 
 pub fn parse_agenda_date_time(text: &str) -> Option<DateTime<Utc>> {

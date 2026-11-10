@@ -156,7 +156,6 @@ async fn entry_state(connection: &mut SqliteConnection, id: i64) -> Result<Entry
     })
 }
 
-/// Si la impresora ya tiene una pieza imprimiéndose.
 async fn printer_is_printing(connection: &mut SqliteConnection, printer_id: i64) -> Result<bool, ApplicationError> {
     let (printing,): (bool,) = sqlx::query_as(
         "SELECT EXISTS (SELECT 1 FROM agenda_entries e \
@@ -338,8 +337,6 @@ impl Database {
         Ok(rows.into_iter().map(|(kind,)| kind).collect())
     }
 
-    // --- Impresoras ---
-
     pub fn list_printers(&self) -> Result<Vec<PrinterRecord>, ApplicationError> {
         let query = format!(
             "SELECT id, name, status, max_capacity_mm3, {PRINTING_ON_PRINTER} \
@@ -407,8 +404,6 @@ impl Database {
             Ok(())
         })
     }
-
-    // --- Solicitudes y G-code ---
 
     /// Aprueba una solicitud pendiente. A partir de ahí sus piezas entran en la agenda.
     pub fn approve_request(&self, print_request_id: i64) -> Result<(), ApplicationError> {
@@ -499,8 +494,6 @@ impl Database {
             Ok(())
         })
     }
-
-    // --- Agenda ---
 
     /// Los intentos que se cruzan con el período [desde, hasta), en "AAAA-MM-DDTHH:MM".
     pub fn list_agenda(&self, from: &str, to: &str) -> Result<Vec<AgendaEntry>, ApplicationError> {
@@ -633,7 +626,6 @@ impl Database {
         })
     }
 
-    /// Arranca la impresión de una pieza confirmada.
     /// Arranca a mano la impresión de una pieza confirmada (por ejemplo, antes de su hora).
     pub fn start_entry(&self, id: i64) -> Result<Option<Notification>, ApplicationError> {
         self.runtime.block_on(async {

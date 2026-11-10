@@ -28,7 +28,7 @@ const FIRST_HOUR: u32 = 12;
 const LAST_HOUR: u32 = 22;
 const START_HOUR: f64 = FIRST_HOUR as f64;
 const END_HOUR: f64 = LAST_HOUR as f64;
-const SLOT_HEIGHT: f64 = 80.0; // 80px por cada hora
+const SLOT_HEIGHT: f64 = 80.0; // px por hora
 /// Cada cuánto se recarga la agenda sola (el servidor arranca los turnos cada 30 s).
 const AUTO_REFRESH: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -46,15 +46,12 @@ fn action_message(action: &str) -> &'static str {
 
 #[component]
 pub fn PrinterAgenda() -> impl IntoView {
-    // Fecha actual por defecto
     let current_date = RwSignal::new(CalendarDate::today());
     let view_mode = RwSignal::new(ViewMode::Day);
 
-    // Listas principales de datos
     let printers = RwSignal::new(Vec::<Printer>::new());
     let entries = RwSignal::new(Vec::<AgendaEntry>::new());
 
-    // Estado de modales y selecciones
     let selected_entry = RwSignal::new(Option::<AgendaEntry>::None);
     let selected_printer_for_status = RwSignal::new(Option::<Printer>::None);
     let show_new_printer_modal = RwSignal::new(false);
@@ -66,11 +63,9 @@ pub fn PrinterAgenda() -> impl IntoView {
     let toasts = RwSignal::new(Vec::<ToastNotification>::new());
     let api_logs = RwSignal::new(Vec::<ApiLogEntry>::new());
 
-    // Drag and Drop
     let dragged_job_id = RwSignal::new(Option::<i64>::None);
     let drag_over_slot = RwSignal::new(Option::<(i64, f64)>::None);
 
-    // Helper para registrar llamadas en la consola HTTP
     let log_api_call = move |endpoint: &str, status: u16, message: &str| {
         api_logs.update(|list| {
             list.push(ApiLogEntry {
@@ -82,7 +77,6 @@ pub fn PrinterAgenda() -> impl IntoView {
         });
     };
 
-    // Helper para notificaciones
     let show_toast = move |message: &str, kind: ToastKind| {
         let toast_id = js_sys::Math::random() as u64;
         toasts.update(|list| {
@@ -93,7 +87,6 @@ pub fn PrinterAgenda() -> impl IntoView {
             });
         });
 
-        // Eliminar después de 3 segundos
         set_timeout(
             move || {
                 toasts.update(|list| list.retain(|t| t.id != toast_id));
@@ -180,7 +173,6 @@ pub fn PrinterAgenda() -> impl IntoView {
         send_move(entry_id, printer_id, start, false)
     };
 
-    // Horario actual para la línea roja indicadora
     let current_time_decimal = move || (now_minutes() as f64) / 60.0;
 
     let active_printers_count = move || {
@@ -189,9 +181,7 @@ pub fn PrinterAgenda() -> impl IntoView {
 
     view! {
         <div class="space-y-4">
-            // BARRA DE CONTROLES SUPERIOR 
             <div class="bg-white rounded-xl p-4 border border-slate-200 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
-                // Navegación de Fecha y Métricas de Estado
                 <div class="flex items-center space-x-3 flex-wrap gap-y-2">
                     <div class="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-1">
                         <button
@@ -230,7 +220,6 @@ pub fn PrinterAgenda() -> impl IntoView {
                         {move || current_date.get().long_label()}
                     </span>
 
-                    // Badges de Estado e Impresoras
                     <div class="hidden lg:flex items-center space-x-2 pl-2">
                         <div class="bg-slate-100 border border-slate-200 rounded-full px-3 py-1 flex items-center gap-2 text-xs">
                             <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
@@ -248,9 +237,7 @@ pub fn PrinterAgenda() -> impl IntoView {
                     </div>
                 </div>
 
-                // Controles de Vista & Acciones
                 <div class="flex items-center space-x-3 flex-wrap gap-y-2">
-                    // Selector Día / Semana
                     <div class="bg-slate-100 p-1 rounded-lg flex text-xs font-semibold border border-slate-200">
                         <button
                             on:click=move |_| view_mode.set(ViewMode::Day)
@@ -278,7 +265,6 @@ pub fn PrinterAgenda() -> impl IntoView {
                         </button>
                     </div>
 
-                    // Botón Refrescar API
                     <button
                         on:click=move |_| sync_api_data()
                         class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold border border-slate-200 transition flex items-center gap-1.5"
@@ -315,7 +301,6 @@ pub fn PrinterAgenda() -> impl IntoView {
                 <span class="flex items-center gap-1.5"><span class="legend-swatch bg-rose-50 border border-rose-500"></span>"Falló"</span>
             </div>
 
-            // GRILLA DE LA AGENDA 
             <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden flex flex-col w-full">
                 {move || match view_mode.get() {
                     ViewMode::Week => {
@@ -363,14 +348,11 @@ pub fn PrinterAgenda() -> impl IntoView {
                         view! {
                             <div class="relative w-full overflow-x-auto">
                                 <div class="w-full" style=total_min_width_style>
-                                    // Encabezados de Columna (Impresoras)
                                     <div class="flex border-b border-slate-200 bg-slate-50/90 sticky top-0 z-20 backdrop-blur-sm w-full">
-                                        // Columna Eje Horario Vacío 
                                         <div class="w-16 shrink-0 border-r border-slate-200 p-2 text-center text-[10px] font-bold text-slate-400 uppercase tracking-wider bg-slate-100 sticky left-0 z-30 flex items-center justify-center">
                                             "HORA"
                                         </div>
 
-                                        // Columnas por Impresora 
                                         <div class="flex-1 grid divide-x divide-slate-200" style=grid_style.clone()>
                                             {printer_list
                                                 .into_iter()
@@ -426,9 +408,7 @@ pub fn PrinterAgenda() -> impl IntoView {
                                         </div>
                                     </div>
 
-                                    // Cuerpo del Timeline
                                     <div class="relative flex w-full">
-                                        // Eje vertical de horarios
                                         <div class="w-16 shrink-0 border-r border-slate-200 bg-slate-50 select-none text-[11px] text-slate-400 font-medium sticky left-0 z-10">
                                             {(FIRST_HOUR..=LAST_HOUR)
                                                 .map(|hour| {
@@ -446,9 +426,7 @@ pub fn PrinterAgenda() -> impl IntoView {
                                                 .collect_view()}
                                         </div>
 
-                                        // Grilla Principal y Bloques de Trabajo
                                         <div class="flex-1 relative bg-white grid divide-x divide-slate-200" style=grid_style>
-                                            // Línea Indicadora de Tiempo Actual
                                             <div
                                                 class=format!(
                                                     "time-indicator-line absolute left-0 right-0 z-20 border-t-2 border-red-500 pointer-events-none flex items-center {}",
@@ -462,13 +440,11 @@ pub fn PrinterAgenda() -> impl IntoView {
                                                 </span>
                                             </div>
 
-                                            // Columnas de impresoras
                                             {printers
                                                 .get()
                                                 .into_iter()
                                                 .map(|printer| {
                                                     let printer_id = printer.id;
-                                                    // Los turnos de esta impresora que empiezan el día que se muestra.
                                                     let printer_entries = move || {
                                                         let day = current_date.get();
                                                         entries.get()
@@ -483,7 +459,6 @@ pub fn PrinterAgenda() -> impl IntoView {
 
                                                     view! {
                                                         <div class="relative h-full select-none min-h-[880px] min-w-0">
-                                                            // Horas de la columna
                                                             {(FIRST_HOUR..=LAST_HOUR)
                                                                 .map(|hour| {
                                                                     let hour_f = hour as f64;
@@ -524,7 +499,6 @@ pub fn PrinterAgenda() -> impl IntoView {
                                                                 })
                                                                 .collect_view()}
 
-                                                            // Turnos de esta impresora
                                                             {move || {
                                                                 printer_entries()
                                                                     .into_iter()
@@ -557,8 +531,6 @@ pub fn PrinterAgenda() -> impl IntoView {
                 }}
             </div>
 
-            // MODALES INTERACTIVOS
-            // Detalle de un turno
             {move || {
                 selected_entry.get().map(|entry| {
                     view! {
@@ -573,7 +545,6 @@ pub fn PrinterAgenda() -> impl IntoView {
                 })
             }}
 
-            // Aviso de comienzo fuera de horario laboral
             {move || {
                 outside_hours_move.get().map(|(entry_id, printer_id, start)| {
                     view! {
@@ -589,7 +560,6 @@ pub fn PrinterAgenda() -> impl IntoView {
                 })
             }}
 
-            // Estado de una impresora
             {move || {
                 selected_printer_for_status.get().map(|printer| {
                     view! {
@@ -621,7 +591,6 @@ pub fn PrinterAgenda() -> impl IntoView {
                 })
             }}
 
-            // Alta de impresora
             {move || {
                 show_new_printer_modal.get().then(|| {
                     view! {
@@ -642,7 +611,6 @@ pub fn PrinterAgenda() -> impl IntoView {
                 })
             }}
 
-            // Contenedor de Notificaciones Toast
             <ToastContainer toasts=toasts.into() />
         </div>
     }

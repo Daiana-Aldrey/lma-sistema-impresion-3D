@@ -3,7 +3,6 @@
 use crate::models::scheduler::agenda_json::parse_agenda_date_time;
 use crate::server::http::json_escape;
 
-/// Una impresora tal como se guarda en la base.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PrinterRecord {
     pub id: i64,

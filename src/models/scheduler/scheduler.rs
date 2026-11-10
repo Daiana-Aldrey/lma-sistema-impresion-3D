@@ -6,7 +6,6 @@ use super::time_range::TimeRange;
 use crate::models::lma::printer::{Printer, PrinterStatus};
 use crate::models::lma::ticket::TicketStatus;
 
-// Errores
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SchedulerError {
     JobNotFound(i64),
@@ -222,7 +221,6 @@ impl Scheduler {
         Ok(())
     }
 
-    // Mueve un trabajo agendado a otra impresora u horario.
     pub fn reschedule_job(
         &mut self,
         job_id: i64,
@@ -307,7 +305,6 @@ impl Scheduler {
         }
     }
 }
-
 
 pub fn slot_bounds(slot: &TimeRange) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
     match slot {

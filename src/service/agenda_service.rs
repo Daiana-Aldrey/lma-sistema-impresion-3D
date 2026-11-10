@@ -19,7 +19,7 @@ use crate::utils::logger::log_info;
 static AGENDA_LOCK: Mutex<()> = Mutex::new(());
 
 /// La hora del laboratorio. La agenda guarda horas "de reloj" (sin zona horaria), así
-/// que se usa la hora local del servidor.
+/// que se usa la hora local del servidor (TZ en docker-compose.yml).
 pub fn lab_now() -> DateTime<Utc> {
     Local::now().naive_local().and_utc()
 }

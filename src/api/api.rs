@@ -63,7 +63,6 @@ pub fn handle_request(
                 .and_then(|_| update_print_parameters(&request, database))
                 .map(String::into_bytes)
         }
-        // --- RUTAS DE SESIÓN Y OPERADORES ---
         ("POST", "/api/v1/auth/login") => {
             users_api::handle_login(&request, database, auth_config).map(String::into_bytes)
         }
@@ -89,7 +88,6 @@ pub fn handle_request(
             users_api::update_operator(&request, database).map(String::into_bytes)
         }
 
-        // --- RUTAS DE LA AGENDA (impresoras y trabajos) ---
         // Las atiende agenda.rs; acá solo se controla quién puede usarlas.
         (method, path) if is_agenda_path(path) => {
             authorize(&request, database, agenda_roles(method, path))
@@ -240,7 +238,6 @@ fn upload_gcode(request: &Request, database: &Database) -> Result<String, Applic
     Ok(json_response(200, "{\"message\":\"G-code guardado\"}"))
 }
 
-/// Un G-code de texto (.gcode o .gco), no vacío.
 fn validate_gcode(file_name: &str, bytes: Vec<u8>) -> Result<String, ApplicationError> {
     let extension = file_name.rsplit_once('.').map(|(_, extension)| extension.to_lowercase());
     if !matches!(extension.as_deref(), Some("gcode" | "gco")) {
