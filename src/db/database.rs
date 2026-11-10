@@ -11,6 +11,7 @@ use std::collections::HashMap;
 
 use crate::print_request::{
     NewPrintFile, NewPrintRequest, Piece, PrintParameters, PrintRequest, PrintRequestDetail,
+    UpdatedParameters,
 };
 use crate::slicer::gcode_info::estimated_minutes;
 use crate::slicer::stl_file::{FileKey, StlFile};
@@ -20,62 +21,65 @@ use crate::utils::error::ApplicationError;
 const INSERT_COLUMNS: &str = "name, email, description, material, layer_height, \
      infill_percent, infill_pattern, supports, orientation, quality, params_unknown";
 const INSERT_PLACEHOLDERS: &str = "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?";
-/// Columnas que se leen de vuelta, en el orden de `PrintRequestRow`.
+/// Columnas que se leen de vuelta: los campos de `PrintRequestRow`.
 const REQUEST_COLUMNS: &str = "id, name, email, description, created_at, status, material, \
-     layer_height, infill_percent, infill_pattern, supports, orientation, quality, params_unknown";
+     layer_height, infill_percent, infill_pattern, supports, orientation, quality, params_unknown, \
+     material_updated, layer_height_updated, infill_percent_updated, infill_pattern_updated, \
+     supports_updated, orientation_updated, quality_updated";
 
-type PrintRequestRow = (
-    i64,            // id
-    String,         // name
-    String,         // email
-    String,         // description
-    String,         // created_at
-    String,         // status
-    Option<String>, // material
-    Option<f64>,    // layer_height
-    Option<i64>,    // infill_percent
-    Option<String>, // infill_pattern
-    Option<bool>,   // supports
-    Option<String>, // orientation
-    Option<String>, // quality
-    bool,           // params_unknown
-);
+/// Una fila de `print_requests`. Es un struct y no una tupla porque sqlx no lee tuplas
+/// de más de 16 columnas. Los nombres de los campos son los de las columnas.
+#[derive(sqlx::FromRow)]
+struct PrintRequestRow {
+    id: i64,
+    name: String,
+    email: String,
+    description: String,
+    created_at: String,
+    status: String,
+    material: Option<String>,
+    layer_height: Option<f64>,
+    infill_percent: Option<i64>,
+    infill_pattern: Option<String>,
+    supports: Option<bool>,
+    orientation: Option<String>,
+    quality: Option<String>,
+    params_unknown: bool,
+    material_updated: Option<String>,
+    layer_height_updated: Option<f64>,
+    infill_percent_updated: Option<i64>,
+    infill_pattern_updated: Option<String>,
+    supports_updated: Option<bool>,
+    orientation_updated: Option<String>,
+    quality_updated: Option<String>,
+}
 
-#[allow(clippy::type_complexity)]
-fn row_to_print_request(
-    (
-        id,
-        name,
-        email,
-        description,
-        created_at,
-        status,
-        material,
-        layer_height,
-        infill_percent,
-        infill_pattern,
-        supports,
-        orientation,
-        quality,
-        params_unknown,
-    ): PrintRequestRow,
-) -> PrintRequest {
+fn row_to_print_request(row: PrintRequestRow) -> PrintRequest {
     PrintRequest {
-        id,
-        name,
-        email,
-        description,
-        created_at,
-        status,
+        id: row.id,
+        name: row.name,
+        email: row.email,
+        description: row.description,
+        created_at: row.created_at,
+        status: row.status,
         parameters: PrintParameters {
-            material,
-            layer_height,
-            infill_percent,
-            infill_pattern,
-            supports,
-            orientation,
-            quality,
-            params_unknown,
+            material: row.material,
+            layer_height: row.layer_height,
+            infill_percent: row.infill_percent,
+            infill_pattern: row.infill_pattern,
+            supports: row.supports,
+            orientation: row.orientation,
+            quality: row.quality,
+            params_unknown: row.params_unknown,
+        },
+        updated_parameters: UpdatedParameters {
+            material: row.material_updated,
+            layer_height: row.layer_height_updated,
+            infill_percent: row.infill_percent_updated,
+            infill_pattern: row.infill_pattern_updated,
+            supports: row.supports_updated,
+            orientation: row.orientation_updated,
+            quality: row.quality_updated,
         },
     }
 }
@@ -228,7 +232,7 @@ impl Database {
                 bind_new_request(sqlx::query_as(AssertSqlSafe(insert_request)), new_request)
                     .fetch_one(&mut *transaction)
                     .await?;
-            let request_id = request_row.0;
+            let request_id = request_row.id;
 
             let insert_file = format!(
                 "INSERT INTO print_files (print_request_id, file_number, file_name, stl) \
@@ -314,6 +318,60 @@ impl Database {
                 (request, files, pieces)
             })
             .collect())
+    }
+
+    /// Guarda los ajustes del laboratorio y pisa los anteriores (un campo en `None` queda
+    /// sin ajuste). Los del solicitante no se tocan. Se puede hasta que alguna pieza
+    /// empieza a imprimirse.
+    pub fn update_print_parameters(
+        &self,
+        print_request_id: i64,
+        updated: &UpdatedParameters,
+    ) -> Result<(), ApplicationError> {
+        self.runtime.block_on(async {
+            let mut transaction = self.pool.begin().await?;
+
+            let exists: Option<(i64,)> = sqlx::query_as("SELECT id FROM print_requests WHERE id = ?")
+                .bind(print_request_id)
+                .fetch_optional(&mut *transaction)
+                .await?;
+            if exists.is_none() {
+                return Err(ApplicationError::NotFound(format!("la solicitud {}", print_request_id)));
+            }
+
+            let (started,): (i64,) = sqlx::query_as(
+                "SELECT COUNT(*) FROM pieces \
+                 WHERE print_request_id = ? AND status IN ('en_ejecucion', 'finalizada')",
+            )
+            .bind(print_request_id)
+            .fetch_one(&mut *transaction)
+            .await?;
+            if started > 0 {
+                return Err(ApplicationError::Conflict(
+                    "no se pueden cambiar los parámetros: una pieza ya empezó a imprimirse".to_string(),
+                ));
+            }
+
+            sqlx::query(
+                "UPDATE print_requests SET material_updated = ?, layer_height_updated = ?, \
+                    infill_percent_updated = ?, infill_pattern_updated = ?, supports_updated = ?, \
+                    orientation_updated = ?, quality_updated = ? \
+                 WHERE id = ?",
+            )
+            .bind(updated.material.as_deref())
+            .bind(updated.layer_height)
+            .bind(updated.infill_percent)
+            .bind(updated.infill_pattern.as_deref())
+            .bind(updated.supports)
+            .bind(updated.orientation.as_deref())
+            .bind(updated.quality.as_deref())
+            .bind(print_request_id)
+            .execute(&mut *transaction)
+            .await?;
+
+            transaction.commit().await?;
+            Ok(())
+        })
     }
 
     /// Solo para los tests: agrega un archivo, con el número siguiente, a una solicitud
@@ -612,6 +670,58 @@ mod tests {
             database.list_print_requests_with_files().unwrap(),
             vec![(request, saved_files, pieces)]
         );
+    }
+
+    #[test]
+    fn test_update_print_parameters_keeps_the_requester_values() {
+        let database = test_database();
+        let (request, _, _) = database
+            .create_print_request_with_files(&new_request(), &[new_file("a.stl", b"solid a", 1)])
+            .unwrap();
+
+        let first = UpdatedParameters {
+            material: Some("PLA".to_string()),
+            layer_height: Some(0.16),
+            ..UpdatedParameters::default()
+        };
+        database.update_print_parameters(request.id, &first).unwrap();
+
+        // Un ajuste nuevo pisa al anterior; lo que queda en blanco se borra.
+        let second = UpdatedParameters {
+            material: Some("ABS".to_string()),
+            supports: Some(false),
+            ..UpdatedParameters::default()
+        };
+        database.update_print_parameters(request.id, &second).unwrap();
+
+        let saved = &database.list_print_requests().unwrap()[0];
+        assert_eq!(saved.updated_parameters, second);
+        assert_eq!(saved.parameters, request.parameters);
+
+        assert!(matches!(
+            database.update_print_parameters(999, &second),
+            Err(ApplicationError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn test_update_print_parameters_is_locked_once_a_piece_starts() {
+        let database = test_database();
+        let (request, _, _) = database
+            .create_print_request_with_files(&new_request(), &[new_file("a.stl", b"solid a", 2)])
+            .unwrap();
+        database
+            .runtime
+            .block_on(
+                sqlx::query("UPDATE pieces SET status = 'en_ejecucion' WHERE piece_number = 2")
+                    .execute(&database.pool),
+            )
+            .unwrap();
+
+        assert!(matches!(
+            database.update_print_parameters(request.id, &UpdatedParameters::default()),
+            Err(ApplicationError::Conflict(_))
+        ));
     }
 
     #[test]

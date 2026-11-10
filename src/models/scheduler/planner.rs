@@ -2,10 +2,10 @@
 //! y el horario libre más temprano. Es lógica pura (sin base de datos) para poder
 //! probarla sola; la base de datos le pasa lo ocupado y guarda lo que devuelve.
 
-use chrono::{DateTime, Datelike, Duration, NaiveTime, Timelike, Utc};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveTime, Timelike, Utc};
 
 use super::queue::Priority;
-use crate::constants::model_constants::{LAB_HOURS_END, LAB_HOURS_START};
+use crate::constants::model_constants::{LAB_HOURS, LAST_SUGGESTED_START_MINUTES};
 
 /// Hasta cuántos días hacia adelante se busca un horario.
 const HORIZON_DAYS: u32 = 60;
@@ -14,21 +14,47 @@ const ROUNDING_MINUTES: i64 = 5;
 
 /// Cuándo hay alguien en el laboratorio para arrancar una impresión.
 pub struct LabHours {
-    pub opening: NaiveTime,
-    pub closing: NaiveTime,
-    /// De lunes (0) a domingo (6).
-    pub open_days: [bool; 7],
+    /// De lunes (0) a domingo (6): (apertura, cierre), o `None` si ese día está cerrado.
+    pub days: [Option<(NaiveTime, NaiveTime)>; 7],
+    /// La última sugerencia del día arranca estos minutos antes del cierre.
+    pub last_start_minutes: i64,
 }
 
 impl LabHours {
-    /// El horario del laboratorio (model_constants.rs), de lunes a viernes.
+    /// El horario del laboratorio (`LAB_HOURS` en model_constants.rs).
     pub fn standard() -> Self {
-        let hour = |hour: i32| NaiveTime::from_hms_opt(hour as u32, 0, 0).unwrap_or(NaiveTime::MIN);
+        Self::from_hours(&LAB_HOURS, LAST_SUGGESTED_START_MINUTES)
+    }
+
+    /// Arma el horario a partir de horas enteras por día.
+    pub fn from_hours(hours: &[Option<(u32, u32)>; 7], last_start_minutes: i64) -> Self {
+        let time = |hour: u32| NaiveTime::from_hms_opt(hour.min(23), 0, 0).unwrap_or(NaiveTime::MIN);
         Self {
-            opening: hour(LAB_HOURS_START),
-            closing: hour(LAB_HOURS_END),
-            open_days: [true, true, true, true, true, false, false],
+            days: hours.map(|day| day.map(|(opening, closing)| (time(opening), time(closing)))),
+            last_start_minutes,
         }
+    }
+
+    /// Apertura y cierre de ese día, o `None` si ese día está cerrado.
+    fn open_hours(&self, day: NaiveDate) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+        let (opening, closing) = self.days[day.weekday().num_days_from_monday() as usize]?;
+        Some((day.and_time(opening).and_utc(), day.and_time(closing).and_utc()))
+    }
+
+    /// Hasta cuándo sugiere el planificador arrancar una impresión ese día: el cierre menos
+    /// `last_start_minutes` (con cierre a las 22, la última sugerencia arranca a las 21:45),
+    /// para no demorar a los operadores.
+    fn start_window(&self, day: NaiveDate) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+        let (first, closing) = self.open_hours(day)?;
+        let last = closing - Duration::minutes(self.last_start_minutes.max(0));
+        (first <= last).then_some((first, last))
+    }
+
+    /// Si un operador puede arrancar una impresión a esa hora: dentro del horario del
+    /// laboratorio, cierre incluido (a mano se puede poner a imprimir hasta las 22).
+    pub fn allows_start(&self, start: DateTime<Utc>) -> bool {
+        self.open_hours(start.date_naive())
+            .is_some_and(|(opening, closing)| opening <= start && start <= closing)
     }
 }
 
@@ -102,14 +128,16 @@ pub fn plan(
 }
 
 /// El primer horario desde `now` en que la impresión puede empezar dentro del horario del
-/// laboratorio sin superponerse con lo ocupado. Puede terminar después del cierre.
+/// laboratorio sin superponerse con lo ocupado de esa impresora. Puede terminar
+/// después del cierre (las máquinas quedan andando); si sigue al otro día, la impresora
+/// queda ocupada hasta que termine, porque ese turno pasa a formar parte de lo ocupado.
 pub fn first_free_slot(
     now: DateTime<Utc>,
     duration_minutes: u32,
     hours: &LabHours,
     occupied: &[Slot],
 ) -> Option<Slot> {
-    if duration_minutes == 0 || hours.opening >= hours.closing {
+    if duration_minutes == 0 {
         return None;
     }
     let duration = Duration::minutes(i64::from(duration_minutes));
@@ -117,12 +145,10 @@ pub fn first_free_slot(
     let mut day = earliest.date_naive();
 
     for _ in 0..HORIZON_DAYS {
-        if hours.open_days[day.weekday().num_days_from_monday() as usize] {
-            let opening = day.and_time(hours.opening).and_utc();
-            let closing = day.and_time(hours.closing).and_utc();
-            let mut start = earliest.max(opening);
+        if let Some((first, last)) = hours.start_window(day) {
+            let mut start = earliest.max(first);
 
-            while start < closing {
+            while start <= last {
                 let end = start + duration;
                 let blocking_end = occupied
                     .iter()
@@ -162,12 +188,20 @@ mod tests {
         Utc.with_ymd_and_hms(2026, 11, 9, hour, minute, 0).unwrap()
     }
 
+    /// De lunes a viernes de 13 a 20, sugiriendo hasta el cierre mismo.
     fn hours() -> LabHours {
-        LabHours {
-            opening: NaiveTime::from_hms_opt(13, 0, 0).unwrap(),
-            closing: NaiveTime::from_hms_opt(20, 0, 0).unwrap(),
-            open_days: [true, true, true, true, true, false, false],
-        }
+        let weekday = Some((13, 20));
+        LabHours::from_hours(&[weekday, weekday, weekday, weekday, weekday, None, None], 0)
+    }
+
+    /// Martes 10 de noviembre de 2026 a la hora indicada.
+    fn tuesday(hour: u32, minute: u32) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 11, 10, hour, minute, 0).unwrap()
+    }
+
+    /// Miércoles 11 de noviembre de 2026 a la hora indicada.
+    fn wednesday(hour: u32, minute: u32) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 11, 11, hour, minute, 0).unwrap()
     }
 
     fn piece(request: i64, number: i64, priority: Priority, minutes: u32) -> PendingPiece {
@@ -238,6 +272,53 @@ mod tests {
                 (1, 1, 2, monday(14, 0)),
             ]
         );
+    }
+
+    #[test]
+    fn test_lab_hours_change_by_day_and_last_start_is_15_minutes_before_closing() {
+        let lab = LabHours::standard();
+        // El lunes cierra a las 22: lo último arranca a las 21:45.
+        assert_eq!(first_free_slot(monday(21, 45), 60, &lab, &[]).unwrap().start, monday(21, 45));
+        // Más tarde ya no: el martes abre recién a las 14.
+        assert_eq!(first_free_slot(monday(21, 46), 60, &lab, &[]).unwrap().start, tuesday(14, 0));
+        // El martes cierra a las 20: a las 19:50 hay que esperar al miércoles a las 13.
+        assert_eq!(first_free_slot(tuesday(19, 50), 60, &lab, &[]).unwrap().start, wednesday(13, 0));
+
+        assert!(lab.allows_start(monday(13, 0)));
+        // A mano se puede arrancar hasta el cierre mismo, aunque el planificador no lo sugiera.
+        assert!(lab.allows_start(monday(21, 50)));
+        assert!(lab.allows_start(monday(22, 0)));
+        assert!(!lab.allows_start(monday(22, 5)));
+        assert!(!lab.allows_start(tuesday(13, 30)));
+        // El viernes abre a las 14.
+        let friday = |hour, minute| Utc.with_ymd_and_hms(2026, 11, 13, hour, minute, 0).unwrap();
+        assert!(!lab.allows_start(friday(13, 15)));
+        assert!(lab.allows_start(friday(14, 0)));
+        assert!(!lab.allows_start(friday(20, 5)));
+        assert!(!lab.allows_start(Utc.with_ymd_and_hms(2026, 11, 14, 15, 0, 0).unwrap()));
+    }
+
+    #[test]
+    fn test_next_piece_starts_when_the_previous_one_ends() {
+        // El margen de enfriado y retiro ya está en la duración de cada turno.
+        let lab = LabHours::standard();
+        let occupied = [Slot { start: monday(13, 0), end: monday(15, 0) }];
+        assert_eq!(first_free_slot(monday(13, 0), 60, &lab, &occupied).unwrap().start, monday(15, 0));
+    }
+
+    #[test]
+    fn test_overnight_print_blocks_printer_next_day() {
+        let lab = LabHours::standard();
+        // Una pieza de 24 h que arranca el lunes a las 21:45 ocupa la impresora hasta el martes
+        // a las 21:45, así que ahí lo siguiente arranca recién el miércoles a las 13.
+        let suggestions = plan(
+            monday(21, 45),
+            &lab,
+            vec![piece(1, 1, Priority::Fiuba, 24 * 60), piece(2, 1, Priority::Fiuba, 60)],
+            vec![free_printer(1)],
+        );
+        assert_eq!(suggestions[0].slot, Slot { start: monday(21, 45), end: tuesday(21, 45) });
+        assert_eq!(suggestions[1].slot.start, wednesday(13, 0));
     }
 
     #[test]

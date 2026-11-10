@@ -156,18 +156,43 @@ pub async fn send_entry_action(entry_id: i64, action: &str) -> Result<(), String
     }
 }
 
+/// El mensaje con el que el servidor rechaza un turno que arranca fuera del horario del
+/// laboratorio (OUTSIDE_LAB_HOURS en service/agenda_service.rs del backend).
+const OUTSIDE_LAB_HOURS: &str = "comienzo de impresión fuera de horario laboral";
+
+/// Por qué no se pudo mover un turno.
+pub enum MoveError {
+    /// Arranca fuera del horario del laboratorio: se puede volver a pedir con
+    /// `outside_hours` si el operador lo acepta.
+    OutsideHours,
+    Other(String),
+}
+
 /// Mueve un turno a otra impresora u horario ("AAAA-MM-DDTHH:MM"), con la misma duración.
-pub async fn send_move_entry(entry_id: i64, printer_id: i64, start: &str) -> Result<(), String> {
-    let form = format!("printer_id={}&start={}", printer_id, url_encode(start));
+/// Con `outside_hours` el servidor lo acepta aunque arranque fuera del horario del laboratorio.
+pub async fn send_move_entry(
+    entry_id: i64,
+    printer_id: i64,
+    start: &str,
+    outside_hours: bool,
+) -> Result<(), MoveError> {
+    let mut form = format!("printer_id={}&start={}", printer_id, url_encode(start));
+    if outside_hours {
+        form.push_str("&outside_hours=1");
+    }
     let body = Body {
         content: JsValue::from_str(&form),
         content_type: "application/x-www-form-urlencoded",
     };
-    let (status, resp) = send("PATCH", &format!("/api/v1/agenda/{entry_id}"), Some(body)).await?;
-    if status == 200 {
-        Ok(())
-    } else {
-        Err(error_message(status, &resp))
+    let (status, resp) = send("PATCH", &format!("/api/v1/agenda/{entry_id}"), Some(body))
+        .await
+        .map_err(MoveError::Other)?;
+    match status {
+        200 => Ok(()),
+        _ => match error_message(status, &resp) {
+            message if status == 409 && message == OUTSIDE_LAB_HOURS => Err(MoveError::OutsideHours),
+            message => Err(MoveError::Other(message)),
+        },
     }
 }
 

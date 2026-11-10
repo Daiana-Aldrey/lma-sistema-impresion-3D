@@ -58,7 +58,9 @@ pub fn handle_agenda_request(request: &Request, database: &Database) -> Result<S
                 .ok_or_else(|| {
                     ApplicationError::BadRequest("'start' debe tener el formato AAAA-MM-DDTHH:MM".to_string())
                 })?;
-            agenda_service::move_entry(database, id, printer_id, start)?;
+            // El operador ya aceptó el aviso de "fuera de horario laboral".
+            let allow_outside_hours = form.get("outside_hours").is_some_and(|value| value == "1");
+            agenda_service::move_entry(database, id, printer_id, start, allow_outside_hours)?;
             entry_response(database, id)
         }
         ("POST", ["agenda", id, action]) => {
@@ -391,6 +393,19 @@ mod tests {
 
         let bad_date = send(&database, "PATCH", &format!("/api/v1/agenda/{}", second.id), "printer_id=1&start=mañana");
         assert!(bad_date.starts_with("Bad request"));
+
+        // El lunes 7/1/2030 el laboratorio cierra a las 22: a esa hora se puede mover sin aviso.
+        let path = format!("/api/v1/agenda/{}", second.id);
+        let at_closing = format!("printer_id={}&start=2030-01-07T22%3A00", second.printer_id);
+        let moved = send(&database, "PATCH", &path, &at_closing);
+        assert!(moved.contains("\"start\":\"2030-01-07T22:00\""), "{moved}");
+
+        // Después del cierre solo se acepta si el operador confirma que igual quiere arrancarla.
+        let late = format!("printer_id={}&start=2030-01-07T22%3A05", second.printer_id);
+        let refused = send(&database, "PATCH", &path, &late);
+        assert!(refused.contains(agenda_service::OUTSIDE_LAB_HOURS), "{refused}");
+        let accepted = send(&database, "PATCH", &path, &format!("{late}&outside_hours=1"));
+        assert!(accepted.contains("\"start\":\"2030-01-07T22:05\""), "{accepted}");
     }
 
     #[test]

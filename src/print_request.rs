@@ -88,6 +88,50 @@ pub struct PrintRequest {
     /// 'pendiente' | 'aprobada' | 'en_ejecucion' | 'finalizada'
     pub status: String,
     pub parameters: PrintParameters,
+    pub updated_parameters: UpdatedParameters,
+}
+
+/// Los parámetros que ajustó el laboratorio. `None` es "sin ajuste": al imprimir se usa
+/// el del solicitante.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct UpdatedParameters {
+    pub material: Option<String>,
+    pub layer_height: Option<f64>,
+    pub infill_percent: Option<i64>,
+    pub infill_pattern: Option<String>,
+    pub supports: Option<bool>,
+    pub orientation: Option<String>,
+    pub quality: Option<String>,
+}
+
+impl UpdatedParameters {
+    /// Lee el formulario del operador, con los mismos nombres de campo que el del
+    /// solicitante. Puede dejar campos en blanco; los que completa se validan igual.
+    pub fn from_form(form: &HashMap<String, String>) -> Result<Self, ApplicationError> {
+        Ok(Self {
+            material: optional_choice(form, "material", &MATERIALS, true)?,
+            layer_height: optional_number(form, "layer_height", LAYER_HEIGHT_MIN, LAYER_HEIGHT_MAX, true)?,
+            infill_percent: optional_int(form, "infill_percent", INFILL_MIN, INFILL_MAX, true)?,
+            infill_pattern: optional_choice(form, "infill_pattern", &INFILL_PATTERNS, true)?,
+            supports: optional_bool(form, "supports", true)?,
+            orientation: optional_text(form, "orientation", MAX_ORIENTATION, true)?,
+            quality: optional_choice(form, "quality", &QUALITIES, true)?,
+        })
+    }
+
+    pub fn to_json(&self) -> String {
+        format!(
+            "{{\"material\":{},\"layer_height\":{},\"infill_percent\":{},\"infill_pattern\":{},\
+             \"supports\":{},\"orientation\":{},\"quality\":{}}}",
+            json_opt_string(&self.material),
+            json_opt_number(self.layer_height),
+            json_opt_int(self.infill_percent),
+            json_opt_string(&self.infill_pattern),
+            json_opt_bool(self.supports),
+            json_opt_string(&self.orientation),
+            json_opt_string(&self.quality),
+        )
+    }
 }
 
 impl PrintRequest {
@@ -112,7 +156,7 @@ impl PrintRequest {
 
     fn json_fields(&self) -> String {
         format!(
-            "\"id\":{},\"name\":\"{}\",\"email\":\"{}\",\"description\":\"{}\",\"created_at\":\"{}\",\"status\":\"{}\",{}",
+            "\"id\":{},\"name\":\"{}\",\"email\":\"{}\",\"description\":\"{}\",\"created_at\":\"{}\",\"status\":\"{}\",{},\"updated\":{}",
             self.id,
             json_escape(&self.name),
             json_escape(&self.email),
@@ -120,6 +164,7 @@ impl PrintRequest {
             json_escape(&self.created_at),
             json_escape(&self.status),
             self.parameters.json_fields(),
+            self.updated_parameters.to_json(),
         )
     }
 }
@@ -402,7 +447,8 @@ fn optional_number(
     match optional_raw(form, name, unknown)? {
         None => Ok(None),
         Some(value) => {
-            let number: f64 = value.parse().map_err(|_| {
+            // En Argentina el separador decimal es la coma: se aceptan "0,2" y "0.2".
+            let number: f64 = value.replace(',', ".").parse().map_err(|_| {
                 ApplicationError::BadRequest(format!(
                     "el parámetro '{}' debe ser un número",
                     param_label(name)
@@ -597,6 +643,14 @@ mod tests {
     }
 
     #[test]
+    fn test_layer_height_accepts_comma_or_dot() {
+        for value in ["0,2", "0.2", " 0,2 "] {
+            let request = NewPrintRequest::from_form(&basic_form(&[("layer_height", value)])).unwrap();
+            assert_eq!(request.parameters.layer_height, Some(0.2), "{value}");
+        }
+    }
+
+    #[test]
     fn test_layer_height_out_of_range() {
         let result = NewPrintRequest::from_form(&basic_form(&[("layer_height", "5")]));
         assert!(result.is_err());
@@ -627,11 +681,38 @@ mod tests {
                 quality: None,
                 params_unknown: true,
             },
+            updated_parameters: UpdatedParameters {
+                material: Some("PETG".to_string()),
+                ..UpdatedParameters::default()
+            },
         };
         assert_eq!(
             print_request.to_json_with_files(&[], &[]),
-            "{\"id\":1,\"name\":\"Ana \\\"la\\\" ingeniera\",\"email\":\"ana@fi.uba.ar\",\"description\":\"línea 1\\nlínea 2\",\"created_at\":\"2026-10-11 12:00:00\",\"status\":\"pendiente\",\"material\":\"PLA\",\"layer_height\":0.2,\"infill_percent\":20,\"infill_pattern\":null,\"supports\":true,\"orientation\":null,\"quality\":null,\"params_unknown\":true,\"ticket\":\"LMA-2026-10-00001\",\"files\":[],\"pieces\":[]}"
+            "{\"id\":1,\"name\":\"Ana \\\"la\\\" ingeniera\",\"email\":\"ana@fi.uba.ar\",\"description\":\"línea 1\\nlínea 2\",\"created_at\":\"2026-10-11 12:00:00\",\"status\":\"pendiente\",\"material\":\"PLA\",\"layer_height\":0.2,\"infill_percent\":20,\"infill_pattern\":null,\"supports\":true,\"orientation\":null,\"quality\":null,\"params_unknown\":true,\"updated\":{\"material\":\"PETG\",\"layer_height\":null,\"infill_percent\":null,\"infill_pattern\":null,\"supports\":null,\"orientation\":null,\"quality\":null},\"ticket\":\"LMA-2026-10-00001\",\"files\":[],\"pieces\":[]}"
         );
+    }
+
+    #[test]
+    fn test_updated_parameters_allow_blanks_but_validate_values() {
+        let updated = UpdatedParameters::from_form(&form(&[
+            ("material", "PLA"),
+            ("layer_height", "0.16"),
+            ("supports", "si"),
+        ]))
+        .unwrap();
+        assert_eq!(
+            updated,
+            UpdatedParameters {
+                material: Some("PLA".to_string()),
+                layer_height: Some(0.16),
+                supports: Some(true),
+                ..UpdatedParameters::default()
+            }
+        );
+
+        assert_eq!(UpdatedParameters::from_form(&form(&[])).unwrap(), UpdatedParameters::default());
+        assert!(UpdatedParameters::from_form(&form(&[("material", "madera")])).is_err());
+        assert!(UpdatedParameters::from_form(&form(&[("infill_percent", "150")])).is_err());
     }
 
     #[test]
@@ -644,6 +725,7 @@ mod tests {
             created_at: "2026-11-09 15:30:00".to_string(),
             status: "pendiente".to_string(),
             parameters: crate::db::test_support::unknown_parameters(),
+            updated_parameters: UpdatedParameters::default(),
         };
         let piece = Piece {
             piece_number: 3,

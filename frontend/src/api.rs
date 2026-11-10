@@ -25,6 +25,41 @@ pub struct PrintRequest {
     pub status: String,
     pub files: Vec<PrintFile>,
     pub pieces: Vec<Piece>,
+    /// Lo que pidió el solicitante.
+    pub parameters: PrintParams,
+    /// Lo que ajustó el laboratorio; al imprimir reemplaza a lo del solicitante.
+    pub updated: PrintParams,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PrintParams {
+    pub material: Option<String>,
+    pub layer_height: Option<f64>,
+    pub infill_percent: Option<i64>,
+    pub infill_pattern: Option<String>,
+    pub supports: Option<bool>,
+    pub orientation: Option<String>,
+    pub quality: Option<String>,
+    pub params_unknown: bool,
+}
+
+impl PrintParams {
+    fn from_json(value: &JsonValue) -> Self {
+        let text = |key: &str| value.get(key).and_then(JsonValue::as_str).map(str::to_string);
+        Self {
+            material: text("material"),
+            layer_height: value.get("layer_height").and_then(JsonValue::as_f64),
+            infill_percent: value.get("infill_percent").and_then(JsonValue::as_i64),
+            infill_pattern: text("infill_pattern"),
+            supports: value.get("supports").and_then(JsonValue::as_bool),
+            orientation: text("orientation"),
+            quality: text("quality"),
+            params_unknown: value
+                .get("params_unknown")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false),
+        }
+    }
 }
 
 /// Un STL de la solicitud y en qué quedó el laminado (la generación del G-code).
@@ -75,6 +110,8 @@ impl PrintRequest {
             status: text_field(value, "status").unwrap_or_else(|_| "pendiente".to_string()),
             files: list_field(value, "files", PrintFile::from_json)?,
             pieces: list_field(value, "pieces", Piece::from_json)?,
+            parameters: PrintParams::from_json(value),
+            updated: value.get("updated").map(PrintParams::from_json).unwrap_or_default(),
         })
     }
 
@@ -285,6 +322,21 @@ pub struct PrintParamsForm {
     pub params_unknown: bool,
 }
 
+impl PrintParamsForm {
+    /// Cada campo con el nombre que espera el backend.
+    fn fields(&self) -> [(&'static str, &str); 7] {
+        [
+            ("material", self.material.as_str()),
+            ("layer_height", self.layer_height.as_str()),
+            ("infill_percent", self.infill_percent.as_str()),
+            ("infill_pattern", self.infill_pattern.as_str()),
+            ("supports", self.supports.as_str()),
+            ("orientation", self.orientation.as_str()),
+            ("quality", self.quality.as_str()),
+        ]
+    }
+}
+
 /// Manda los datos y los STL juntos, como `multipart/form-data`: cada archivo va como
 /// "stl_1", "stl_2", … con su cantidad de copias en "quantity_1", … El backend guarda
 /// todo o nada, así que nunca queda una solicitud a medias.
@@ -302,16 +354,7 @@ pub async fn create_print_request(
         .map_err(js_error)?;
 
     // Solo se mandan los parámetros con valor; los vacíos se omiten.
-    let optional = [
-        ("material", parameters.material.as_str()),
-        ("layer_height", parameters.layer_height.as_str()),
-        ("infill_percent", parameters.infill_percent.as_str()),
-        ("infill_pattern", parameters.infill_pattern.as_str()),
-        ("supports", parameters.supports.as_str()),
-        ("orientation", parameters.orientation.as_str()),
-        ("quality", parameters.quality.as_str()),
-    ];
-    for (field, value) in optional {
+    for (field, value) in parameters.fields() {
         if !value.is_empty() {
             form.append_with_str(field, value).map_err(js_error)?;
         }
@@ -337,6 +380,28 @@ pub async fn create_print_request(
         return Err(error_message(status, &body));
     }
     PrintRequest::from_json(&json::parse(&body)?)
+}
+
+/// Guarda los ajustes del laboratorio a los parámetros (pisan los anteriores; un campo
+/// vacío queda sin ajuste). Devuelve lo que quedó guardado.
+pub async fn update_parameters(
+    print_request_id: i64,
+    parameters: &PrintParamsForm,
+) -> Result<PrintParams, String> {
+    let form = parameters
+        .fields()
+        .iter()
+        .map(|(field, value)| format!("{}={}", field, url_encode(value)))
+        .collect::<Vec<_>>()
+        .join("&");
+    let url = format!("{}/print-requests/{}/parameters", API_BASE, print_request_id);
+    let (status, body) = send("PATCH", &url, Some(form_body(form))).await?;
+    if status != 200 {
+        return Err(error_message(status, &body));
+    }
+    let value = json::parse(&body)?;
+    let updated = value.get("updated").ok_or("falta el campo 'updated' en la respuesta")?;
+    Ok(PrintParams::from_json(updated))
 }
 
 /// Aprueba una solicitud: sus piezas pasan a la agenda como sugerencias.
@@ -700,6 +765,39 @@ mod tests {
         assert_eq!(request.files[0].estimated_minutes, Some(90));
         let wing_codes: Vec<&str> = request.pieces_of(2).map(|piece| piece.code.as_str()).collect();
         assert_eq!(wing_codes, vec!["LMA-2026-11-00042-02", "LMA-2026-11-00042-03"]);
+    }
+
+    #[test]
+    fn test_print_request_parameters() {
+        let value = json::parse(
+            r#"{"id":1,"ticket":"LMA-2026-11-00001","name":"Ana","email":"ana@fi.uba.ar","description":"x","created_at":"x",
+                "material":"PLA","layer_height":0.2,"infill_percent":20,"infill_pattern":null,"supports":false,
+                "orientation":null,"quality":"alta","params_unknown":true,
+                "updated":{"material":"ABS","layer_height":0.16,"infill_percent":null,"infill_pattern":null,"supports":null,"orientation":null,"quality":null}}"#,
+        )
+        .unwrap();
+        let request = PrintRequest::from_json(&value).unwrap();
+        assert_eq!(
+            request.updated,
+            PrintParams {
+                material: Some("ABS".to_string()),
+                layer_height: Some(0.16),
+                ..PrintParams::default()
+            }
+        );
+        assert_eq!(
+            request.parameters,
+            PrintParams {
+                material: Some("PLA".to_string()),
+                layer_height: Some(0.2),
+                infill_percent: Some(20),
+                infill_pattern: None,
+                supports: Some(false),
+                orientation: None,
+                quality: Some("alta".to_string()),
+                params_unknown: true,
+            }
+        );
     }
 
     #[test]

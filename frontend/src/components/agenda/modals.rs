@@ -193,6 +193,62 @@ where
     }
 }
 
+// AVISO DE COMIENZO FUERA DE HORARIO
+
+/// Se muestra cuando el operador mueve un turno a una hora en la que no hay nadie en el
+/// laboratorio para ponerlo a imprimir. Aceptar lo mueve igual; Rechazar lo deja como estaba.
+#[component]
+pub fn OutsideHoursModal<FReject, FAccept>(
+    /// Inicio pedido, "AAAA-MM-DDTHH:MM".
+    start: String,
+    on_reject: FReject,
+    on_accept: FAccept,
+) -> impl IntoView
+where
+    FReject: Fn() + 'static + Copy,
+    FAccept: Fn() + 'static + Clone,
+{
+    let when = start.replace('T', " a las ");
+    view! {
+        <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[60] flex items-center justify-center p-4">
+            <div
+                class="bg-white rounded-2xl max-w-md w-full shadow-2xl overflow-hidden border border-slate-100"
+                role="alertdialog"
+                aria-labelledby="outside-hours-title"
+                on:click=move |e| e.stop_propagation()
+            >
+                <div class="p-6 space-y-2">
+                    <h3 id="outside-hours-title" class="text-lg font-bold text-slate-900">
+                        "Comienzo de impresión fuera de horario laboral"
+                    </h3>
+                    <p class="text-sm text-slate-600">
+                        {format!(
+                            "El turno arrancaría el {when}, fuera del horario del laboratorio. \
+                             ¿Querés moverlo igual?"
+                        )}
+                    </p>
+                </div>
+                <div class="bg-slate-50 px-6 py-4 border-t border-slate-200 flex justify-end gap-2">
+                    <button
+                        type="button"
+                        on:click=move |_| on_reject()
+                        class="px-4 py-2 bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 rounded-lg text-xs font-semibold transition"
+                    >
+                        "Rechazar"
+                    </button>
+                    <button
+                        type="button"
+                        on:click=move |_| on_accept()
+                        class="px-4 py-2 bg-fiuba-blue hover:bg-fiuba-celeb text-white shadow-sm rounded-lg text-xs font-semibold transition"
+                    >
+                        "Aceptar"
+                    </button>
+                </div>
+            </div>
+        </div>
+    }
+}
+
 // GESTIÓN DE ESTADO DE IMPRESORA
 
 #[component]

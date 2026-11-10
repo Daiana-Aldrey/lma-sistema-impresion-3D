@@ -111,12 +111,22 @@ pub fn cancel(database: &Database, id: i64) -> Result<(), ApplicationError> {
     locked(|| database.cancel_entry(id).map(notify))
 }
 
+/// El mensaje con el que se rechaza mover un turno fuera del horario. El frontend lo
+/// reconoce para preguntarle al operador si igual quiere hacerlo.
+pub const OUTSIDE_LAB_HOURS: &str = "comienzo de impresión fuera de horario laboral";
+
+/// Mueve un turno. Si arranca fuera del horario del laboratorio solo se acepta cuando el
+/// operador lo pidió explícitamente (`allow_outside_hours`).
 pub fn move_entry(
     database: &Database,
     id: i64,
     printer_id: i64,
     start: DateTime<Utc>,
+    allow_outside_hours: bool,
 ) -> Result<(), ApplicationError> {
+    if !allow_outside_hours && !LabHours::standard().allows_start(start) {
+        return Err(ApplicationError::Conflict(OUTSIDE_LAB_HOURS.to_string()));
+    }
     locked(|| database.move_entry(id, printer_id, start))
 }
 

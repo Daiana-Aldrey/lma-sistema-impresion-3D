@@ -12,17 +12,18 @@ use leptos::task::spawn_local;
 
 use self::api::{
     fetch_agenda, fetch_backend_printers, send_create_printer, send_delete_printer, send_entry_action,
-    send_move_entry, send_printer_status,
+    send_move_entry, send_printer_status, MoveError,
 };
 use self::job_card::EntryCard;
-use self::modals::{EntryDetailModal, NewPrinterModal, PrinterStatusModal};
+use self::modals::{EntryDetailModal, NewPrinterModal, OutsideHoursModal, PrinterStatusModal};
 use self::toasts::ToastContainer;
 pub use self::types::{AgendaEntry, ApiLogEntry, EntryState, Printer, ToastKind, ToastNotification, ViewMode};
 use self::week_view::WeekView;
 use crate::calendar::{CalendarDate, clock_label, format_date_time, js_sys, now_minutes};
 
-// Horas visibles en la vista diaria. El laboratorio abre de 13 a 20 (model_constants.rs
-// del backend), pero una impresión larga puede seguir después del cierre.
+// Horas visibles en la vista diaria. El horario del laboratorio cambia según el día
+// (LAB_HOURS en model_constants.rs del backend) y una impresión larga puede seguir
+// después del cierre.
 const FIRST_HOUR: u32 = 12;
 const LAST_HOUR: u32 = 22;
 const START_HOUR: f64 = FIRST_HOUR as f64;
@@ -57,6 +58,9 @@ pub fn PrinterAgenda() -> impl IntoView {
     let selected_entry = RwSignal::new(Option::<AgendaEntry>::None);
     let selected_printer_for_status = RwSignal::new(Option::<Printer>::None);
     let show_new_printer_modal = RwSignal::new(false);
+    // Un movimiento que el servidor rechazó por arrancar fuera de horario, esperando que el
+    // operador lo acepte o lo rechace: (turno, impresora, inicio).
+    let outside_hours_move = RwSignal::new(Option::<(i64, i64, String)>::None);
 
     let is_refreshing = RwSignal::new(false);
     let toasts = RwSignal::new(Vec::<ToastNotification>::new());
@@ -158,17 +162,22 @@ pub fn PrinterAgenda() -> impl IntoView {
             }
         });
     };
-    let move_entry = move |entry_id: i64, printer_id: i64, start: String| {
+    let send_move = move |entry_id: i64, printer_id: i64, start: String, outside_hours: bool| {
         spawn_local(async move {
-            match send_move_entry(entry_id, printer_id, &start).await {
+            match send_move_entry(entry_id, printer_id, &start, outside_hours).await {
                 Ok(()) => {
                     selected_entry.set(None);
                     show_toast("Turno movido", ToastKind::Success);
                 }
-                Err(err) => show_toast(&err, ToastKind::Error),
+                // Se pregunta al operador si igual quiere arrancarla a esa hora.
+                Err(MoveError::OutsideHours) => outside_hours_move.set(Some((entry_id, printer_id, start))),
+                Err(MoveError::Other(err)) => show_toast(&err, ToastKind::Error),
             }
             sync_api_data();
         });
+    };
+    let move_entry = move |entry_id: i64, printer_id: i64, start: String| {
+        send_move(entry_id, printer_id, start, false)
     };
 
     // Horario actual para la línea roja indicadora
@@ -559,6 +568,22 @@ pub fn PrinterAgenda() -> impl IntoView {
                             on_close=move || selected_entry.set(None)
                             on_action=run_action
                             on_move=move_entry
+                        />
+                    }
+                })
+            }}
+
+            // Aviso de comienzo fuera de horario laboral
+            {move || {
+                outside_hours_move.get().map(|(entry_id, printer_id, start)| {
+                    view! {
+                        <OutsideHoursModal
+                            start=start.clone()
+                            on_reject=move || outside_hours_move.set(None)
+                            on_accept=move || {
+                                outside_hours_move.set(None);
+                                send_move(entry_id, printer_id, start.clone(), true);
+                            }
                         />
                     }
                 })

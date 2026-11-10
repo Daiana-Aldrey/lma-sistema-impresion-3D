@@ -1,8 +1,23 @@
 // Model constants used throughout the project
 #![allow(dead_code)]
-/// Horario base de atención del laboratorio (lunes a viernes)
-pub const LAB_HOURS_START: i32 = 13;
-pub const LAB_HOURS_END: i32 = 20;
+/// Horario de atención del laboratorio por día, de lunes (0) a domingo (6), como
+/// (hora de apertura, hora de cierre). `None` = cerrado. Una impresión tiene que
+/// arrancar dentro de este horario (alguien la pone a imprimir a mano), pero puede
+/// seguir imprimiendo después del cierre.
+pub const LAB_HOURS: [Option<(u32, u32)>; 7] = [
+    Some((13, 22)), // lunes
+    Some((14, 20)), // martes
+    Some((13, 22)), // miércoles
+    Some((13, 20)), // jueves
+    Some((14, 20)), // viernes
+    None,           // sábado
+    None,           // domingo
+];
+
+/// El planificador sugiere arrancar una impresión como muy tarde estos minutos antes del
+/// cierre (con cierre a las 22, a las 21:45), para no demorar a los operadores. A mano se
+/// puede arrancar hasta el cierre mismo.
+pub const LAST_SUGGESTED_START_MINUTES: i64 = 15;
 
 /// margen de tiempo agregado por el slicer (en minutos)
 pub const SLICER_MARGIN_MINUTES: f64 = 30.0;

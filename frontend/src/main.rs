@@ -384,20 +384,13 @@ fn NewRequestForm() -> impl IntoView {
                     <div class="field">
                         <label for="material">"Material"</label>
                         <select id="material" bind:value=material>
-                            <option value="">"Elegir..."</option>
-                            <option value="PLA">"PLA"</option>
-                            <option value="PETG">"PETG"</option>
-                            <option value="ABS">"ABS"</option>
-                            <option value="TPU">"TPU"</option>
+                            <ChoiceOptions options=MATERIAL_OPTIONS value=material />
                         </select>
                     </div>
                     <div class="field">
                         <label for="quality">"Calidad de impresión"</label>
                         <select id="quality" bind:value=quality>
-                            <option value="">"Elegir..."</option>
-                            <option value="borrador">"Borrador"</option>
-                            <option value="normal">"Normal"</option>
-                            <option value="alta">"Alta"</option>
+                            <ChoiceOptions options=QUALITY_OPTIONS value=quality />
                         </select>
                     </div>
                 </div>
@@ -405,7 +398,16 @@ fn NewRequestForm() -> impl IntoView {
                 <div class="row">
                     <div class="field">
                         <label for="layer_height">"Altura de capa (mm)"</label>
-                        <input id="layer_height" type="number" step="0.01" min="0.08" max="0.40" placeholder="0.2" bind:value=layer_height />
+                        // Texto y no "number": un campo numérico informa vacío mientras el número
+                        // está a medio escribir ("0,") y la señal borraba la coma o el punto.
+                        <input
+                            id="layer_height"
+                            type="text"
+                            inputmode="decimal"
+                            title="Entre 0,08 y 0,40 mm"
+                            placeholder="0,2"
+                            bind:value=layer_height
+                        />
                     </div>
                     <div class="field">
                         <label for="infill_percent">"Relleno (%)"</label>
@@ -417,19 +419,13 @@ fn NewRequestForm() -> impl IntoView {
                     <div class="field">
                         <label for="infill_pattern">"Patrón de relleno"</label>
                         <select id="infill_pattern" bind:value=infill_pattern>
-                            <option value="">"Elegir..."</option>
-                            <option value="rectilíneo">"Rectilíneo"</option>
-                            <option value="giroide">"Giroide"</option>
-                            <option value="panal">"Panal"</option>
-                            <option value="concéntrico">"Concéntrico"</option>
+                            <ChoiceOptions options=PATTERN_OPTIONS value=infill_pattern />
                         </select>
                     </div>
                     <div class="field">
                         <label for="supports">"Soportes"</label>
                         <select id="supports" bind:value=supports>
-                            <option value="">"Elegir..."</option>
-                            <option value="si">"Sí"</option>
-                            <option value="no">"No"</option>
+                            <ChoiceOptions options=SUPPORT_OPTIONS value=supports />
                         </select>
                     </div>
                 </div>
@@ -863,6 +859,32 @@ fn RequestCard(request: PrintRequest, on_change: Callback<()>) -> impl IntoView 
             .collect_view()
             .into_any()
     };
+    let files_summary = format!(
+        "{} {} · {} {}",
+        request.files.len(),
+        if request.files.len() == 1 { "archivo" } else { "archivos" },
+        request.pieces.len(),
+        if request.pieces.len() == 1 { "pieza" } else { "piezas" },
+    );
+    let requested = request.parameters.clone();
+    let requested_count = filled_count(&requested);
+    let updated = RwSignal::new(request.updated.clone());
+    let params_summary = move || {
+        let updated_count = updated.with(filled_count);
+        let mut summary = format!(
+            "{} de {} indicados por el solicitante",
+            requested_count, PARAMETER_COUNT
+        );
+        if updated_count > 0 {
+            summary.push_str(&format!(" · {} ajustados por el laboratorio", updated_count));
+        }
+        summary
+    };
+    let locked = request
+        .pieces
+        .iter()
+        .any(|piece| matches!(piece.status.as_str(), "en_ejecucion" | "finalizada"));
+
     view! {
         <article class="card request-card">
             <div class="request-head">
@@ -884,8 +906,329 @@ fn RequestCard(request: PrintRequest, on_change: Callback<()>) -> impl IntoView 
                 </div>
             })}
             {move || error.get().map(|message| view! { <p class="message error">{message}</p> })}
-            <div class="request-files">{files}</div>
+            <details class="request-section">
+                <summary>
+                    <span class="section-title">"Archivos"</span>
+                    <small>{files_summary}</small>
+                </summary>
+                <div class="request-files">{files}</div>
+            </details>
+            <details class="request-section">
+                <summary>
+                    <span class="section-title">"Parámetros de impresión"</span>
+                    <small>{params_summary}</small>
+                </summary>
+                <ParamsEditor
+                    print_request_id=request.id
+                    requested=requested
+                    updated=updated
+                    locked=locked
+                />
+            </details>
         </article>
+    }
+}
+
+/// Valores de las listas de parámetros (valor que espera el backend, texto a mostrar).
+/// Son los mismos que acepta print_request.rs.
+const MATERIAL_OPTIONS: &[(&str, &str)] = &[("PLA", "PLA"), ("PETG", "PETG"), ("ABS", "ABS"), ("TPU", "TPU")];
+const QUALITY_OPTIONS: &[(&str, &str)] = &[("borrador", "Borrador"), ("normal", "Normal"), ("alta", "Alta")];
+const PATTERN_OPTIONS: &[(&str, &str)] = &[
+    ("rectilíneo", "Rectilíneo"),
+    ("giroide", "Giroide"),
+    ("panal", "Panal"),
+    ("concéntrico", "Concéntrico"),
+];
+const SUPPORT_OPTIONS: &[(&str, &str)] = &[("si", "Sí"), ("no", "No")];
+
+/// Las opciones de un `<select>` de parámetros, con "Elegir..." primero (sin valor).
+#[component]
+fn ChoiceOptions(options: &'static [(&'static str, &'static str)], value: RwSignal<String>) -> impl IntoView {
+    view! {
+        <option value="" selected=move || value.get().is_empty()>"Elegir..."</option>
+        {options
+            .iter()
+            .map(|(option, label)| view! {
+                <option value=*option selected=move || value.get() == *option>{*label}</option>
+            })
+            .collect_view()}
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ParamKind {
+    Choice(&'static [(&'static str, &'static str)]),
+    /// Se edita como texto (con el teclado numérico en el celular): ver el campo de altura de
+    /// capa del formulario del solicitante. `input_mode` es "decimal" o "numeric".
+    Number {
+        unit: &'static str,
+        input_mode: &'static str,
+        min: &'static str,
+        max: &'static str,
+        placeholder: &'static str,
+    },
+    Text { placeholder: &'static str },
+}
+
+struct ParamDef {
+    key: &'static str,
+    label: &'static str,
+    kind: ParamKind,
+}
+
+const PARAMETER_COUNT: usize = 7;
+
+const PARAMS: [ParamDef; PARAMETER_COUNT] = [
+    ParamDef { key: "material", label: "Material", kind: ParamKind::Choice(MATERIAL_OPTIONS) },
+    ParamDef { key: "quality", label: "Calidad", kind: ParamKind::Choice(QUALITY_OPTIONS) },
+    ParamDef {
+        key: "layer_height",
+        label: "Altura de capa",
+        kind: ParamKind::Number { unit: "mm", input_mode: "decimal", min: "0,08", max: "0,40", placeholder: "0,2" },
+    },
+    ParamDef {
+        key: "infill_percent",
+        label: "Relleno",
+        kind: ParamKind::Number { unit: "%", input_mode: "numeric", min: "0", max: "100", placeholder: "20" },
+    },
+    ParamDef { key: "infill_pattern", label: "Patrón de relleno", kind: ParamKind::Choice(PATTERN_OPTIONS) },
+    ParamDef { key: "supports", label: "Soportes", kind: ParamKind::Choice(SUPPORT_OPTIONS) },
+    ParamDef {
+        key: "orientation",
+        label: "Orientación",
+        kind: ParamKind::Text { placeholder: "Ej.: cara plana hacia abajo" },
+    },
+];
+
+/// El valor de un parámetro como texto de formulario ("" si no tiene).
+fn raw_value(parameters: &api::PrintParams, key: &str) -> String {
+    match key {
+        "material" => parameters.material.clone(),
+        "layer_height" => parameters.layer_height.map(|mm| mm.to_string()),
+        "infill_percent" => parameters.infill_percent.map(|percent| percent.to_string()),
+        "infill_pattern" => parameters.infill_pattern.clone(),
+        "supports" => parameters.supports.map(|yes| if yes { "si" } else { "no" }.to_string()),
+        "orientation" => parameters.orientation.clone(),
+        "quality" => parameters.quality.clone(),
+        _ => None,
+    }
+    .unwrap_or_default()
+}
+
+/// El valor como se muestra: el texto de la opción o el número con su unidad.
+fn display_value(def: &ParamDef, raw: &str) -> String {
+    if raw.is_empty() {
+        return String::new();
+    }
+    match def.kind {
+        ParamKind::Choice(options) => options
+            .iter()
+            .find(|(option, _)| *option == raw)
+            .map_or(raw.to_string(), |(_, label)| label.to_string()),
+        ParamKind::Number { unit, .. } => format!("{} {}", raw, unit),
+        ParamKind::Text { .. } => raw.to_string(),
+    }
+}
+
+fn filled_count(parameters: &api::PrintParams) -> usize {
+    PARAMS
+        .iter()
+        .filter(|def| !raw_value(parameters, def.key).is_empty())
+        .count()
+}
+
+fn params_form(values: &[(&str, String)]) -> PrintParamsForm {
+    let mut form = PrintParamsForm::default();
+    for (key, value) in values {
+        let field = match *key {
+            "material" => &mut form.material,
+            "layer_height" => &mut form.layer_height,
+            "infill_percent" => &mut form.infill_percent,
+            "infill_pattern" => &mut form.infill_pattern,
+            "supports" => &mut form.supports,
+            "orientation" => &mut form.orientation,
+            "quality" => &mut form.quality,
+            _ => continue,
+        };
+        *field = value.clone();
+    }
+    form
+}
+
+/// Los parámetros de una solicitud: a la izquierda, en gris, lo que pidió el solicitante
+/// (no se modifica); a la derecha, el ajuste del laboratorio. "Editar" abre un campo al
+/// lado de cada uno y "Guardar" guarda todos juntos, pisando el ajuste anterior.
+#[component]
+fn ParamsEditor(
+    print_request_id: i64,
+    requested: api::PrintParams,
+    updated: RwSignal<api::PrintParams>,
+    locked: bool,
+) -> impl IntoView {
+    let editing = RwSignal::new(false);
+    let saving = RwSignal::new(false);
+    let saved = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
+    let drafts: [RwSignal<String>; PARAMETER_COUNT] = std::array::from_fn(|_| RwSignal::new(String::new()));
+
+    let show_updated = move || editing.get() || updated.with(|updated| filled_count(updated) > 0);
+
+    let start_edit = move |_| {
+        updated.with_untracked(|updated| {
+            for (def, draft) in PARAMS.iter().zip(drafts) {
+                draft.set(raw_value(updated, def.key));
+            }
+        });
+        saved.set(false);
+        error.set(None);
+        editing.set(true);
+    };
+    let cancel = move |_| {
+        editing.set(false);
+        error.set(None);
+    };
+    let save = move |_| {
+        let values: Vec<(&str, String)> = PARAMS
+            .iter()
+            .zip(drafts)
+            .map(|(def, draft)| (def.key, draft.get_untracked()))
+            .collect();
+        let form = params_form(&values);
+        saving.set(true);
+        error.set(None);
+        spawn_local(async move {
+            match api::update_parameters(print_request_id, &form).await {
+                Ok(new_values) => {
+                    updated.set(new_values);
+                    editing.set(false);
+                    saved.set(true);
+                }
+                Err(message) => error.set(Some(format!("No se guardaron los cambios: {}", message))),
+            }
+            saving.set(false);
+        });
+    };
+
+    let rows = PARAMS
+        .iter()
+        .zip(drafts)
+        .map(|(def, draft)| {
+            let id = format!("param-{}-{}", print_request_id, def.key);
+            let requested_text = display_value(def, &raw_value(&requested, def.key));
+            let input_id = id.clone();
+            let updated_cell = move || {
+                if !show_updated() {
+                    return None;
+                }
+                if !editing.get() {
+                    let text = updated.with(|updated| display_value(def, &raw_value(updated, def.key)));
+                    let empty = text.is_empty();
+                    return Some(view! {
+                        <div class="param-value param-updated" class:param-empty=empty>{text}</div>
+                    }
+                    .into_any());
+                }
+                let id = input_id.clone();
+                Some(match def.kind {
+                    ParamKind::Choice(options) => view! {
+                        <select
+                            id=id
+                            class="param-input"
+                            on:change=move |ev| draft.set(event_target_value(&ev))
+                        >
+                            <ChoiceOptions options=options value=draft />
+                        </select>
+                    }
+                    .into_any(),
+                    ParamKind::Number { unit, input_mode, min, max, placeholder } => view! {
+                        <div class="param-number">
+                            <input
+                                id=id
+                                class="param-input"
+                                type="text"
+                                inputmode=input_mode
+                                title=format!("Entre {min} y {max} {unit}")
+                                placeholder=placeholder
+                                prop:value=move || draft.get()
+                                on:input=move |ev| draft.set(event_target_value(&ev))
+                            />
+                            <span>{unit}</span>
+                        </div>
+                    }
+                    .into_any(),
+                    ParamKind::Text { placeholder } => view! {
+                        <input
+                            id=id
+                            class="param-input"
+                            type="text"
+                            maxlength="200"
+                            placeholder=placeholder
+                            prop:value=move || draft.get()
+                            on:input=move |ev| draft.set(event_target_value(&ev))
+                        />
+                    }
+                    .into_any(),
+                })
+            };
+            view! {
+                <label class="param-label" for=id>{def.label}</label>
+                <div class="param-value param-requested" title="Lo que pidió el solicitante (no se modifica)">
+                    {requested_text}
+                </div>
+                {updated_cell}
+            }
+        })
+        .collect_view();
+
+    view! {
+        <div class="params-box">
+            <div class="params-toolbar">
+                {locked.then(|| view! {
+                    <small class="params-locked">"No se puede editar: una pieza ya se está imprimiendo."</small>
+                })}
+                {move || (saved.get() && !editing.get()).then(|| view! {
+                    <small class="params-saved">"Cambios guardados"</small>
+                })}
+                {move || (!editing.get()).then(|| view! {
+                    <button class="params-edit" type="button" disabled=locked on:click=start_edit>
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                            stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M12 20h9"></path>
+                            <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"></path>
+                        </svg>
+                        "Editar"
+                    </button>
+                })}
+            </div>
+
+            <div class="params-grid" class:with-updated=show_updated>
+                <span class="params-heading">"Parámetro"</span>
+                <span class="params-heading">"Lo que pidió el solicitante"</span>
+                {move || show_updated().then(|| view! {
+                    <span class="params-heading params-heading-updated">"Ajuste del laboratorio"</span>
+                })}
+                {rows}
+            </div>
+
+            {move || error.get().map(|message| view! { <p class="message error">{message}</p> })}
+
+            {move || editing.get().then(|| view! {
+                <div class="params-actions">
+                    <button class="params-cancel" type="button" on:click=cancel>"Cancelar"</button>
+                    <button class="params-save" type="button" disabled=move || saving.get() on:click=save>
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                            stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M20 6 9 17l-5-5"></path>
+                        </svg>
+                        {move || if saving.get() { "Guardando..." } else { "Guardar" }}
+                    </button>
+                </div>
+            })}
+
+            <p class="params-note">
+                "Al imprimir se usa el ajuste del laboratorio; si un parámetro no tiene ajuste, se usa el del solicitante."
+            </p>
+        </div>
     }
 }
 
@@ -1001,10 +1344,8 @@ fn FileStatus(
                     {move || {
                         if uploading.get() {
                             "Subiendo G-code…"
-                        } else if file.operator_gcode {
-                            "Reemplazar G-code del operador"
                         } else {
-                            "Subir G-code del operador"
+                            "Reemplazar G-code"
                         }
                     }}
                 </label>
@@ -1057,6 +1398,8 @@ mod tests {
                 .into_iter()
                 .collect(),
             pieces: Vec::new(),
+            parameters: api::PrintParams::default(),
+            updated: api::PrintParams::default(),
         }
     }
 

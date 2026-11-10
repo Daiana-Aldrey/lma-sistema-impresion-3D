@@ -6,9 +6,9 @@ use super::users_api::{self, OPERATORS_PREFIX};
 use crate::config::AuthConfig;
 use crate::db::Database;
 use crate::models::user::Role;
-use crate::print_request::{NewPrintFile, NewPrintRequest, print_requests_to_json};
+use crate::print_request::{NewPrintFile, NewPrintRequest, UpdatedParameters, print_requests_to_json};
 use crate::server::handle_health_check_request;
-use crate::server::http::{file_response, json_error, json_response, Request};
+use crate::server::http::{file_response, json_error, json_response, parse_form, Request};
 use crate::slicer::stl_file::{FileKey, StlFile, gcode_file_name, stl_download_name};
 use crate::server::multipart::parse_multipart;
 use crate::server::static_files::serve_static;
@@ -56,6 +56,11 @@ pub fn handle_request(
         ("POST", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/approve") => {
             authorize(&request, database, STAFF)
                 .and_then(|_| approve_print_request(&request, database))
+                .map(String::into_bytes)
+        }
+        ("PATCH", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/parameters") => {
+            authorize(&request, database, STAFF)
+                .and_then(|_| update_print_parameters(&request, database))
                 .map(String::into_bytes)
         }
         // --- RUTAS DE SESIÓN Y OPERADORES ---
@@ -190,16 +195,30 @@ fn download_stl(request: &Request, database: &Database) -> Result<Vec<u8>, Appli
 
 /// Un operador aprueba la solicitud: sus piezas pasan a la agenda como sugerencias.
 fn approve_print_request(request: &Request, database: &Database) -> Result<String, ApplicationError> {
-    let id_text = request
-        .path
-        .strip_prefix(PRINT_REQUEST_PREFIX)
-        .and_then(|rest| rest.strip_suffix("/approve"))
-        .unwrap_or("");
-    let id = id_text
-        .parse()
-        .map_err(|_| ApplicationError::BadRequest(format!("'{}' no es un id válido", id_text)))?;
+    let id = request_id_from_path(&request.path, "/approve")?;
     agenda_service::approve_request(database, id)?;
     Ok(json_response(200, "{\"message\":\"Solicitud aprobada\"}"))
+}
+
+/// Un operador ajusta los parámetros de impresión (formulario con los mismos campos que
+/// el del solicitante). Devuelve los ajustes guardados.
+fn update_print_parameters(request: &Request, database: &Database) -> Result<String, ApplicationError> {
+    let id = request_id_from_path(&request.path, "/parameters")?;
+    let form = parse_form(std::str::from_utf8(&request.body).unwrap_or(""));
+    let updated = UpdatedParameters::from_form(&form)?;
+    database.update_print_parameters(id, &updated)?;
+    Ok(json_response(200, &format!("{{\"updated\":{}}}", updated.to_json())))
+}
+
+/// Lee "/api/v1/print-requests/{id}{sufijo}".
+fn request_id_from_path(path: &str, suffix: &str) -> Result<i64, ApplicationError> {
+    let id_text = path
+        .strip_prefix(PRINT_REQUEST_PREFIX)
+        .and_then(|rest| rest.strip_suffix(suffix))
+        .unwrap_or("");
+    id_text
+        .parse()
+        .map_err(|_| ApplicationError::BadRequest(format!("'{}' no es un id válido", id_text)))
 }
 
 /// El G-code que sube un operador (campo "gcode" de un multipart) reemplaza al automático.
@@ -615,6 +634,36 @@ endsolid t
         assert!(get(&database, &gcode_path, &token).ends_with(gcode));
         let list = body_text(&get(&database, "/api/v1/print-requests", &token));
         assert!(list.contains("\"gcode_origin\":\"operador\",\"estimated_minutes\":90"), "{list}");
+    }
+
+    #[test]
+    fn test_operator_updates_print_parameters() {
+        let database = test_database();
+        let token = session_for(&database, Role::Operador, "jperez");
+        create_with_stl(&database, &REQUEST_FIELDS, &[("pieza.stl", TETRAHEDRON)]);
+        let id = database.list_print_requests().unwrap()[0].id;
+        let path = format!("/api/v1/print-requests/{}/parameters", id);
+
+        assert_eq!(status(&send(&database, "PATCH", &path, None, "material=PLA")), 401);
+        assert_eq!(status(&send(&database, "PATCH", &path, Some(&token), "material=madera")), 400);
+        assert_eq!(
+            status(&send(&database, "PATCH", "/api/v1/print-requests/999/parameters", Some(&token), "")),
+            404
+        );
+
+        let response = send(
+            &database,
+            "PATCH",
+            &path,
+            Some(&token),
+            "material=PLA&infill_pattern=conc%C3%A9ntrico&orientation=",
+        );
+        assert_eq!(status(&response), 200);
+        assert!(body_text(&response).contains("\"material\":\"PLA\""));
+
+        let list = body_text(&get(&database, "/api/v1/print-requests", &token));
+        assert!(list.contains("\"material\":null"), "{list}");
+        assert!(list.contains("\"updated\":{\"material\":\"PLA\",\"layer_height\":null,\"infill_percent\":null,\"infill_pattern\":\"concéntrico\""), "{list}");
     }
 
     #[test]
