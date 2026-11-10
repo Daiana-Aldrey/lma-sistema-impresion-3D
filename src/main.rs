@@ -3,7 +3,6 @@ mod config;
 mod constants;
 mod db;
 mod models;
-mod print_request;
 mod server;
 mod service;
 mod slicer;

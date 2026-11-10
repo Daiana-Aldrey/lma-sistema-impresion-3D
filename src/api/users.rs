@@ -157,7 +157,7 @@ fn operator_id_from_path(path: &str, suffix: &str) -> Result<i64, ApplicationErr
 
 #[cfg(test)]
 mod tests {
-    use super::super::api::test_support::{body_text, send, session_for, status};
+    use super::super::router::test_support::{body_text, send, session_for, status};
     use crate::db::test_support::test_database;
     use crate::models::user::Role;
     use crate::service::auth_service::{ensure_superadmin, hash_password};
@@ -192,7 +192,7 @@ mod tests {
     #[test]
     fn test_login_and_me() {
         let database = test_database();
-        ensure_superadmin(&database, &crate::api::api::test_support::auth_config()).unwrap();
+        ensure_superadmin(&database, &crate::api::router::test_support::auth_config()).unwrap();
 
         let response = send(
             &database,

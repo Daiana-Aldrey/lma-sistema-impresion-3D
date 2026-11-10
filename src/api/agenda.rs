@@ -163,7 +163,7 @@ fn message_response(message: &str) -> String {
 mod tests {
     use super::*;
     use crate::db::test_support::{test_database, unknown_parameters};
-    use crate::print_request::{NewPrintFile, NewPrintRequest};
+    use crate::models::print_request::{NewPrintFile, NewPrintRequest};
     use crate::slicer::stl_file::FileKey;
 
     fn send(database: &Database, method: &str, path: &str, body: &str) -> String {

@@ -11,7 +11,7 @@ use crate::models::agenda::{AgendaEntry, Notification, PrinterRecord};
 use crate::models::scheduler::Priority;
 use crate::models::scheduler::agenda_json::{AGENDA_DATE_TIME_FORMAT, parse_agenda_date_time};
 use crate::models::scheduler::planner::{self, LabHours, PendingPiece, PrinterSlots, Slot};
-use crate::print_request::{piece_code, ticket_code};
+use crate::models::print_request::{piece_code, ticket_code};
 use crate::slicer::stl_file::FileKey;
 use crate::utils::error::ApplicationError;
 

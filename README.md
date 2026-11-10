@@ -359,25 +359,36 @@ Con Docker, el puerto publicado en la máquina se puede cambiar creando un archi
 ├── docker-compose.yml       Backend + volumen para la base
 ├── migrations/              Scripts SQL que crean y modifican las tablas
 ├── src/                     Backend
-│   ├── main.rs              Punto de entrada: configuración, base y servidor
+│   ├── main.rs              Punto de entrada: configuración, base, slicer y servidor
 │   ├── config.rs            Lectura de variables de entorno
-│   ├── aplication_error.rs  Tipos de error de la aplicación
-│   ├── database.rs          Acceso a SQLite
-│   ├── api.rs               Enrutador: asocia cada ruta con su función
-│   ├── print_request.rs     Modelo de la solicitud de impresión y validaciones
-│   └── server/
-│       ├── tcp.rs           Servidor TCP: un hilo por cliente
-│       ├── http.rs          Lectura de peticiones y armado de respuestas HTTP
-│       ├── healt_check.rs   Endpoint /health
-│       └── logger.rs        Registro de eventos
+│   ├── constants/           Horario del laboratorio, márgenes y límites
+│   ├── api/
+│   │   ├── router.rs        Enrutador: asocia cada ruta con su función y controla permisos
+│   │   ├── print_requests.rs Solicitudes: alta, listado, aprobación, parámetros, STL y G-code
+│   │   ├── agenda.rs        Impresoras y turnos
+│   │   └── users.rs         Sesión, operadores y Mi cuenta
+│   ├── db/
+│   │   ├── database.rs      Conexión a SQLite y migraciones
+│   │   ├── print_requests.rs Solicitudes, archivos y piezas
+│   │   ├── agenda.rs        Impresoras y turnos
+│   │   └── users.rs         Usuarios y sesiones
+│   ├── models/              Solicitud de impresión, agenda, usuarios y planificador
+│   ├── service/             Reglas que combinan varias operaciones (agenda, autenticación)
+│   ├── slicer/              Validación de STL y generación del G-code con PrusaSlicer
+│   ├── server/              Servidor TCP, HTTP, multipart y archivos estáticos
+│   └── utils/               Errores y logger
 └── frontend/                Frontend (proyecto independiente)
     ├── Cargo.toml
     ├── Trunk.toml           Puerto 3000 y reenvío de /api/ al backend
     ├── index.html
     ├── style.css
     └── src/
-        ├── main.rs          Componentes de la página
+        ├── main.rs          App: encabezado, pie y elección de página
+        ├── pages/           Inicio, formulario de solicitud, guía y página del laboratorio
+        ├── components/      Agenda de impresoras
+        ├── params.rs        Opciones de los parámetros de impresión
         ├── api.rs           Pedidos HTTP al backend
+        ├── calendar.rs      Fechas y horas
         └── json.rs          Lector de JSON
 ```
 

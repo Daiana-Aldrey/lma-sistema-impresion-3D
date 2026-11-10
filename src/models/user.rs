@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::print_request::{is_valid_email, required_field};
+use crate::models::print_request::{is_valid_email, required_field};
 use crate::server::http::json_escape;
 use crate::utils::error::ApplicationError;
 

@@ -1,117 +1,20 @@
-use std::path::Path;
 use std::sync::mpsc::Sender;
 
-use super::agenda::{handle_agenda_request, is_agenda_path};
-use super::users_api::{self, OPERATORS_PREFIX};
-use crate::config::AuthConfig;
 use crate::db::Database;
-use crate::models::user::Role;
-use crate::print_request::{NewPrintFile, NewPrintRequest, UpdatedParameters, print_requests_to_json};
-use crate::server::handle_health_check_request;
-use crate::server::http::{file_response, json_error, json_response, parse_form, Request};
-use crate::slicer::stl_file::{FileKey, StlFile, gcode_file_name, stl_download_name};
+use crate::models::print_request::{NewPrintFile, NewPrintRequest, UpdatedParameters, print_requests_to_json};
+use crate::server::http::{Request, file_response, json_response, parse_form};
 use crate::server::multipart::parse_multipart;
-use crate::server::static_files::serve_static;
 use crate::service::agenda_service;
-use crate::service::auth_service::{STAFF, SUPERADMIN, authorize};
+use crate::slicer::stl_file::{FileKey, StlFile, gcode_file_name, stl_download_name};
 use crate::utils::error::ApplicationError;
 use crate::utils::logger::log_error;
 
-const PRINT_REQUEST_PREFIX: &str = "/api/v1/print-requests/";
-
-pub fn handle_request(
-    raw_request: &[u8],
-    database: &Database,
-    slicer_queue: &Sender<FileKey>,
-    auth_config: &AuthConfig,
-    static_dir: &Path,
-) -> Vec<u8> {
-    let request = match Request::parse(raw_request) {
-        Ok(request) => request,
-        Err(err) => return error_response(&err).into_bytes(),
-    };
-
-    let result = match (request.method.as_str(), request.path.as_str()) {
-        ("GET", "/api/v1/health") => {
-            let raw_str = std::str::from_utf8(raw_request).unwrap_or("");
-            return handle_health_check_request(raw_str, || database.is_healthy()).into_bytes();
-        }
-        ("POST", "/api/v1/print-requests") => {
-            create_print_request(&request, database, slicer_queue).map(String::into_bytes)
-        }
-        ("GET", "/api/v1/print-requests") => authorize(&request, database, STAFF)
-            .and_then(|_| list_print_requests(database))
-            .map(String::into_bytes),
-        ("GET", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/stl") => {
-            authorize(&request, database, STAFF).and_then(|_| download_stl(&request, database))
-        }
-        ("GET", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/gcode") => {
-            authorize(&request, database, STAFF).and_then(|_| download_gcode(&request, database))
-        }
-        ("POST", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/gcode") => {
-            authorize(&request, database, STAFF)
-                .and_then(|_| upload_gcode(&request, database))
-                .map(String::into_bytes)
-        }
-        ("POST", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/approve") => {
-            authorize(&request, database, STAFF)
-                .and_then(|_| approve_print_request(&request, database))
-                .map(String::into_bytes)
-        }
-        ("PATCH", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/parameters") => {
-            authorize(&request, database, STAFF)
-                .and_then(|_| update_print_parameters(&request, database))
-                .map(String::into_bytes)
-        }
-        ("POST", "/api/v1/auth/login") => {
-            users_api::handle_login(&request, database, auth_config).map(String::into_bytes)
-        }
-        ("POST", "/api/v1/auth/logout") => {
-            users_api::handle_logout(&request, database).map(String::into_bytes)
-        }
-        ("GET", "/api/v1/auth/me") => {
-            users_api::current_user(&request, database).map(String::into_bytes)
-        }
-        ("PATCH", "/api/v1/auth/password") => {
-            users_api::update_own_password(&request, database).map(String::into_bytes)
-        }
-        ("GET", "/api/v1/operators") => {
-            users_api::list_operators(&request, database).map(String::into_bytes)
-        }
-        ("POST", "/api/v1/operators") => {
-            users_api::create_operator(&request, database).map(String::into_bytes)
-        }
-        ("PATCH", path) if path.starts_with(OPERATORS_PREFIX) && path.ends_with("/active") => {
-            users_api::set_operator_active(&request, database).map(String::into_bytes)
-        }
-        ("PATCH", path) if path.starts_with(OPERATORS_PREFIX) => {
-            users_api::update_operator(&request, database).map(String::into_bytes)
-        }
-
-        // Las atiende agenda.rs; acá solo se controla quién puede usarlas.
-        (method, path) if is_agenda_path(path) => {
-            authorize(&request, database, agenda_roles(method, path))
-                .and_then(|_| handle_agenda_request(&request, database))
-                .map(String::into_bytes)
-        }
-
-        // Todo lo que no es de la API es la página: index.html, el .wasm, el CSS, el logo.
-        ("GET", path) if !path.starts_with("/api/") => {
-            return serve_static(static_dir, path);
-        }
-        _ => Err(ApplicationError::NotFound(request.path.clone())),
-    };
-
-    match result {
-        Ok(response) => response,
-        Err(err) => error_response(&err).into_bytes(),
-    }
-}
+pub(super) const PRINT_REQUEST_PREFIX: &str = "/api/v1/print-requests/";
 
 /// La solicitud llega en un solo pedido multipart, con los datos y los STL ("stl_1",
 /// "stl_2", …), cada uno con su cantidad de copias ("quantity_1", …).
 /// Se valida todo antes de guardar, y se guarda todo junto o nada.
-fn create_print_request(
+pub(super) fn create_print_request(
     request: &Request,
     database: &Database,
     slicer_queue: &Sender<FileKey>,
@@ -141,12 +44,12 @@ fn create_print_request(
     Ok(json_response(201, &created.to_json_with_files(&files, &pieces)))
 }
 
-fn list_print_requests(database: &Database) -> Result<String, ApplicationError> {
+pub(super) fn list_print_requests(database: &Database) -> Result<String, ApplicationError> {
     let items = database.list_print_requests_with_files()?;
     Ok(json_response(200, &print_requests_to_json(&items)))
 }
 
-fn download_gcode(request: &Request, database: &Database) -> Result<Vec<u8>, ApplicationError> {
+pub(super) fn download_gcode(request: &Request, database: &Database) -> Result<Vec<u8>, ApplicationError> {
     let key = file_key_from_path(&request.path, "/gcode")?;
     let file = find_file(database, key)?;
 
@@ -176,7 +79,7 @@ fn download_gcode(request: &Request, database: &Database) -> Result<Vec<u8>, App
     ))
 }
 
-fn download_stl(request: &Request, database: &Database) -> Result<Vec<u8>, ApplicationError> {
+pub(super) fn download_stl(request: &Request, database: &Database) -> Result<Vec<u8>, ApplicationError> {
     let key = file_key_from_path(&request.path, "/stl")?;
     let file = find_file(database, key)?;
 
@@ -192,7 +95,7 @@ fn download_stl(request: &Request, database: &Database) -> Result<Vec<u8>, Appli
 }
 
 /// Un operador aprueba la solicitud: sus piezas pasan a la agenda como sugerencias.
-fn approve_print_request(request: &Request, database: &Database) -> Result<String, ApplicationError> {
+pub(super) fn approve_print_request(request: &Request, database: &Database) -> Result<String, ApplicationError> {
     let id = request_id_from_path(&request.path, "/approve")?;
     agenda_service::approve_request(database, id)?;
     Ok(json_response(200, "{\"message\":\"Solicitud aprobada\"}"))
@@ -200,7 +103,7 @@ fn approve_print_request(request: &Request, database: &Database) -> Result<Strin
 
 /// Un operador ajusta los parámetros de impresión (formulario con los mismos campos que
 /// el del solicitante). Devuelve los ajustes guardados.
-fn update_print_parameters(request: &Request, database: &Database) -> Result<String, ApplicationError> {
+pub(super) fn update_print_parameters(request: &Request, database: &Database) -> Result<String, ApplicationError> {
     let id = request_id_from_path(&request.path, "/parameters")?;
     let form = parse_form(std::str::from_utf8(&request.body).unwrap_or(""));
     let updated = UpdatedParameters::from_form(&form)?;
@@ -220,7 +123,7 @@ fn request_id_from_path(path: &str, suffix: &str) -> Result<i64, ApplicationErro
 }
 
 /// El G-code que sube un operador (campo "gcode" de un multipart) reemplaza al automático.
-fn upload_gcode(request: &Request, database: &Database) -> Result<String, ApplicationError> {
+pub(super) fn upload_gcode(request: &Request, database: &Database) -> Result<String, ApplicationError> {
     let key = file_key_from_path(&request.path, "/gcode")?;
     let content_type = request
         .headers
@@ -276,120 +179,10 @@ fn file_key_from_path(path: &str, suffix: &str) -> Result<FileKey, ApplicationEr
     })
 }
 
-fn error_response(error: &ApplicationError) -> String {
-    match error {
-        ApplicationError::BadRequest(reason) => json_error(400, reason),
-        ApplicationError::NotFound(resource) => json_error(404, &format!("no existe {}", resource)),
-        ApplicationError::Conflict(reason) => json_error(409, reason),
-        ApplicationError::Unauthorized(reason) => json_error(401, reason),
-        ApplicationError::Forbidden(reason) => json_error(403, reason),
-        ApplicationError::InternalServerError(details) => {
-            log_error(details);
-            json_error(500, "error interno del servidor")
-        }
-    }
-}
-
-/// Quién puede usar cada ruta de la agenda: dar de alta o eliminar impresoras es del
-/// superadmin; ver la agenda y manejar los trabajos, de todo el personal.
-fn agenda_roles(method: &str, path: &str) -> &'static [Role] {
-    let is_printer = path == "/api/v1/printers" || path.starts_with("/api/v1/printers/");
-    let changes_printer_list = matches!(method, "POST" | "DELETE") && !path.ends_with("/status");
-    if is_printer && changes_printer_list {
-        SUPERADMIN
-    } else {
-        STAFF
-    }
-}
-
-/// Ayudas para los tests de la API: arman el pedido HTTP completo, con token si hace falta.
-#[cfg(test)]
-pub(super) mod test_support {
-    use std::path::Path;
-    use std::sync::mpsc::channel;
-
-    use super::handle_request;
-    use crate::config::AuthConfig;
-    use crate::db::Database;
-    use crate::db::test_support::create_test_user;
-    use crate::models::user::Role;
-
-    pub fn auth_config() -> AuthConfig {
-        AuthConfig {
-            admin_username: "LMAFIUBA".to_string(),
-            admin_email: "lma@fi.uba.ar".to_string(),
-            admin_password: "12345678".to_string(),
-            session_hours: 8,
-        }
-    }
-
-    pub fn send(
-        database: &Database,
-        method: &str,
-        path: &str,
-        token: Option<&str>,
-        body: &str,
-    ) -> Vec<u8> {
-        send_bytes(database, method, path, token, None, body.as_bytes())
-    }
-
-    /// Como `send`, pero con un Content-Type y un cuerpo binario (para los multipart).
-    pub fn send_bytes(
-        database: &Database,
-        method: &str,
-        path: &str,
-        token: Option<&str>,
-        content_type: Option<&str>,
-        body: &[u8],
-    ) -> Vec<u8> {
-        let (slicer_queue, _receiver) = channel();
-        let cookie = token
-            .map(|token| format!("Cookie: lma_session={}\r\n", token))
-            .unwrap_or_default();
-        let content_type = content_type
-            .map(|content_type| format!("Content-Type: {}\r\n", content_type))
-            .unwrap_or_default();
-        let mut raw = format!(
-            "{} {} HTTP/1.1\r\nHost: test\r\n{}{}Content-Length: {}\r\n\r\n",
-            method,
-            path,
-            cookie,
-            content_type,
-            body.len(),
-        )
-        .into_bytes();
-        raw.extend_from_slice(body);
-        handle_request(
-            &raw,
-            database,
-            &slicer_queue,
-            &auth_config(),
-            Path::new("/no/existe"),
-        )
-    }
-
-    /// Crea un usuario con una sesión abierta sin pasar por el login (y sin el costo de argon2).
-    pub fn session_for(database: &Database, role: Role, username: &str) -> String {
-        let user = create_test_user(database, role, username);
-        let token = format!("token-{}", username);
-        database.create_session(&token, user.id, 8).unwrap();
-        token
-    }
-
-    pub fn status(response: &[u8]) -> u16 {
-        String::from_utf8_lossy(&response[9..12]).parse().unwrap()
-    }
-
-    pub fn body_text(response: &[u8]) -> String {
-        let text = String::from_utf8_lossy(response);
-        text.split_once("\r\n\r\n").map(|(_, body)| body.to_string()).unwrap_or_default()
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::test_support::{body_text, send, send_bytes, session_for, status};
     use super::*;
+    use crate::api::router::test_support::{body_text, send, send_bytes, session_for, status};
     use crate::db::test_support::{create_test_request, test_database};
     use crate::models::user::Role;
     use crate::server::multipart::test_support::multipart_body;
@@ -472,19 +265,6 @@ mod tests {
         let gcode = get(&database, &file_path(id, 2, "gcode"), &token);
         assert!(String::from_utf8_lossy(&gcode).contains("filename=\"dos.gcode\""));
         assert!(gcode.ends_with(b"G1 X2"));
-    }
-
-    #[test]
-    fn test_staff_routes_require_session() {
-        let database = test_database();
-        let path = "/api/v1/print-requests";
-
-        assert_eq!(status(&send(&database, "GET", path, None, "")), 401);
-        assert_eq!(status(&send(&database, "GET", path, Some("inventado"), "")), 401);
-
-        let token = session_for(&database, Role::Operador, "jperez");
-        assert_eq!(status(&get(&database, path, &token)), 200);
-        assert_eq!(status(&get(&database, "/api/v1/agenda", &token)), 200);
     }
 
     #[test]
@@ -703,19 +483,6 @@ endsolid t
         );
     }
 
-    #[test]
-    fn test_non_api_paths_go_to_the_web_page() {
-        let database = test_database();
-        // En los tests la carpeta de la página no existe: se recibe el aviso de compilarla.
-        let page = send(&database, "GET", "/", None, "");
-        assert_eq!(status(&page), 404);
-        assert!(body_text(&page).contains("trunk build"));
-
-        // Una ruta de la API que no existe sigue siendo un 404 de la API, no la página.
-        let api = send(&database, "GET", "/api/v1/nada", None, "");
-        assert_eq!(status(&api), 404);
-        assert!(body_text(&api).contains("no existe /api/v1/nada"));
-    }
 
     #[test]
     fn test_separate_stl_upload_no_longer_exists() {
@@ -730,47 +497,5 @@ endsolid t
         );
         assert_eq!(status(&response), 404);
         assert!(database.get_file(file_key(id, 1)).unwrap().is_none());
-    }
-
-    #[test]
-    fn test_only_superadmin_creates_printers() {
-        let database = test_database();
-        let operator = session_for(&database, Role::Operador, "jperez");
-        let superadmin = session_for(&database, Role::Superadmin, "lmafiuba");
-
-        let body = "name=Prusa";
-        assert_eq!(
-            status(&send(&database, "POST", "/api/v1/printers", Some(&operator), body)),
-            403
-        );
-        assert_eq!(
-            status(&send(&database, "POST", "/api/v1/printers", Some(&superadmin), body)),
-            201
-        );
-    }
-
-    #[test]
-    fn test_agenda_roles() {
-        assert_eq!(agenda_roles("POST", "/api/v1/printers"), SUPERADMIN);
-        assert_eq!(agenda_roles("DELETE", "/api/v1/printers/3"), SUPERADMIN);
-        assert_eq!(agenda_roles("GET", "/api/v1/printers"), STAFF);
-        assert_eq!(agenda_roles("PATCH", "/api/v1/printers/3/status"), STAFF);
-        assert_eq!(agenda_roles("GET", "/api/v1/agenda"), STAFF);
-        assert_eq!(agenda_roles("POST", "/api/v1/agenda/3/confirm"), STAFF);
-        assert_eq!(agenda_roles("PATCH", "/api/v1/agenda/3"), STAFF);
-    }
-
-    #[test]
-    fn test_agenda_requires_session() {
-        let database = test_database();
-        let operator = session_for(&database, Role::Operador, "jperez");
-
-        assert_eq!(status(&send(&database, "GET", "/api/v1/printers", None, "")), 401);
-        assert_eq!(status(&get(&database, "/api/v1/printers", &operator)), 200);
-        assert_eq!(status(&get(&database, "/api/v1/agenda", &operator)), 200);
-        assert_eq!(
-            status(&send(&database, "DELETE", "/api/v1/printers/1", Some(&operator), "")),
-            403
-        );
     }
 }
