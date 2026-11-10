@@ -10,7 +10,7 @@ use chrono::{DateTime, Local, Utc};
 
 use crate::db::Database;
 use crate::models::agenda::{AgendaEntry, Notification};
-use crate::models::scheduler::planner::LabHours;
+use crate::models::scheduler::LabHours;
 use crate::slicer::gcode_info::estimated_minutes;
 use crate::slicer::stl_file::FileKey;
 use crate::utils::error::ApplicationError;

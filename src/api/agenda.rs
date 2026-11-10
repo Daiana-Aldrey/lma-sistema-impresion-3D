@@ -6,9 +6,9 @@ use std::collections::HashMap;
 use chrono::{Duration, NaiveDate};
 
 use crate::db::Database;
-use crate::models::agenda::{AgendaEntry, PrinterRecord, list_to_json};
+use crate::models::agenda::{AgendaEntry, list_to_json};
 use crate::models::lma::PrinterStatus;
-use crate::models::scheduler::agenda_json::parse_agenda_date_time;
+use crate::models::scheduler::agenda_json::{parse_agenda_date_time, printers_json};
 use crate::server::http::{Request, json_response, parse_form};
 use crate::service::agenda_service;
 use crate::utils::error::ApplicationError;
@@ -31,7 +31,7 @@ pub fn handle_agenda_request(request: &Request, database: &Database) -> Result<S
     match (request.method.as_str(), segments.as_slice()) {
         ("GET", ["printers"]) => {
             let printers = database.list_printers()?;
-            Ok(json_response(200, &list_to_json(&printers, PrinterRecord::to_json)))
+            Ok(json_response(200, &printers_json(&printers)))
         }
         ("POST", ["printers"]) => create_printer(&form, database),
         ("DELETE", ["printers", id]) => {

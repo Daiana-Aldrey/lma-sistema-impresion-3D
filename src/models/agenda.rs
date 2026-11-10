@@ -1,37 +1,8 @@
-//! Lo que muestra la agenda del laboratorio: impresoras e intentos de impresión.
+//! Lo que muestra la agenda del laboratorio: los intentos de impresión. Las impresoras
+//! son las del scheduler (models/lma/printer.rs).
 
 use crate::models::scheduler::agenda_json::parse_agenda_date_time;
 use crate::server::http::json_escape;
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct PrinterRecord {
-    pub id: i64,
-    pub name: String,
-    /// 'available' | 'maintenance' | 'offline'
-    pub status: String,
-    pub max_capacity_mm3: Option<i64>,
-    /// Tiene una pieza imprimiéndose ahora.
-    pub busy: bool,
-}
-
-impl PrinterRecord {
-    pub fn to_json(&self) -> String {
-        // "busy" no se guarda: se muestra cuando una impresora disponible está imprimiendo.
-        let status = if self.busy && self.status == "available" {
-            "busy"
-        } else {
-            &self.status
-        };
-        format!(
-            "{{\"id\":{},\"name\":\"{}\",\"status\":\"{}\",\"max_capacity_mm3\":{}}}",
-            self.id,
-            json_escape(&self.name),
-            json_escape(status),
-            self.max_capacity_mm3
-                .map_or_else(|| "null".to_string(), |capacity| capacity.to_string()),
-        )
-    }
-}
 
 /// Un intento de imprimir una pieza, con lo necesario para dibujarlo en la agenda.
 #[derive(Debug, Clone, PartialEq)]
@@ -112,26 +83,4 @@ pub fn list_to_json<T>(items: &[T], to_json: fn(&T) -> String) -> String {
 pub struct Notification {
     pub email: String,
     pub subject: String,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_printer_shows_busy_only_when_available() {
-        let mut printer = PrinterRecord {
-            id: 1,
-            name: "Prusa \"MK4\"".to_string(),
-            status: "available".to_string(),
-            max_capacity_mm3: None,
-            busy: true,
-        };
-        assert_eq!(
-            printer.to_json(),
-            r#"{"id":1,"name":"Prusa \"MK4\"","status":"busy","max_capacity_mm3":null}"#
-        );
-        printer.status = "maintenance".to_string();
-        assert!(printer.to_json().contains("\"status\":\"maintenance\""));
-    }
 }
