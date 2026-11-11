@@ -4,12 +4,10 @@
 /// Un MB acá son 1024 × 1024 bytes, igual que el límite de 50 MB del backend.
 const BYTES_PER_MB: f64 = 1024.0 * 1024.0;
 
-/// El tamaño en MB con un decimal, por ejemplo "23.8 MB".
 pub fn megabytes(size_bytes: i64) -> String {
     format!("{:.1} MB", size_bytes as f64 / BYTES_PER_MB)
 }
 
-/// Recorta un texto largo a `max_chars` caracteres y le agrega "…".
 /// Cuenta caracteres y no bytes, para no cortar una letra con tilde por la mitad.
 pub fn shorten(text: &str, max_chars: usize) -> String {
     let text = text.trim();

@@ -7,6 +7,7 @@ use std::sync::mpsc::{self, Sender};
 use std::thread;
 
 use crate::db::Database;
+use crate::slicer::stl_file::FileKey;
 use crate::utils::{log_error, log_info};
 
 pub struct SlicerConfig {
@@ -26,8 +27,8 @@ impl SlicerConfig {
     }
 }
 
-pub fn slice(config: &SlicerConfig, file_id: i64, stl: &[u8]) -> Result<String, String> {
-    let work_dir = env::temp_dir().join(format!("lma-slicer-{}", file_id));
+pub fn slice(config: &SlicerConfig, file: FileKey, stl: &[u8]) -> Result<String, String> {
+    let work_dir = env::temp_dir().join(format!("lma-slicer-{}", file));
 
     let result = slice_in_dir(config, &work_dir, stl);
 
@@ -70,54 +71,54 @@ fn slice_in_dir(config: &SlicerConfig, work_dir: &Path, stl: &[u8]) -> Result<St
         .map_err(|err| format!("no se encontró el G-code generado: {}", err))
 }
 
-pub fn start_worker(config: SlicerConfig, database: Arc<Database>) -> Sender<i64> {
-    let (sender, receiver) = mpsc::channel::<i64>();
+pub fn start_worker(config: SlicerConfig, database: Arc<Database>) -> Sender<FileKey> {
+    let (sender, receiver) = mpsc::channel::<FileKey>();
 
     thread::spawn(move || {
-        while let Ok(file_id) = receiver.recv() {
-            process_file(&config, &database, file_id);
+        while let Ok(file) = receiver.recv() {
+            process_file(&config, &database, file);
         }
     });
 
     sender
 }
 
-pub fn process_file(config: &SlicerConfig, database: &Database, file_id: i64) {
-    let stl = match database.get_stl(file_id) {
+pub fn process_file(config: &SlicerConfig, database: &Database, file: FileKey) {
+    let stl = match database.get_stl(file) {
         Ok(Some(stl)) => stl,
         Ok(None) => {
             log_error(&format!(
                 "File {} does not exist, nothing to slice",
-                file_id
+                file
             ));
             return;
         }
         Err(err) => {
-            log_error(&format!("Could not read file {}: {}", file_id, err));
+            log_error(&format!("Could not read file {}: {}", file, err));
             return;
         }
     };
 
-    log_info(&format!("Slicing file {}...", file_id));
+    log_info(&format!("Slicing file {}...", file));
 
-    let saved = match slice(config, file_id, &stl) {
+    let saved = match slice(config, file, &stl) {
         Ok(gcode) => {
-            log_info(&format!("File {} sliced", file_id));
-            database.save_gcode(file_id, &gcode)
+            log_info(&format!("File {} sliced", file));
+            database.save_gcode(file, &gcode)
         }
         Err(message) => {
             log_error(&format!(
                 "File {} could not be sliced: {}",
-                file_id, message
+                file, message
             ));
-            database.save_slicing_error(file_id, &message)
+            database.save_slicing_error(file, &message)
         }
     };
 
     if let Err(err) = saved {
         log_error(&format!(
             "Could not save the slicing result of file {}: {}",
-            file_id, err
+            file, err
         ));
     }
 }
@@ -159,6 +160,13 @@ endfacet
 endsolid tetra
 ";
 
+    fn test_file(print_request_id: i64) -> FileKey {
+        FileKey {
+            print_request_id,
+            file_number: 1,
+        }
+    }
+
     fn test_config() -> SlicerConfig {
         SlicerConfig {
             program: "prusa-slicer".to_string(),
@@ -172,21 +180,21 @@ endsolid tetra
             program: "programa-que-no-existe".to_string(),
             ..test_config()
         };
-        let error = slice(&config, 9001, TETRAHEDRON_STL.as_bytes()).unwrap_err();
+        let error = slice(&config, test_file(9001), TETRAHEDRON_STL.as_bytes()).unwrap_err();
         assert!(error.contains("no se pudo ejecutar"));
     }
 
     #[test]
     #[ignore]
     fn test_slice_generates_gcode() {
-        let gcode = slice(&test_config(), 9002, TETRAHEDRON_STL.as_bytes()).unwrap();
+        let gcode = slice(&test_config(), test_file(9002), TETRAHEDRON_STL.as_bytes()).unwrap();
         assert!(gcode.contains("estimated printing time"));
     }
 
     #[test]
     #[ignore]
     fn test_slice_rejects_invalid_stl() {
-        let error = slice(&test_config(), 9003, b"esto no es un stl").unwrap_err();
+        let error = slice(&test_config(), test_file(9003), b"esto no es un stl").unwrap_err();
         assert!(error.contains("el slicer falló"));
     }
 }

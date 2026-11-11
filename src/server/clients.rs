@@ -62,7 +62,6 @@ impl Clients {
         Ok(map.get(&id).cloned())
     }
 
-    // actualizo la última actividad
     // falta acompañar con un flag process_active
     // para que el servidor sepa que un hilo está trabajando con ese cliente
     #[allow(dead_code)]
@@ -74,7 +73,7 @@ impl Clients {
     }
 
     // elimina del map a todos los clientes que hayan hecho timeout
-    // y remueve su TcpStream asociado de Streams (Forma A)
+    // y remueve su TcpStream asociado de Streams
     pub fn clear_expired(&self, max_idle_secs: u64, streams: &Streams) {
         let max_idle = Duration::from_secs(max_idle_secs);
         if let Ok(mut map) = self.sessions.write() {

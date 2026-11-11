@@ -28,34 +28,42 @@ impl Priority {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-#[allow(dead_code)]
 pub enum JobStatus {
     Pending,
     Scheduled,
-    Printing,
-    Completed,
-    Cancelled,
 }
 
+/// Un trabajo se identifica por su subticket: (solicitud, número de pieza).
+pub type JobId = (i64, i64);
+
+/// Una pieza a imprimir. `ticket` es la solicitud a la que pertenece.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobRequest {
     pub ticket: Ticket,
+    pub piece_number: i64,
     pub priority: Priority,
     pub duration_minutes: u32,
-    pub gcode_path: String,
     pub required_capacity_mm3: Option<u64>,
     pub required_material: Option<String>,
     pub status: JobStatus,
 }
 
+impl JobRequest {
+    pub fn id(&self) -> JobId {
+        (self.ticket.id, self.piece_number)
+    }
+}
+
+/// Sale primero la mayor prioridad (FIUBA, después UBA, después externos); a igual
+/// prioridad, el trabajo más corto (SJF); y si duran lo mismo, el que llegó antes.
 impl Ord for JobRequest {
     fn cmp(&self, other: &Self) -> Ordering {
-        other
-            .duration_minutes
-            .cmp(&self.duration_minutes)
+        self.priority
+            .cmp(&other.priority)
+            .then_with(|| other.duration_minutes.cmp(&self.duration_minutes))
             .then_with(|| other.ticket.id.cmp(&self.ticket.id))
+            .then_with(|| other.piece_number.cmp(&self.piece_number))
             .then_with(|| self.ticket.cmp(&other.ticket))
-            .then_with(|| self.gcode_path.cmp(&other.gcode_path))
             .then_with(|| self.required_capacity_mm3.cmp(&other.required_capacity_mm3))
             .then_with(|| self.required_material.cmp(&other.required_material))
             .then_with(|| self.status.cmp(&other.status))
@@ -87,27 +95,6 @@ impl JobQueue {
         self.queue.pop()
     }
 
-    pub fn len(&self) -> usize {
-        self.queue.len()
-    }
-
-    // Saca de la cola el trabajo del ticket indicado, sin importar su posición.
-    pub fn remove(&mut self, ticket_id: i64) -> Option<JobRequest> {
-        let job = self
-            .queue
-            .iter()
-            .find(|job| job.ticket.id == ticket_id)?
-            .clone();
-        self.queue.retain(|queued| queued.ticket.id != ticket_id);
-        Some(job)
-    }
-
-    // Recorre los trabajos en espera.
-    pub fn iter(&self) -> impl Iterator<Item = &JobRequest> {
-        self.queue.iter()
-    }
-
-    #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.queue.is_empty()
     }
@@ -130,9 +117,9 @@ mod tests {
                 None,
                 now,
             ),
+            piece_number: 1,
             priority: Priority::from_email(email),
             duration_minutes,
-            gcode_path: format!("/tmp/job_{id}.gcode"),
             required_capacity_mm3: None,
             required_material: None,
             status: JobStatus::Pending,
@@ -153,10 +140,9 @@ mod tests {
     fn queue_orders_by_shortest_duration_first() {
         let mut queue = JobQueue::new();
         queue.enqueue(make_job(1, "a@fi.uba.ar", 120));
-        queue.enqueue(make_job(2, "b@external.com", 30));
-        queue.enqueue(make_job(3, "c@uba.ar", 60));
+        queue.enqueue(make_job(2, "b@fi.uba.ar", 30));
+        queue.enqueue(make_job(3, "c@fi.uba.ar", 60));
 
-        assert_eq!(queue.len(), 3);
         assert_eq!(queue.dequeue().unwrap().ticket.id, 2);
         assert_eq!(queue.dequeue().unwrap().ticket.id, 3);
         assert_eq!(queue.dequeue().unwrap().ticket.id, 1);
@@ -164,14 +150,28 @@ mod tests {
     }
 
     #[test]
-    fn queue_removes_job_by_ticket_id() {
+    fn queue_orders_by_priority_before_duration() {
         let mut queue = JobQueue::new();
         queue.enqueue(make_job(1, "a@fi.uba.ar", 120));
         queue.enqueue(make_job(2, "b@external.com", 30));
+        queue.enqueue(make_job(3, "c@uba.ar", 60));
 
-        assert_eq!(queue.remove(1).map(|job| job.ticket.id), Some(1));
-        assert_eq!(queue.remove(1), None);
-        assert_eq!(queue.len(), 1);
-        assert_eq!(queue.iter().next().map(|job| job.ticket.id), Some(2));
+        assert_eq!(queue.dequeue().unwrap().ticket.id, 1);
+        assert_eq!(queue.dequeue().unwrap().ticket.id, 3);
+        assert_eq!(queue.dequeue().unwrap().ticket.id, 2);
+    }
+
+    #[test]
+    fn queue_breaks_ties_by_arrival_order() {
+        let mut queue = JobQueue::new();
+        let mut second_piece = make_job(1, "a@fi.uba.ar", 60);
+        second_piece.piece_number = 2;
+        queue.enqueue(second_piece);
+        queue.enqueue(make_job(4, "b@fi.uba.ar", 60));
+        queue.enqueue(make_job(1, "a@fi.uba.ar", 60));
+
+        assert_eq!(queue.dequeue().unwrap().id(), (1, 1));
+        assert_eq!(queue.dequeue().unwrap().id(), (1, 2));
+        assert_eq!(queue.dequeue().unwrap().id(), (4, 1));
     }
 }

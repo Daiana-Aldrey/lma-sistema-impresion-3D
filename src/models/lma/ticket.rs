@@ -51,10 +51,6 @@ impl Ticket {
             created_at,
         }
     }
-
-    pub fn set_status(&mut self, new_status: TicketStatus) {
-        self.status = new_status;
-    }
 }
 
 #[cfg(test)]
@@ -79,25 +75,5 @@ mod tests {
         assert_eq!(ticket.status, TicketStatus::Pending);
         assert_eq!(ticket.client_phone.as_deref(), Some("555-0100"));
         assert_eq!(ticket.stl_reference.as_deref(), Some("pieza.stl"));
-    }
-
-    #[test]
-    fn ticket_updates_status() {
-        let created_at = Utc.with_ymd_and_hms(2026, 10, 22, 12, 0, 0).unwrap();
-        let mut ticket = Ticket::new(
-            1,
-            "Juan".to_string(),
-            "juan@fi.uba.ar".to_string(),
-            None,
-            "Soporte".to_string(),
-            None,
-            created_at,
-        );
-
-        ticket.set_status(TicketStatus::InProgress);
-        assert_eq!(ticket.status, TicketStatus::InProgress);
-
-        ticket.set_status(TicketStatus::Completed);
-        assert_eq!(ticket.status, TicketStatus::Completed);
     }
 }

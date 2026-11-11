@@ -1,6 +1,6 @@
 pub mod agenda;
-#[allow(clippy::module_inception)]
-pub mod api;
-mod users_api;
+mod print_requests;
+mod router;
+mod users;
 
-pub use api::handle_request;
+pub use router::handle_request;

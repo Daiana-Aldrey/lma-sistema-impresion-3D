@@ -10,27 +10,82 @@ const API_BASE: &str = "/api/v1";
 /// Marca que deja una sesión vencida para avisarlo en el login después de recargar.
 const SESSION_EXPIRED_KEY: &str = "lma_session_expired";
 
-/// Una solicitud con su archivo, tal como la devuelve el backend. Los datos personales
-/// solo se muestran en la página del laboratorio, nunca en la pública.
+/// Una solicitud con sus archivos y piezas, tal como la devuelve el backend. Los datos
+/// personales solo se muestran en la página del laboratorio, nunca en la pública.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PrintRequest {
     pub id: i64,
+    /// El código del ticket, por ejemplo "LMA-2026-11-00042".
+    pub ticket: String,
     pub name: String,
     pub email: String,
     pub description: String,
     pub created_at: String,
-    pub file: Option<PrintFile>,
+    /// "pendiente" | "aprobada" | "en_ejecucion" | "finalizada"
+    pub status: String,
+    pub files: Vec<PrintFile>,
+    pub pieces: Vec<Piece>,
+    /// Lo que pidió el solicitante.
+    pub parameters: PrintParams,
+    /// Lo que ajustó el laboratorio; al imprimir reemplaza a lo del solicitante.
+    pub updated: PrintParams,
 }
 
-/// El STL de una solicitud y en qué quedó el laminado (la generación del G-code).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PrintParams {
+    pub material: Option<String>,
+    pub layer_height: Option<f64>,
+    pub infill_percent: Option<i64>,
+    pub infill_pattern: Option<String>,
+    pub supports: Option<bool>,
+    pub orientation: Option<String>,
+    pub quality: Option<String>,
+    pub params_unknown: bool,
+}
+
+impl PrintParams {
+    fn from_json(value: &JsonValue) -> Self {
+        let text = |key: &str| value.get(key).and_then(JsonValue::as_str).map(str::to_string);
+        Self {
+            material: text("material"),
+            layer_height: value.get("layer_height").and_then(JsonValue::as_f64),
+            infill_percent: value.get("infill_percent").and_then(JsonValue::as_i64),
+            infill_pattern: text("infill_pattern"),
+            supports: value.get("supports").and_then(JsonValue::as_bool),
+            orientation: text("orientation"),
+            quality: text("quality"),
+            params_unknown: value
+                .get("params_unknown")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false),
+        }
+    }
+}
+
+/// Un STL de la solicitud y en qué quedó el laminado (la generación del G-code).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PrintFile {
-    pub id: i64,
+    /// El número de archivo dentro de la solicitud: 1, 2, …
+    pub file_number: i64,
     pub file_name: String,
     pub size_bytes: i64,
     pub slicing_status: SlicingStatus,
     /// Solo viene cuando el estado es `Error`: es el mensaje del slicer.
     pub slicing_error: Option<String>,
+    /// true si el G-code vigente lo subió un operador (reemplaza al automático).
+    pub operator_gcode: bool,
+    /// Duración estimada del G-code vigente.
+    pub estimated_minutes: Option<i64>,
+}
+
+/// Una cosa a imprimir: si piden 2 copias de un archivo, son 2 piezas.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Piece {
+    /// El subticket, por ejemplo "LMA-2026-11-00042-03".
+    pub code: String,
+    pub file_number: i64,
+    /// "pendiente" | "programada" | "en_ejecucion" | "finalizada" | "cancelada"
+    pub status: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -42,24 +97,28 @@ pub enum SlicingStatus {
 
 impl PrintRequest {
     fn from_json(value: &JsonValue) -> Result<Self, String> {
-        // La respuesta de crear una solicitud no trae "file", y la lista lo trae en null
-        // cuando no hay archivo: en los dos casos queda en None.
-        let file = match value.get("file") {
-            None => None,
-            Some(file) if file.is_null() => None,
-            Some(file) => Some(PrintFile::from_json(file)?),
-        };
         Ok(Self {
             id: value
                 .get("id")
                 .and_then(JsonValue::as_i64)
                 .ok_or("falta el campo 'id'")?,
+            ticket: text_field(value, "ticket")?,
             name: text_field(value, "name")?,
             email: text_field(value, "email")?,
             description: text_field(value, "description")?,
             created_at: text_field(value, "created_at")?,
-            file,
+            status: text_field(value, "status").unwrap_or_else(|_| "pendiente".to_string()),
+            files: list_field(value, "files", PrintFile::from_json)?,
+            pieces: list_field(value, "pieces", Piece::from_json)?,
+            parameters: PrintParams::from_json(value),
+            updated: value.get("updated").map(PrintParams::from_json).unwrap_or_default(),
         })
+    }
+
+    pub fn pieces_of(&self, file_number: i64) -> impl Iterator<Item = &Piece> {
+        self.pieces
+            .iter()
+            .filter(move |piece| piece.file_number == file_number)
     }
 }
 
@@ -76,10 +135,10 @@ impl PrintFile {
             ),
         };
         Ok(Self {
-            id: value
-                .get("id")
+            file_number: value
+                .get("file_number")
                 .and_then(JsonValue::as_i64)
-                .ok_or("falta el campo 'id' del archivo")?,
+                .ok_or("falta el campo 'file_number' del archivo")?,
             file_name: text_field(value, "file_name")?,
             size_bytes: value
                 .get("size_bytes")
@@ -87,7 +146,39 @@ impl PrintFile {
                 .ok_or("falta el campo 'size_bytes'")?,
             slicing_status: SlicingStatus::from_text(&text_field(value, "slicing_status")?)?,
             slicing_error,
+            operator_gcode: value.get("gcode_origin").and_then(JsonValue::as_str) == Some("operador"),
+            estimated_minutes: value.get("estimated_minutes").and_then(JsonValue::as_i64),
         })
+    }
+}
+
+impl Piece {
+    fn from_json(value: &JsonValue) -> Result<Self, String> {
+        Ok(Self {
+            code: text_field(value, "code")?,
+            file_number: value
+                .get("file_number")
+                .and_then(JsonValue::as_i64)
+                .ok_or("falta el campo 'file_number' de la pieza")?,
+            status: text_field(value, "status").unwrap_or_else(|_| "pendiente".to_string()),
+        })
+    }
+}
+
+/// Una lista de la respuesta. Si el campo no viene, es una lista vacía.
+fn list_field<T>(
+    value: &JsonValue,
+    key: &str,
+    parse: fn(&JsonValue) -> Result<T, String>,
+) -> Result<Vec<T>, String> {
+    match value.get(key) {
+        None => Ok(Vec::new()),
+        Some(list) => list
+            .as_array()
+            .ok_or(format!("el campo '{}' no es una lista", key))?
+            .iter()
+            .map(parse)
+            .collect(),
     }
 }
 
@@ -197,13 +288,13 @@ fn text_field(value: &JsonValue, key: &str) -> Result<String, String> {
         .ok_or(format!("falta el campo '{}' en la respuesta", key))
 }
 
-/// Adónde apuntan los enlaces de descarga. Llevan el id de la solicitud, no el del archivo.
-pub fn gcode_url(print_request_id: i64) -> String {
-    format!("{}/print-requests/{}/gcode", API_BASE, print_request_id)
+/// Adónde apuntan los enlaces de descarga: la solicitud y el número de archivo.
+pub fn gcode_url(print_request_id: i64, file_number: i64) -> String {
+    format!("{}/print-requests/{}/files/{}/gcode", API_BASE, print_request_id, file_number)
 }
 
-pub fn stl_url(print_request_id: i64) -> String {
-    format!("{}/print-requests/{}/stl", API_BASE, print_request_id)
+pub fn stl_url(print_request_id: i64, file_number: i64) -> String {
+    format!("{}/print-requests/{}/files/{}/stl", API_BASE, print_request_id, file_number)
 }
 
 pub async fn list_print_requests() -> Result<Vec<PrintRequest>, String> {
@@ -216,21 +307,65 @@ pub async fn list_print_requests() -> Result<Vec<PrintRequest>, String> {
     items.iter().map(PrintRequest::from_json).collect()
 }
 
-/// Manda los datos y el STL juntos, como `multipart/form-data`. El backend guarda los dos
-/// o ninguno, así que nunca queda una solicitud sin archivo.
+/// Parámetros de impresión tal como vienen del formulario: cada uno es texto, y el
+/// vacío significa "no lo completó". Solo se envían los que tienen valor.
+#[derive(Default)]
+pub struct PrintParamsForm {
+    pub material: String,
+    pub layer_height: String,
+    pub infill_percent: String,
+    pub infill_pattern: String,
+    pub supports: String,
+    pub orientation: String,
+    pub quality: String,
+    pub params_unknown: bool,
+}
+
+impl PrintParamsForm {
+    fn fields(&self) -> [(&'static str, &str); 7] {
+        [
+            ("material", self.material.as_str()),
+            ("layer_height", self.layer_height.as_str()),
+            ("infill_percent", self.infill_percent.as_str()),
+            ("infill_pattern", self.infill_pattern.as_str()),
+            ("supports", self.supports.as_str()),
+            ("orientation", self.orientation.as_str()),
+            ("quality", self.quality.as_str()),
+        ]
+    }
+}
+
+/// Manda los datos y los STL juntos, como `multipart/form-data`: cada archivo va como
+/// "stl_1", "stl_2", … con su cantidad de copias en "quantity_1", … El backend guarda
+/// todo o nada, así que nunca queda una solicitud a medias.
 pub async fn create_print_request(
     name: &str,
     email: &str,
     description: &str,
-    file: &File,
+    parameters: &PrintParamsForm,
+    files: &[(File, u32)],
 ) -> Result<PrintRequest, String> {
     let form = FormData::new().map_err(js_error)?;
     form.append_with_str("name", name).map_err(js_error)?;
     form.append_with_str("email", email).map_err(js_error)?;
     form.append_with_str("description", description)
         .map_err(js_error)?;
-    form.append_with_blob_and_filename("stl", file, &file.name())
+
+    for (field, value) in parameters.fields() {
+        if !value.is_empty() {
+            form.append_with_str(field, value).map_err(js_error)?;
+        }
+    }
+    form.append_with_str("params_unknown", if parameters.params_unknown { "true" } else { "false" })
         .map_err(js_error)?;
+
+    for (index, (file, copies)) in files.iter().enumerate() {
+        let number = index + 1;
+        form.append_with_blob_and_filename(&format!("stl_{}", number), file, &file.name())
+            .map_err(js_error)?;
+        form.append_with_str(&format!("quantity_{}", number), &copies.to_string())
+            .map_err(js_error)?;
+    }
 
     // Sin Content-Type: con un FormData lo pone el navegador, junto con el separador.
     let body = Body {
@@ -242,6 +377,54 @@ pub async fn create_print_request(
         return Err(error_message(status, &body));
     }
     PrintRequest::from_json(&json::parse(&body)?)
+}
+
+/// Guarda los ajustes del laboratorio a los parámetros (pisan los anteriores; un campo
+/// vacío queda sin ajuste). Devuelve lo que quedó guardado.
+pub async fn update_parameters(
+    print_request_id: i64,
+    parameters: &PrintParamsForm,
+) -> Result<PrintParams, String> {
+    let form = parameters
+        .fields()
+        .iter()
+        .map(|(field, value)| format!("{}={}", field, url_encode(value)))
+        .collect::<Vec<_>>()
+        .join("&");
+    let url = format!("{}/print-requests/{}/parameters", API_BASE, print_request_id);
+    let (status, body) = send("PATCH", &url, Some(form_body(form))).await?;
+    if status != 200 {
+        return Err(error_message(status, &body));
+    }
+    let value = json::parse(&body)?;
+    let updated = value.get("updated").ok_or("falta el campo 'updated' en la respuesta")?;
+    Ok(PrintParams::from_json(updated))
+}
+
+/// Aprueba una solicitud: sus piezas pasan a la agenda como sugerencias.
+pub async fn approve_request(print_request_id: i64) -> Result<(), String> {
+    let url = format!("{}/print-requests/{}/approve", API_BASE, print_request_id);
+    let (status, body) = send("POST", &url, None).await?;
+    if status != 200 {
+        return Err(error_message(status, &body));
+    }
+    Ok(())
+}
+
+/// Sube el G-code del operador para un archivo; reemplaza al automático.
+pub async fn upload_gcode(print_request_id: i64, file_number: i64, file: &File) -> Result<(), String> {
+    let form = FormData::new().map_err(js_error)?;
+    form.append_with_blob_and_filename("gcode", file, &file.name())
+        .map_err(js_error)?;
+    let body = Body {
+        content: form.into(),
+        content_type: None,
+    };
+    let (status, body) = send("POST", &gcode_url(print_request_id, file_number), Some(body)).await?;
+    if status != 200 {
+        return Err(error_message(status, &body));
+    }
+    Ok(())
 }
 
 /// Entra con username o email. El token no pasa por acá: el backend lo pone en una cookie
@@ -404,7 +587,6 @@ fn form_body(form: String) -> Body {
     }
 }
 
-/// Lo que se manda en el cuerpo de un pedido: texto o un formulario con archivos.
 struct Body {
     content: JsValue,
     /// None cuando el navegador lo arma solo (un FormData).
@@ -538,51 +720,86 @@ mod tests {
     }
 
     #[test]
-    fn test_print_request_from_json() {
+    fn test_print_request_without_files() {
         let value = json::parse(
-            r#"{"id":7,"name":"Ana","email":"ana@fi.uba.ar","description":"Engranaje","created_at":"2026-10-11 12:00:00"}"#,
+            r#"{"id":7,"ticket":"LMA-2026-10-00007","name":"Ana","email":"ana@fi.uba.ar","description":"Engranaje","created_at":"2026-10-11 12:00:00"}"#,
         )
         .unwrap();
         let request = PrintRequest::from_json(&value).unwrap();
         assert_eq!(request.id, 7);
-        assert_eq!(request.name, "Ana");
-        assert_eq!(request.file, None);
+        assert_eq!(request.ticket, "LMA-2026-10-00007");
+        assert!(request.files.is_empty());
+        assert!(request.pieces.is_empty());
     }
 
     #[test]
-    fn test_print_request_with_null_file() {
+    fn test_print_request_with_files_and_pieces() {
         let value = json::parse(
-            r#"{"id":1,"name":"Juan","email":"juan@fi.uba.ar","description":"Soporte","created_at":"2026-10-24 22:00:00","file":null}"#,
-        )
-        .unwrap();
-        assert_eq!(PrintRequest::from_json(&value).unwrap().file, None);
-    }
-
-    #[test]
-    fn test_print_request_with_done_file() {
-        let value = json::parse(
-            r#"{"id":2,"name":"Ana","email":"ana@fi.uba.ar","description":"Beagle","created_at":"2026-10-25 03:08:19",
-                "file":{"id":1,"print_request_id":2,"file_name":"beagle.stl","size_bytes":24991484,
-                        "created_at":"2026-10-25 03:11:25","slicing_status":"done","slicing_error":null}}"#,
+            r#"{"id":42,"ticket":"LMA-2026-11-00042","name":"Ana","email":"ana@fi.uba.ar","description":"Avión","created_at":"2026-11-09 15:00:00","status":"pendiente",
+                "files":[{"file_number":1,"file_name":"fuselaje.stl","size_bytes":10,"created_at":"x","slicing_status":"done","slicing_error":null,"gcode_origin":"operador","estimated_minutes":90},
+                         {"file_number":2,"file_name":"ala.stl","size_bytes":20,"created_at":"x","slicing_status":"pending","slicing_error":null}],
+                "pieces":[{"piece_number":1,"code":"LMA-2026-11-00042-01","file_number":1,"status":"pendiente"},
+                          {"piece_number":2,"code":"LMA-2026-11-00042-02","file_number":2,"status":"pendiente"},
+                          {"piece_number":3,"code":"LMA-2026-11-00042-03","file_number":2,"status":"pendiente"}]}"#,
         )
         .unwrap();
         let request = PrintRequest::from_json(&value).unwrap();
         assert_eq!(
-            request.file,
-            Some(PrintFile {
-                id: 1,
-                file_name: "beagle.stl".to_string(),
-                size_bytes: 24991484,
-                slicing_status: SlicingStatus::Done,
+            request.files[1],
+            PrintFile {
+                file_number: 2,
+                file_name: "ala.stl".to_string(),
+                size_bytes: 20,
+                slicing_status: SlicingStatus::Pending,
                 slicing_error: None,
-            })
+                operator_gcode: false,
+                estimated_minutes: None,
+            }
+        );
+        assert_eq!(request.status, "pendiente");
+        assert!(request.files[0].operator_gcode);
+        assert_eq!(request.files[0].estimated_minutes, Some(90));
+        let wing_codes: Vec<&str> = request.pieces_of(2).map(|piece| piece.code.as_str()).collect();
+        assert_eq!(wing_codes, vec!["LMA-2026-11-00042-02", "LMA-2026-11-00042-03"]);
+    }
+
+    #[test]
+    fn test_print_request_parameters() {
+        let value = json::parse(
+            r#"{"id":1,"ticket":"LMA-2026-11-00001","name":"Ana","email":"ana@fi.uba.ar","description":"x","created_at":"x",
+                "material":"PLA","layer_height":0.2,"infill_percent":20,"infill_pattern":null,"supports":false,
+                "orientation":null,"quality":"alta","params_unknown":true,
+                "updated":{"material":"ABS","layer_height":0.16,"infill_percent":null,"infill_pattern":null,"supports":null,"orientation":null,"quality":null}}"#,
+        )
+        .unwrap();
+        let request = PrintRequest::from_json(&value).unwrap();
+        assert_eq!(
+            request.updated,
+            PrintParams {
+                material: Some("ABS".to_string()),
+                layer_height: Some(0.16),
+                ..PrintParams::default()
+            }
+        );
+        assert_eq!(
+            request.parameters,
+            PrintParams {
+                material: Some("PLA".to_string()),
+                layer_height: Some(0.2),
+                infill_percent: Some(20),
+                infill_pattern: None,
+                supports: Some(false),
+                orientation: None,
+                quality: Some("alta".to_string()),
+                params_unknown: true,
+            }
         );
     }
 
     #[test]
     fn test_print_file_with_slicing_error() {
         let value = json::parse(
-            r#"{"id":3,"print_request_id":4,"file_name":"roto.stl","size_bytes":10,"created_at":"2026-10-25 03:11:25",
+            r#"{"file_number":3,"file_name":"roto.stl","size_bytes":10,"created_at":"2026-10-25 03:11:25",
                 "slicing_status":"error","slicing_error":"el modelo no es v\u00e1lido"}"#,
         )
         .unwrap();
@@ -597,16 +814,16 @@ mod tests {
     #[test]
     fn test_print_file_with_invalid_status() {
         let value = json::parse(
-            r#"{"id":3,"file_name":"a.stl","size_bytes":10,"slicing_status":"otro","slicing_error":null}"#,
+            r#"{"file_number":3,"file_name":"a.stl","size_bytes":10,"slicing_status":"otro","slicing_error":null}"#,
         )
         .unwrap();
         assert!(PrintFile::from_json(&value).is_err());
     }
 
     #[test]
-    fn test_download_urls_use_print_request_id() {
-        assert_eq!(gcode_url(2), "/api/v1/print-requests/2/gcode");
-        assert_eq!(stl_url(2), "/api/v1/print-requests/2/stl");
+    fn test_download_urls_use_request_and_file_number() {
+        assert_eq!(gcode_url(2, 3), "/api/v1/print-requests/2/files/3/gcode");
+        assert_eq!(stl_url(2, 3), "/api/v1/print-requests/2/files/3/stl");
     }
 
     #[test]

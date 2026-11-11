@@ -1,37 +1,63 @@
-//! Archivos STL de las solicitudes.
-
 use crate::utils::ApplicationError;
 use crate::server::http::json_escape;
 use crate::slicer::stl_validation::validate_stl as deep_validate_stl;
 
 const MAX_STL_BYTES: usize = 50 * 1024 * 1024;
 
+/// Identifica un archivo: la solicitud y el número de archivo dentro de ella.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileKey {
+    pub print_request_id: i64,
+    pub file_number: i64,
+}
+
+impl std::fmt::Display for FileKey {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}-{}", self.print_request_id, self.file_number)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct StlFile {
-    pub id: i64,
     pub print_request_id: i64,
+    pub file_number: i64,
     pub file_name: String,
     pub size_bytes: i64,
     pub created_at: String,
     pub slicing_status: String,
     pub slicing_error: Option<String>,
+    /// 'auto' (lo generó el slicer) u 'operador' (lo subió un operador y reemplaza al otro).
+    pub gcode_origin: String,
+    /// Duración estimada del G-code vigente, si se pudo leer.
+    pub estimated_minutes: Option<f64>,
 }
 
 impl StlFile {
+    pub fn key(&self) -> FileKey {
+        FileKey {
+            print_request_id: self.print_request_id,
+            file_number: self.file_number,
+        }
+    }
+
     pub fn to_json(&self) -> String {
         let slicing_error = match &self.slicing_error {
             Some(message) => format!("\"{}\"", json_escape(message)),
             None => "null".to_string(),
         };
+        let estimated_minutes = self
+            .estimated_minutes
+            .map_or_else(|| "null".to_string(), |minutes| format!("{:.0}", minutes));
         format!(
-            "{{\"id\":{},\"print_request_id\":{},\"file_name\":\"{}\",\"size_bytes\":{},\"created_at\":\"{}\",\"slicing_status\":\"{}\",\"slicing_error\":{}}}",
-            self.id,
-            self.print_request_id,
+            "{{\"file_number\":{},\"file_name\":\"{}\",\"size_bytes\":{},\"created_at\":\"{}\",\"slicing_status\":\"{}\",\"slicing_error\":{},\"gcode_origin\":\"{}\",\"estimated_minutes\":{}}}",
+            self.file_number,
             json_escape(&self.file_name),
             self.size_bytes,
             json_escape(&self.created_at),
             json_escape(&self.slicing_status),
             slicing_error,
+            json_escape(&self.gcode_origin),
+            estimated_minutes,
         )
     }
 }
@@ -140,21 +166,25 @@ mod tests {
     #[test]
     fn test_to_json_with_and_without_error() {
         let mut file = StlFile {
-            id: 4,
             print_request_id: 2,
+            file_number: 1,
             file_name: "beagle.stl".to_string(),
             size_bytes: 10,
             created_at: "2026-10-25 03:00:00".to_string(),
             slicing_status: "pending".to_string(),
             slicing_error: None,
+            gcode_origin: "auto".to_string(),
+            estimated_minutes: None,
         };
-        assert!(
-            file.to_json()
-                .ends_with("\"slicing_status\":\"pending\",\"slicing_error\":null}")
-        );
+        assert!(file.to_json().ends_with(
+            "\"slicing_status\":\"pending\",\"slicing_error\":null,\"gcode_origin\":\"auto\",\"estimated_minutes\":null}"
+        ));
 
         file.slicing_status = "error".to_string();
         file.slicing_error = Some("falló".to_string());
-        assert!(file.to_json().ends_with("\"slicing_error\":\"falló\"}"));
+        file.estimated_minutes = Some(83.6);
+        let json = file.to_json();
+        assert!(json.contains("\"slicing_error\":\"falló\""));
+        assert!(json.ends_with("\"estimated_minutes\":84}"));
     }
 }

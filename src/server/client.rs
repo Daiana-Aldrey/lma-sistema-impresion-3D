@@ -8,13 +8,11 @@ use std::time::{Duration, Instant};
 use crate::service::file_service::StorageWriter;
 use crate::utils::error::ApplicationError;
 
-// estructura que mantiene el estado de una subida de archivo
 #[derive(Clone)]
 pub struct FileUploadState {
     file_id: u64,
     total_size: u64,
     expected_chunks: usize,
-    // guardo el servicio de escritura de archivo
     writer: Arc<dyn StorageWriter>,
     // creo hashset para ir "tachando" los segmentos que recibo
     received_chunks: Arc<Mutex<HashSet<usize>>>,

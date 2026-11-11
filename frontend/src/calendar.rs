@@ -143,7 +143,7 @@ impl CalendarDate {
         MONTHS[self.month as usize - 1]
     }
 
-    // Convierte una fecha del calendario gregoriano (Año, Mes, Día) a un número entero lineal 
+    // Días desde el 1/1/1970 (algoritmo de Howard Hinnant).
     fn days_since_epoch(self) -> i64 {
         let year = i64::from(self.year) - i64::from(self.month <= 2);
         let era = year.div_euclid(400);
@@ -192,13 +192,12 @@ fn capitalize(text: &str) -> String {
     }
 }
 
-// Minutos transcurridos desde medianoche en horario UTC.
+// Minutos desde la medianoche, en la hora local del navegador.
 pub fn now_minutes() -> u32 {
     let now = js_sys::Date::new_0();
     now.get_hours() * 60 + now.get_minutes()
 }
 
-// Hora estándar UTC con segundos para registros y logs.
 pub fn clock_label() -> String {
     let now = js_sys::Date::new_0();
     format!(
