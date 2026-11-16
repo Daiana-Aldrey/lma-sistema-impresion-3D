@@ -3,7 +3,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use web_sys::File;
 
-use super::GUIDE_HASH;
+use super::{BackLink, GUIDE_HASH};
 use crate::api::{self, PrintParamsForm};
 use crate::format;
 use crate::params::{ChoiceOptions, MATERIAL_OPTIONS, PATTERN_OPTIONS, QUALITY_OPTIONS, SUPPORT_OPTIONS};
@@ -16,7 +16,7 @@ const MAX_COPIES_PER_FILE: u32 = 20;
 pub fn RequestPage() -> impl IntoView {
     view! {
         <main>
-            <a class="back" href="#">"← Volver"</a>
+            <BackLink />
             <section class="intro">
                 <h1>"Solicitud de impresión 3D"</h1>
                 <p>
