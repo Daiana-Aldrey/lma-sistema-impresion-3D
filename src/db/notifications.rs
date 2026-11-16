@@ -1,0 +1,128 @@
+//! Registro y lectura de correos pendientes en la tabla `notifications`,
+//! junto con la configuración del modo de remitente.
+
+use sqlx::SqliteConnection;
+
+use super::Database;
+use crate::models::agenda::{EmailSenderMode, PendingNotification};
+use crate::utils::error::ApplicationError;
+
+type PendingRow = (i64, i64, String, Option<String>, String, String, String);
+
+/// Guarda una notificación si todavía no existía una del mismo tipo para esa solicitud.
+pub(super) async fn insert_notification(
+    connection: &mut SqliteConnection,
+    print_request_id: i64,
+    kind: &str,
+    sender_email: Option<&str>,
+    email: &str,
+    subject: &str,
+    body: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT OR IGNORE INTO notifications (print_request_id, kind, sender_email, email, subject, body) \
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(print_request_id)
+    .bind(kind)
+    .bind(sender_email)
+    .bind(email)
+    .bind(subject)
+    .bind(body)
+    .execute(&mut *connection)
+    .await?;
+    Ok(())
+}
+
+/// Si el modo activo es por operador y la solicitud fue aprobada por un usuario, devuelve
+/// su email para usarlo como remitente; si no, devuelve `None` (usa el global).
+pub(super) async fn resolve_operator_sender_email(
+    connection: &mut SqliteConnection,
+    approved_by_user_id: Option<i64>,
+) -> Result<Option<String>, sqlx::Error> {
+    let (mode,): (String,) =
+        sqlx::query_as("SELECT sender_mode FROM email_settings WHERE id = 1")
+            .fetch_one(&mut *connection)
+            .await?;
+    if EmailSenderMode::parse(&mode) != Some(EmailSenderMode::Operator) {
+        return Ok(None);
+    }
+    let Some(user_id) = approved_by_user_id else {
+        return Ok(None);
+    };
+    let row: Option<(String,)> = sqlx::query_as("SELECT email FROM users WHERE id = ?")
+        .bind(user_id)
+        .fetch_optional(&mut *connection)
+        .await?;
+    Ok(row.map(|(email,)| email))
+}
+
+impl Database {
+    pub fn email_sender_mode(&self) -> Result<EmailSenderMode, ApplicationError> {
+        let (mode,): (String,) = self.runtime.block_on(
+            sqlx::query_as("SELECT sender_mode FROM email_settings WHERE id = 1")
+                .fetch_one(&self.pool),
+        )?;
+        EmailSenderMode::parse(&mode).ok_or_else(|| {
+            ApplicationError::InternalServerError(format!(
+                "invalid email_settings.sender_mode: {}",
+                mode
+            ))
+        })
+    }
+
+    pub fn set_email_sender_mode(&self, mode: EmailSenderMode) -> Result<(), ApplicationError> {
+        self.runtime.block_on(
+            sqlx::query("UPDATE email_settings SET sender_mode = ? WHERE id = 1")
+                .bind(mode.as_str())
+                .execute(&self.pool),
+        )?;
+        Ok(())
+    }
+
+    /// Notificaciones pendientes de envío, en el orden en que se crearon.
+    pub fn pending_notifications(&self) -> Result<Vec<PendingNotification>, ApplicationError> {
+        let rows: Vec<PendingRow> = self.runtime.block_on(
+            sqlx::query_as(
+                "SELECT id, print_request_id, kind, sender_email, email, subject, body \
+                 FROM notifications WHERE sent_at IS NULL ORDER BY id",
+            )
+            .fetch_all(&self.pool),
+        )?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(id, print_request_id, kind, sender_email, email, subject, body)| {
+                    PendingNotification {
+                        id,
+                        print_request_id,
+                        kind,
+                        sender_email,
+                        email,
+                        subject,
+                        body,
+                    }
+                },
+            )
+            .collect())
+    }
+
+    pub fn mark_notification_sent(&self, id: i64) -> Result<(), ApplicationError> {
+        self.runtime.block_on(
+            sqlx::query("UPDATE notifications SET sent_at = datetime('now') WHERE id = ?")
+                .bind(id)
+                .execute(&self.pool),
+        )?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn notification_kinds(&self, print_request_id: i64) -> Result<Vec<String>, ApplicationError> {
+        let rows: Vec<(String,)> = self.runtime.block_on(
+            sqlx::query_as("SELECT kind FROM notifications WHERE print_request_id = ? ORDER BY id")
+                .bind(print_request_id)
+                .fetch_all(&self.pool),
+        )?;
+        Ok(rows.into_iter().map(|(kind,)| kind).collect())
+    }
+}

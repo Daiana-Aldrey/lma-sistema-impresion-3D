@@ -3,7 +3,7 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
-use crate::api::{self, OperatorForm, Role, StaffUser};
+use crate::api::{self, EmailSenderMode, EmailSettings, OperatorForm, Role, StaffUser};
 
 const MIN_PASSWORD: usize = 8;
 
@@ -61,6 +61,106 @@ pub fn OperatorsPanel() -> impl IntoView {
             }
             .into_any(),
         }}
+        <EmailSettingsCard />
+    }
+}
+
+#[component]
+fn EmailSettingsCard() -> impl IntoView {
+    let settings = RwSignal::new(None::<EmailSettings>);
+    let selected = RwSignal::new(EmailSenderMode::Global);
+    let load_error = RwSignal::new(None::<String>);
+    let save_error = RwSignal::new(None::<String>);
+    let saved = RwSignal::new(false);
+    let sending = RwSignal::new(false);
+
+    spawn_local(async move {
+        match api::get_email_settings().await {
+            Ok(data) => {
+                selected.set(data.sender_mode);
+                settings.set(Some(data));
+            }
+            Err(message) => load_error.set(Some(message)),
+        }
+    });
+
+    let on_submit = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        save_error.set(None);
+        saved.set(false);
+        sending.set(true);
+        let mode = selected.get_untracked();
+
+        spawn_local(async move {
+            match api::update_email_settings(mode).await {
+                Ok(data) => {
+                    selected.set(data.sender_mode);
+                    settings.set(Some(data));
+                    saved.set(true);
+                }
+                Err(message) => save_error.set(Some(message)),
+            }
+            sending.set(false);
+        });
+    };
+
+    view! {
+        <section class="card email-settings">
+            <h2>"Remitente de correos"</h2>
+            <p class="params-help">
+                "Elegí qué dirección aparece como remitente en los avisos de inicio y finalización. \
+                 El aviso de solicitud recibida siempre se envía desde el correo del laboratorio."
+            </p>
+            {move || load_error.get().map(|message| view! { <p class="message error">{message}</p> })}
+            {move || settings.get().map(|data| {
+                let global_label = format!("Correo único del laboratorio ({})", data.global_from);
+                view! {
+                    <form on:submit=on_submit>
+                        <div class="radio-list">
+                            <label class="radio-option">
+                                <input
+                                    type="radio"
+                                    name="email-sender-mode"
+                                    checked=move || selected.get() == EmailSenderMode::Global
+                                    on:change=move |_| {
+                                        selected.set(EmailSenderMode::Global);
+                                        saved.set(false);
+                                    }
+                                />
+                                <span>
+                                    <strong>{global_label}</strong>
+                                    <small>"Todos los correos salen desde la cuenta general configurada en el servidor."</small>
+                                </span>
+                            </label>
+                            <label class="radio-option">
+                                <input
+                                    type="radio"
+                                    name="email-sender-mode"
+                                    checked=move || selected.get() == EmailSenderMode::Operator
+                                    on:change=move |_| {
+                                        selected.set(EmailSenderMode::Operator);
+                                        saved.set(false);
+                                    }
+                                />
+                                <span>
+                                    <strong>"Correo del operador que aprobó la solicitud"</strong>
+                                    <small>"Los avisos de inicio y finalización salen con el email del operador que aprobó el pedido."</small>
+                                </span>
+                            </label>
+                        </div>
+                        {move || save_error.get().map(|message| view! { <p class="message error">{message}</p> })}
+                        {move || saved.get().then(|| view! {
+                            <p class="message success">"Configuración de correos actualizada."</p>
+                        })}
+                        <div class="form-actions">
+                            <button class="button" type="submit" disabled=move || sending.get()>
+                                {move || if sending.get() { "Guardando..." } else { "Guardar configuración" }}
+                            </button>
+                        </div>
+                    </form>
+                }
+            })}
+        </section>
     }
 }
 

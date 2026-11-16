@@ -5,9 +5,10 @@ use sqlx::sqlite::SqliteArguments;
 use sqlx::{AssertSqlSafe, Sqlite};
 
 use super::Database;
+use super::notifications::insert_notification;
 use crate::models::print_request::{
     NewPrintFile, NewPrintRequest, Piece, PrintParameters, PrintRequest, PrintRequestDetail,
-    UpdatedParameters,
+    UpdatedParameters, ticket_code,
 };
 use crate::slicer::gcode_info::estimated_minutes;
 use crate::slicer::stl_file::{FileKey, StlFile};
@@ -228,6 +229,27 @@ impl Database {
                     );
                 }
             }
+
+            let ticket = ticket_code(request_id, &request_row.created_at);
+            let subject = format!("Recibimos tu solicitud {}", ticket);
+            let body = format!(
+                "Hola {}: recibimos tu solicitud de impresión {} ({} archivo/s, {} pieza/s). \
+                 Cuando empecemos a imprimirla y cuando esté lista para retirar te vamos a avisar por este medio.",
+                new_request.name,
+                ticket,
+                file_rows.len(),
+                piece_rows.len(),
+            );
+            insert_notification(
+                &mut transaction,
+                request_id,
+                "recibida",
+                None,
+                &new_request.email,
+                &subject,
+                &body,
+            )
+            .await?;
 
             transaction.commit().await?;
             Ok::<_, sqlx::Error>((request_row, file_rows, piece_rows))

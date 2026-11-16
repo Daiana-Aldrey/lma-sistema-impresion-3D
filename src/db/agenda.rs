@@ -6,6 +6,7 @@ use chrono::{DateTime, NaiveDateTime, Utc};
 use sqlx::SqliteConnection;
 
 use super::Database;
+use super::notifications::{insert_notification, resolve_operator_sender_email};
 use crate::constants::model_constants::TOTAL_MARGIN_MINUTES;
 use crate::models::agenda::{AgendaEntry, Notification};
 use crate::models::lma::{Printer, PrinterStatus, Ticket};
@@ -289,11 +290,18 @@ async fn refresh_request_status(
     connection: &mut SqliteConnection,
     print_request_id: i64,
 ) -> Result<Option<Notification>, ApplicationError> {
-    let (status, name, email, created_at): (String, String, String, String) =
-        sqlx::query_as("SELECT status, name, email, created_at FROM print_requests WHERE id = ?")
-            .bind(print_request_id)
-            .fetch_one(&mut *connection)
-            .await?;
+    let (status, name, email, created_at, approved_by_user_id): (
+        String,
+        String,
+        String,
+        String,
+        Option<i64>,
+    ) = sqlx::query_as(
+        "SELECT status, name, email, created_at, approved_by_user_id FROM print_requests WHERE id = ?",
+    )
+    .bind(print_request_id)
+    .fetch_one(&mut *connection)
+    .await?;
     if status == "pendiente" {
         return Ok(None);
     }
@@ -346,16 +354,16 @@ async fn refresh_request_status(
         ),
         _ => return Ok(None),
     };
-    sqlx::query(
-        "INSERT OR IGNORE INTO notifications (print_request_id, kind, email, subject, body) \
-         VALUES (?, ?, ?, ?, ?)",
+    let sender_email = resolve_operator_sender_email(connection, approved_by_user_id).await?;
+    insert_notification(
+        connection,
+        print_request_id,
+        kind,
+        sender_email.as_deref(),
+        &email,
+        &subject,
+        &body,
     )
-    .bind(print_request_id)
-    .bind(kind)
-    .bind(&email)
-    .bind(&subject)
-    .bind(&body)
-    .execute(&mut *connection)
     .await?;
 
     Ok(Some(Notification { email, subject }))
@@ -394,17 +402,6 @@ async fn release_printer(connection: &mut SqliteConnection, printer_id: i64) -> 
 }
 
 impl Database {
-    /// Solo para los tests: los mails registrados para una solicitud, en orden.
-    #[cfg(test)]
-    pub fn notification_kinds(&self, print_request_id: i64) -> Result<Vec<String>, ApplicationError> {
-        let rows: Vec<(String,)> = self.runtime.block_on(
-            sqlx::query_as("SELECT kind FROM notifications WHERE print_request_id = ? ORDER BY id")
-                .bind(print_request_id)
-                .fetch_all(&self.pool),
-        )?;
-        Ok(rows.into_iter().map(|(kind,)| kind).collect())
-    }
-
     pub fn list_printers(&self) -> Result<Vec<Printer>, ApplicationError> {
         self.runtime.block_on(async {
             let mut connection = self.pool.acquire().await?;
@@ -460,8 +457,13 @@ impl Database {
         })
     }
 
-    /// Aprueba una solicitud pendiente. A partir de ahí sus piezas entran en la agenda.
-    pub fn approve_request(&self, print_request_id: i64) -> Result<(), ApplicationError> {
+    /// Aprueba una solicitud pendiente y registra qué operador/superadmin la aprobó.
+    /// A partir de ahí sus piezas entran en la agenda.
+    pub fn approve_request(
+        &self,
+        print_request_id: i64,
+        approved_by_user_id: Option<i64>,
+    ) -> Result<(), ApplicationError> {
         self.runtime.block_on(async {
             let mut transaction = self.pool.begin().await?;
             let status: Option<(String,)> =
@@ -473,10 +475,14 @@ impl Database {
                 None => Err(ApplicationError::NotFound(format!("la solicitud {}", print_request_id))),
                 Some((status,)) if status != "pendiente" => Err(conflict("la solicitud ya estaba aprobada")),
                 Some(_) => {
-                    sqlx::query("UPDATE print_requests SET status = 'aprobada' WHERE id = ?")
-                        .bind(print_request_id)
-                        .execute(&mut *transaction)
-                        .await?;
+                    sqlx::query(
+                        "UPDATE print_requests SET status = 'aprobada', approved_by_user_id = ? \
+                         WHERE id = ?",
+                    )
+                    .bind(approved_by_user_id)
+                    .bind(print_request_id)
+                    .execute(&mut *transaction)
+                    .await?;
                     transaction.commit().await?;
                     Ok(())
                 }
@@ -828,7 +834,7 @@ mod tests {
             .unwrap();
         let file = FileKey { print_request_id: request.id, file_number: 1 };
         database.save_gcode(file, &format!(";TIME:{}\n", minutes * 60)).unwrap();
-        database.approve_request(request.id).unwrap();
+        database.approve_request(request.id, None).unwrap();
         request.id
     }
 

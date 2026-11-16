@@ -5,9 +5,10 @@ use crate::models::print_request::{NewPrintFile, NewPrintRequest, UpdatedParamet
 use crate::server::http::{Request, file_response, json_response, parse_form};
 use crate::server::multipart::parse_multipart;
 use crate::service::agenda_service;
+use crate::service::email_service::EmailNotifier;
 use crate::slicer::stl_file::{FileKey, StlFile, gcode_file_name, stl_download_name};
 use crate::utils::error::ApplicationError;
-use crate::utils::logger::log_error;
+use crate::utils::logger::{log_error, log_info};
 
 pub(super) const PRINT_REQUEST_PREFIX: &str = "/api/v1/print-requests/";
 
@@ -18,6 +19,7 @@ pub(super) fn create_print_request(
     request: &Request,
     database: &Database,
     slicer_queue: &Sender<FileKey>,
+    email_notifier: &EmailNotifier,
 ) -> Result<String, ApplicationError> {
     let content_type = request
         .headers
@@ -31,6 +33,13 @@ pub(super) fn create_print_request(
 
     let (created, files, pieces) =
         database.create_print_request_with_files(&new_request, &new_files)?;
+
+    log_info(&format!(
+        "Email queued for {}: Recibimos tu solicitud {}",
+        created.email,
+        created.ticket()
+    ));
+    email_notifier.wake();
 
     // El G-code automático es uno por archivo, no por pieza: las copias usan el mismo.
     for file in &files {
@@ -95,9 +104,13 @@ pub(super) fn download_stl(request: &Request, database: &Database) -> Result<Vec
 }
 
 /// Un operador aprueba la solicitud: sus piezas pasan a la agenda como sugerencias.
-pub(super) fn approve_print_request(request: &Request, database: &Database) -> Result<String, ApplicationError> {
+pub(super) fn approve_print_request(
+    request: &Request,
+    database: &Database,
+    approved_by_user_id: i64,
+) -> Result<String, ApplicationError> {
     let id = request_id_from_path(&request.path, "/approve")?;
-    agenda_service::approve_request(database, id)?;
+    agenda_service::approve_request(database, id, Some(approved_by_user_id))?;
     Ok(json_response(200, "{\"message\":\"Solicitud aprobada\"}"))
 }
 
@@ -352,6 +365,7 @@ endsolid t
         let file = database.get_file(file_key(requests[0].id, 1)).unwrap().unwrap();
         assert_eq!(file.file_name, "Pieza.STL");
         assert_eq!(file.size_bytes, TETRAHEDRON.len() as i64);
+        assert_eq!(database.notification_kinds(requests[0].id).unwrap(), vec!["recibida"]);
     }
 
     #[test]

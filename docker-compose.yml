@@ -12,6 +12,12 @@ services:
       ADMIN_EMAIL: ${ADMIN_EMAIL:-lma@fi.uba.ar}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-12345678}
       SESSION_HOURS: ${SESSION_HOURS:-8}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-examplemail@gmail.com}
+      SMTP_TLS: ${SMTP_TLS:-starttls}
       TZ: America/Argentina/Buenos_Aires
     ports:
       - "${APP_PORT:-8080}:8080"

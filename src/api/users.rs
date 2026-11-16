@@ -2,12 +2,14 @@ use std::collections::HashMap;
 
 use crate::config::AuthConfig;
 use crate::db::Database;
+use crate::models::agenda::EmailSenderMode;
 use crate::models::user::{NewOperator, OperatorChanges, Role};
-use crate::server::http::{Request, json_response, parse_form, with_header};
+use crate::server::http::{Request, json_escape, json_response, parse_form, with_header};
 use crate::service::auth_service::{
     SUPERADMIN, authenticate, authorize, change_password, clear_session_cookie_header,
     hash_password, login, logout, session_cookie_header, session_token,
 };
+use crate::service::email_service::EmailNotifier;
 use crate::utils::error::ApplicationError;
 
 pub(super) const OPERATORS_PREFIX: &str = "/api/v1/operators/";
@@ -143,6 +145,47 @@ pub(super) fn set_operator_active(
         .set_operator_active(id, active)?
         .ok_or_else(|| ApplicationError::NotFound(format!("el operador {}", id)))?;
     Ok(json_response(200, &updated.to_json()))
+}
+
+fn email_settings_json(mode: EmailSenderMode, global_from: &str) -> String {
+    format!(
+        "{{\"sender_mode\":\"{}\",\"global_from\":\"{}\"}}",
+        mode.as_str(),
+        json_escape(global_from)
+    )
+}
+
+pub(super) fn get_email_settings(
+    request: &Request,
+    database: &Database,
+    email_notifier: &EmailNotifier,
+) -> Result<String, ApplicationError> {
+    authorize(request, database, SUPERADMIN)?;
+    let mode = database.email_sender_mode()?;
+    Ok(json_response(
+        200,
+        &email_settings_json(mode, email_notifier.global_from()),
+    ))
+}
+
+pub(super) fn update_email_settings(
+    request: &Request,
+    database: &Database,
+    email_notifier: &EmailNotifier,
+) -> Result<String, ApplicationError> {
+    authorize(request, database, SUPERADMIN)?;
+    let form = body_form(request);
+    let raw_mode = form_value(&form, "sender_mode")?;
+    let mode = EmailSenderMode::parse(raw_mode).ok_or_else(|| {
+        ApplicationError::BadRequest(
+            "'sender_mode' tiene que ser 'global' o 'operator'".to_string(),
+        )
+    })?;
+    database.set_email_sender_mode(mode)?;
+    Ok(json_response(
+        200,
+        &email_settings_json(mode, email_notifier.global_from()),
+    ))
 }
 
 fn operator_id_from_path(path: &str, suffix: &str) -> Result<i64, ApplicationError> {
@@ -462,5 +505,223 @@ mod tests {
             "current_password=12345678&new_password=nueva-clave",
         );
         assert_eq!(status(&ok), 200);
+    }
+
+    #[test]
+    fn test_email_settings_require_superadmin_and_toggle_sender_mode() {
+        let database = test_database();
+        let admin_token = superadmin_token(&database);
+        let operator_token = session_for(&database, Role::Operador, "pepe");
+
+        assert_eq!(
+            status(&send(&database, "GET", "/api/v1/email-settings", None, "")),
+            401
+        );
+        assert_eq!(
+            status(&send(
+                &database,
+                "GET",
+                "/api/v1/email-settings",
+                Some(&operator_token),
+                ""
+            )),
+            403
+        );
+        assert_eq!(
+            status(&send(
+                &database,
+                "PATCH",
+                "/api/v1/email-settings",
+                Some(&operator_token),
+                "sender_mode=operator"
+            )),
+            403
+        );
+
+        let initial = send(
+            &database,
+            "GET",
+            "/api/v1/email-settings",
+            Some(&admin_token),
+            "",
+        );
+        assert_eq!(status(&initial), 200);
+        assert!(body_text(&initial).contains("\"sender_mode\":\"global\""));
+        assert!(body_text(&initial).contains("\"global_from\":\"examplemail@gmail.com\""));
+
+        let invalid = send(
+            &database,
+            "PATCH",
+            "/api/v1/email-settings",
+            Some(&admin_token),
+            "sender_mode=otro",
+        );
+        assert_eq!(status(&invalid), 400);
+
+        let updated = send(
+            &database,
+            "PATCH",
+            "/api/v1/email-settings",
+            Some(&admin_token),
+            "sender_mode=operator",
+        );
+        assert_eq!(status(&updated), 200);
+        assert!(body_text(&updated).contains("\"sender_mode\":\"operator\""));
+
+        let fetched = send(
+            &database,
+            "GET",
+            "/api/v1/email-settings",
+            Some(&admin_token),
+            "",
+        );
+        assert!(body_text(&fetched).contains("\"sender_mode\":\"operator\""));
+    }
+
+    #[test]
+    fn test_operator_approval_sets_sender_email_only_in_operator_mode() {
+        use crate::db::test_support::unknown_parameters;
+        use crate::models::print_request::{NewPrintFile, NewPrintRequest};
+        use crate::slicer::stl_file::FileKey;
+
+        let database = test_database();
+        let admin_token = superadmin_token(&database);
+        let pepe_token = session_for(&database, Role::Operador, "pepe");
+        let otro_token = session_for(&database, Role::Operador, "laura");
+
+        let make_request = |name: &str| {
+            let (request, _, _) = database
+                .create_print_request_with_files(
+                    &NewPrintRequest {
+                        name: name.to_string(),
+                        email: "solicitante@fi.uba.ar".to_string(),
+                        description: "Pieza".to_string(),
+                        parameters: unknown_parameters(),
+                    },
+                    &[NewPrintFile {
+                        file_name: "pieza.stl".to_string(),
+                        bytes: b"solid a".to_vec(),
+                        copies: 1,
+                    }],
+                )
+                .unwrap();
+            database
+                .save_gcode(
+                    FileKey {
+                        print_request_id: request.id,
+                        file_number: 1,
+                    },
+                    ";TIME:600\nG28\n",
+                )
+                .unwrap();
+            request.id
+        };
+
+        // 1) Modo global: aunque apruebe pepe, todas las notificaciones quedan con sender_email = None.
+        let req_global = make_request("Global");
+        assert_eq!(
+            status(&send(
+                &database,
+                "POST",
+                &format!("/api/v1/print-requests/{}/approve", req_global),
+                Some(&pepe_token),
+                ""
+            )),
+            200
+        );
+        let entry_global = database
+            .list_agenda("2000-01-01T00:00", "2100-01-01T00:00")
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.print_request_id == req_global)
+            .unwrap()
+            .id;
+        database.confirm_entry(entry_global).unwrap();
+        database.start_entry(entry_global).unwrap();
+        database.finish_entry(entry_global, true).unwrap();
+
+        let pending_global: Vec<_> = database
+            .pending_notifications()
+            .unwrap()
+            .into_iter()
+            .filter(|item| item.print_request_id == req_global)
+            .collect();
+        assert_eq!(pending_global.len(), 3);
+        assert!(pending_global.iter().all(|item| item.sender_email.is_none()));
+
+        // 2) Modo operador: 'recibida' usa None (global), 'inicio' y 'listo' usan el email quien aprobó.
+        assert_eq!(
+            status(&send(
+                &database,
+                "PATCH",
+                "/api/v1/email-settings",
+                Some(&admin_token),
+                "sender_mode=operator"
+            )),
+            200
+        );
+
+        let req_pepe = make_request("Pepe");
+        let req_laura = make_request("Laura");
+        assert_eq!(
+            status(&send(
+                &database,
+                "POST",
+                &format!("/api/v1/print-requests/{}/approve", req_pepe),
+                Some(&pepe_token),
+                ""
+            )),
+            200
+        );
+        assert_eq!(
+            status(&send(
+                &database,
+                "POST",
+                &format!("/api/v1/print-requests/{}/approve", req_laura),
+                Some(&otro_token),
+                ""
+            )),
+            200
+        );
+
+        for req_id in [req_pepe, req_laura] {
+            let entry_id = database
+                .list_agenda("2000-01-01T00:00", "2100-01-01T00:00")
+                .unwrap()
+                .into_iter()
+                .find(|entry| entry.print_request_id == req_id)
+                .unwrap()
+                .id;
+            database.confirm_entry(entry_id).unwrap();
+            database.start_entry(entry_id).unwrap();
+            database.finish_entry(entry_id, true).unwrap();
+        }
+
+        let senders_for = |req_id: i64| -> Vec<(String, Option<String>)> {
+            database
+                .pending_notifications()
+                .unwrap()
+                .into_iter()
+                .filter(|item| item.print_request_id == req_id)
+                .map(|item| (item.kind, item.sender_email))
+                .collect()
+        };
+
+        assert_eq!(
+            senders_for(req_pepe),
+            vec![
+                ("recibida".to_string(), None),
+                ("inicio".to_string(), Some("pepe@fi.uba.ar".to_string())),
+                ("listo".to_string(), Some("pepe@fi.uba.ar".to_string())),
+            ]
+        );
+        assert_eq!(
+            senders_for(req_laura),
+            vec![
+                ("recibida".to_string(), None),
+                ("inicio".to_string(), Some("laura@fi.uba.ar".to_string())),
+                ("listo".to_string(), Some("laura@fi.uba.ar".to_string())),
+            ]
+        );
     }
 }
