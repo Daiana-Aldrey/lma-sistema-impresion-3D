@@ -27,17 +27,70 @@ impl SlicerConfig {
     }
 }
 
-pub fn slice(config: &SlicerConfig, file: FileKey, stl: &[u8]) -> Result<String, String> {
+/// Los parámetros de la solicitud que pisan al perfil al laminar: el ajuste del operador
+/// o, si no hay, lo que pidió el solicitante. `None` deja el valor del perfil.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SlicingParameters {
+    pub layer_height: Option<f64>,
+    pub infill_percent: Option<i64>,
+    pub infill_pattern: Option<String>,
+    pub supports: Option<bool>,
+}
+
+impl SlicingParameters {
+    /// Las opciones de PrusaSlicer. Van después de `--load` para pisar las del perfil.
+    fn arguments(&self) -> Vec<String> {
+        let mut arguments = Vec::new();
+        if let Some(height) = self.layer_height {
+            arguments.extend(["--layer-height".to_string(), height.to_string()]);
+        }
+        if let Some(percent) = self.infill_percent {
+            arguments.extend(["--fill-density".to_string(), format!("{}%", percent)]);
+        }
+        if let Some(pattern) = self.infill_pattern.as_deref().and_then(prusa_fill_pattern) {
+            arguments.extend(["--fill-pattern".to_string(), pattern.to_string()]);
+        }
+        match self.supports {
+            Some(true) => arguments.push("--support-material".to_string()),
+            Some(false) => arguments.push("--no-support-material".to_string()),
+            None => {}
+        }
+        arguments
+    }
+}
+
+/// El nombre en PrusaSlicer de cada patrón del formulario (`INFILL_PATTERNS`).
+fn prusa_fill_pattern(pattern: &str) -> Option<&'static str> {
+    match pattern {
+        "rectilíneo" => Some("rectilinear"),
+        "giroide" => Some("gyroid"),
+        "panal" => Some("honeycomb"),
+        "concéntrico" => Some("concentric"),
+        _ => None,
+    }
+}
+
+pub fn slice(
+    config: &SlicerConfig,
+    file: FileKey,
+    stl: &[u8],
+    parameters: &SlicingParameters,
+) -> Result<String, String> {
     let work_dir = env::temp_dir().join(format!("lma-slicer-{}", file));
 
-    let result = slice_in_dir(config, &work_dir, stl);
+    let result = slice_in_dir(config, &work_dir, stl, parameters);
 
     let _ = fs::remove_dir_all(&work_dir);
 
     result
 }
 
-fn slice_in_dir(config: &SlicerConfig, work_dir: &Path, stl: &[u8]) -> Result<String, String> {
+fn slice_in_dir(
+    config: &SlicerConfig,
+    work_dir: &Path,
+    stl: &[u8],
+    parameters: &SlicingParameters,
+) -> Result<String, String> {
     fs::create_dir_all(work_dir)
         .map_err(|err| format!("no se pudo crear la carpeta temporal: {}", err))?;
 
@@ -51,6 +104,7 @@ fn slice_in_dir(config: &SlicerConfig, work_dir: &Path, stl: &[u8]) -> Result<St
         .arg("--export-gcode")
         .arg("--load")
         .arg(&config.profile_path)
+        .args(parameters.arguments())
         .arg("--output")
         .arg(&gcode_path)
         .arg(&stl_path)
@@ -83,9 +137,14 @@ pub fn start_worker(config: SlicerConfig, database: Arc<Database>) -> Sender<Fil
     sender
 }
 
+/// Lamina con los parámetros vigentes al momento de procesar el archivo: si el operador
+/// los cambió mientras esperaba en la cola, ya se usan los nuevos.
 pub fn process_file(config: &SlicerConfig, database: &Database, file: FileKey) {
-    let stl = match database.get_stl(file) {
-        Ok(Some(stl)) => stl,
+    let stl_and_parameters = database
+        .get_stl(file)
+        .and_then(|stl| Ok(stl.zip(database.get_slicing_parameters(file.print_request_id)?)));
+    let (stl, parameters) = match stl_and_parameters {
+        Ok(Some(found)) => found,
         Ok(None) => {
             log_error(&format!(
                 "File {} does not exist, nothing to slice",
@@ -101,7 +160,7 @@ pub fn process_file(config: &SlicerConfig, database: &Database, file: FileKey) {
 
     log_info(&format!("Slicing file {}...", file));
 
-    let saved = match slice(config, file, &stl) {
+    let saved = match slice(config, file, &stl, &parameters) {
         Ok(gcode) => {
             log_info(&format!("File {} sliced", file));
             database.save_gcode(file, &gcode)
@@ -180,21 +239,65 @@ endsolid tetra
             program: "programa-que-no-existe".to_string(),
             ..test_config()
         };
-        let error = slice(&config, test_file(9001), TETRAHEDRON_STL.as_bytes()).unwrap_err();
+        let error = slice(&config, test_file(9001), TETRAHEDRON_STL.as_bytes(), &SlicingParameters::default()).unwrap_err();
         assert!(error.contains("no se pudo ejecutar"));
     }
 
     #[test]
     #[ignore]
     fn test_slice_generates_gcode() {
-        let gcode = slice(&test_config(), test_file(9002), TETRAHEDRON_STL.as_bytes()).unwrap();
+        let gcode = slice(&test_config(), test_file(9002), TETRAHEDRON_STL.as_bytes(), &SlicingParameters::default()).unwrap();
         assert!(gcode.contains("estimated printing time"));
+    }
+
+    #[test]
+    fn test_parameters_become_prusaslicer_options() {
+        assert!(SlicingParameters::default().arguments().is_empty());
+
+        let parameters = SlicingParameters {
+            layer_height: Some(0.2),
+            infill_percent: Some(30),
+            infill_pattern: Some("panal".to_string()),
+            supports: Some(false),
+        };
+        assert_eq!(
+            parameters.arguments(),
+            [
+                "--layer-height", "0.2", "--fill-density", "30%",
+                "--fill-pattern", "honeycomb", "--no-support-material",
+            ]
+        );
+        assert_eq!(
+            SlicingParameters { supports: Some(true), ..SlicingParameters::default() }.arguments(),
+            ["--support-material"]
+        );
+    }
+
+    /// Los patrones del formulario tienen que tener todos su nombre en PrusaSlicer.
+    #[test]
+    fn test_every_form_pattern_has_a_prusaslicer_name() {
+        for pattern in crate::models::print_request::INFILL_PATTERNS {
+            assert!(prusa_fill_pattern(pattern).is_some(), "{pattern}");
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn test_slice_applies_the_parameters_over_the_profile() {
+        let parameters = SlicingParameters {
+            infill_percent: Some(35),
+            infill_pattern: Some("giroide".to_string()),
+            ..SlicingParameters::default()
+        };
+        let gcode = slice(&test_config(), test_file(9004), TETRAHEDRON_STL.as_bytes(), &parameters).unwrap();
+        assert!(gcode.contains("; fill_density = 35%"));
+        assert!(gcode.contains("; fill_pattern = gyroid"));
     }
 
     #[test]
     #[ignore]
     fn test_slice_rejects_invalid_stl() {
-        let error = slice(&test_config(), test_file(9003), b"esto no es un stl").unwrap_err();
+        let error = slice(&test_config(), test_file(9003), b"esto no es un stl", &SlicingParameters::default()).unwrap_err();
         assert!(error.contains("el slicer falló"));
     }
 }

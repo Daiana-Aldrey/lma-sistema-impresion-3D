@@ -41,13 +41,13 @@ CREATE UNIQUE INDEX one_active_entry_per_piece
     ON agenda_entries (print_request_id, piece_number) WHERE result IS NULL;
 CREATE INDEX agenda_entries_by_start ON agenda_entries (start_at);
 
--- Mails para el solicitante: 'recibida' al cargar la solicitud, 'inicio' cuando empieza
--- a imprimirse la primera pieza, 'listo' cuando están todas y puede pasar a retirar.
--- Quedan registrados acá y sent_at se completa cuando se envían.
+-- Mails para el solicitante: 'inicio' cuando empieza a imprimirse la primera pieza,
+-- 'listo' cuando están todas y puede pasar a retirar. Quedan registrados acá y
+-- sent_at se completa cuando se envían.
 CREATE TABLE notifications (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,
     print_request_id INTEGER NOT NULL REFERENCES print_requests(id),
-    kind             TEXT    NOT NULL CHECK (kind IN ('recibida', 'inicio', 'listo')),
+    kind             TEXT    NOT NULL CHECK (kind IN ('inicio', 'listo')),
     email            TEXT    NOT NULL,
     subject          TEXT    NOT NULL,
     body             TEXT    NOT NULL,

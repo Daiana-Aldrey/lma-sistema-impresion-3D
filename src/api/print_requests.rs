@@ -42,12 +42,7 @@ pub(super) fn create_print_request(
     email_notifier.wake();
 
     // El G-code automático es uno por archivo, no por pieza: las copias usan el mismo.
-    for file in &files {
-        if slicer_queue.send(file.key()).is_err() {
-            log_error("The slicer is not running; the files will be sliced on the next restart");
-            break;
-        }
-    }
+    queue_for_slicing(slicer_queue, files.iter().map(StlFile::key));
 
     // Las piezas entran en la agenda recién cuando un operador aprueba la solicitud.
     Ok(json_response(201, &created.to_json_with_files(&files, &pieces)))
@@ -116,12 +111,28 @@ pub(super) fn approve_print_request(
 
 /// Un operador ajusta los parámetros de impresión (formulario con los mismos campos que
 /// el del solicitante). Devuelve los ajustes guardados.
-pub(super) fn update_print_parameters(request: &Request, database: &Database) -> Result<String, ApplicationError> {
+/// Si cambia algo que usa el slicer, los G-code automáticos se vuelven a generar.
+pub(super) fn update_print_parameters(
+    request: &Request,
+    database: &Database,
+    slicer_queue: &Sender<FileKey>,
+) -> Result<String, ApplicationError> {
     let id = request_id_from_path(&request.path, "/parameters")?;
     let form = parse_form(std::str::from_utf8(&request.body).unwrap_or(""));
     let updated = UpdatedParameters::from_form(&form)?;
-    database.update_print_parameters(id, &updated)?;
+    let to_slice = database.update_print_parameters(id, &updated)?;
+    queue_for_slicing(slicer_queue, to_slice);
     Ok(json_response(200, &format!("{{\"updated\":{}}}", updated.to_json())))
+}
+
+/// Si el slicer no corre, los archivos quedan en 'pending' y se laminan al reiniciar.
+fn queue_for_slicing(slicer_queue: &Sender<FileKey>, files: impl IntoIterator<Item = FileKey>) {
+    for file in files {
+        if slicer_queue.send(file).is_err() {
+            log_error("The slicer is not running; the files will be sliced on the next restart");
+            break;
+        }
+    }
 }
 
 /// Lee "/api/v1/print-requests/{id}{sufijo}".

@@ -59,7 +59,7 @@ pub fn handle_request(
         }
         ("PATCH", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/parameters") => {
             authorize(&request, database, STAFF)
-                .and_then(|_| print_requests::update_print_parameters(&request, database))
+                .and_then(|_| print_requests::update_print_parameters(&request, database, slicer_queue))
                 .map(String::into_bytes)
         }
         ("POST", "/api/v1/auth/login") => {
