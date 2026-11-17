@@ -78,7 +78,6 @@ fn load_operators(operators: RwSignal<Option<Vec<StaffUser>>>, error: RwSignal<O
     });
 }
 
-/// Muestra el operador o, si se lo está editando, su formulario en el mismo lugar.
 #[component]
 fn OperatorCard(
     operator: StaffUser,

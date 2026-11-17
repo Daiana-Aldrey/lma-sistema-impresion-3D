@@ -10,8 +10,6 @@ use std::sync::Arc;
 use crate::server::client::{Client, FileUploadState};
 use crate::utils::error::ApplicationError;
 
-// servicio de escritura de archivos
-
 pub trait StorageWriter: Send + Sync {
     fn write_all_at(&self, buf: &[u8], offset: u64) -> io::Result<()>;
 }
@@ -23,7 +21,6 @@ impl StorageWriter for File {
     }
 }
 
-// creo una nueva instancia de upload 
 pub fn init_upload(
     client: &Client,
     file_id: u64,
@@ -35,7 +32,6 @@ pub fn init_upload(
     let state = FileUploadState::new(file_id, total_size, expected_chunks, writer)?;
     client.set_upload_state(state)
 }
-
 
 pub fn write_chunk(
     client: &Client,
@@ -79,8 +75,6 @@ pub fn write_chunk(
     // end_offset = offset + chunk_data.len()
     // si end_offset se pasa del total del archivo, hay error
 
-    // la verdad es al pedo usar los checked_mul y checked_add para seqs y offsets...
-
     let offset = (seq as u64)
         .checked_mul(chunk_size as u64)
         .ok_or_else(|| ApplicationError::BadRequest("chunk offset overflow".to_string()))?;
@@ -97,7 +91,6 @@ pub fn write_chunk(
         )));
     }
 
-    // chequeo si ya recibí y escribí ese paquete...
     if let Some(already_complete) = state.check_duplicate(seq)? {
         return Ok(already_complete);
     }
@@ -108,7 +101,6 @@ pub fn write_chunk(
     // controlamos que no se haga eso
     state.writer().write_all_at(data, offset)?;
 
-    
     let completed = state.record_chunk(seq)?;
     if completed {
         client.clear_upload_state()?;
@@ -161,7 +153,6 @@ pub(crate) mod tests {
         let storage = Arc::new(MemoryStorage::new(10));
         let client = Client::new(77);
         init_upload(&client, 1, 10, 3, storage.clone()).unwrap();
-
 
         assert!(!write_chunk(&client, 2, b"YZ", 4).unwrap());
 

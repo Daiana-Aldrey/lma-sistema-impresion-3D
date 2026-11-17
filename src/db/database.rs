@@ -5,38 +5,7 @@ use sqlx::SqlitePool;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use tokio::runtime::Runtime;
 
-use crate::print_request::{NewPrintRequest, PrintRequest};
 use crate::utils::error::ApplicationError;
-use crate::slicer::stl_file::StlFile;
-
-type PrintRequestRow = (i64, String, String, String, String);
-fn row_to_print_request(
-    (id, name, email, description, created_at): PrintRequestRow,
-) -> PrintRequest {
-    PrintRequest {
-        id,
-        name,
-        email,
-        description,
-        created_at,
-    }
-}
-
-type StlFileRow = (i64, i64, String, i64, String, String, Option<String>);
-
-fn row_to_stl_file(
-    (id, print_request_id, file_name, size_bytes, created_at, slicing_status, slicing_error): StlFileRow,
-) -> StlFile {
-    StlFile {
-        id,
-        print_request_id,
-        file_name,
-        size_bytes,
-        created_at,
-        slicing_status,
-        slicing_error,
-    }
-}
 
 const MAX_CONNECTIONS: u32 = 5;
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -73,162 +42,6 @@ impl Database {
             .block_on(sqlx::query("SELECT 1").execute(&self.pool))
             .is_ok()
     }
-
-    /// Solo para los tests: en la aplicación una solicitud siempre se crea con su STL
-    /// (ver `create_print_request_with_stl`).
-    #[cfg(test)]
-    pub fn create_print_request(
-        &self,
-        new_request: &NewPrintRequest,
-    ) -> Result<PrintRequest, ApplicationError> {
-        let row: PrintRequestRow = self.runtime.block_on(
-            sqlx::query_as(
-                "INSERT INTO print_requests (name, email, description) VALUES (?, ?, ?) \
-                 RETURNING id, name, email, description, created_at",
-            )
-            .bind(&new_request.name)
-            .bind(&new_request.email)
-            .bind(&new_request.description)
-            .fetch_one(&self.pool),
-        )?;
-        Ok(row_to_print_request(row))
-    }
-
-    pub fn create_print_request_with_stl(
-        &self,
-        new_request: &NewPrintRequest,
-        file_name: &str,
-        bytes: &[u8],
-    ) -> Result<(PrintRequest, StlFile), ApplicationError> {
-        let (request_row, file_row) = self.runtime.block_on(async {
-            let mut transaction = self.pool.begin().await?;
-
-            let request_row: PrintRequestRow = sqlx::query_as(
-                "INSERT INTO print_requests (name, email, description) VALUES (?, ?, ?) \
-                 RETURNING id, name, email, description, created_at",
-            )
-            .bind(&new_request.name)
-            .bind(&new_request.email)
-            .bind(&new_request.description)
-            .fetch_one(&mut *transaction)
-            .await?;
-
-            let file_row: StlFileRow = sqlx::query_as(
-                "INSERT INTO print_files (print_request_id, file_name, stl) VALUES (?, ?, ?) \
-                 RETURNING id, print_request_id, file_name, length(stl), created_at, \
-                 slicing_status, slicing_error",
-            )
-            .bind(request_row.0)
-            .bind(file_name)
-            .bind(bytes)
-            .fetch_one(&mut *transaction)
-            .await?;
-
-            transaction.commit().await?;
-            Ok::<_, sqlx::Error>((request_row, file_row))
-        })?;
-        Ok((row_to_print_request(request_row), row_to_stl_file(file_row)))
-    }
-
-    pub fn list_print_requests(&self) -> Result<Vec<PrintRequest>, ApplicationError> {
-        let rows: Vec<PrintRequestRow> = self.runtime.block_on(
-            sqlx::query_as(
-                "SELECT id, name, email, description, created_at FROM print_requests ORDER BY id DESC",
-            )
-            .fetch_all(&self.pool),
-        )?;
-        Ok(rows.into_iter().map(row_to_print_request).collect())
-    }
-
-    /// Solo para los tests: en la aplicación el STL se guarda junto con la solicitud
-    /// (ver `create_print_request_with_stl`).
-    #[cfg(test)]
-    pub fn save_stl(
-        &self,
-        print_request_id: i64,
-        file_name: &str,
-        bytes: &[u8],
-    ) -> Result<StlFile, ApplicationError> {
-        let row: StlFileRow = self.runtime.block_on(
-            sqlx::query_as(
-                "INSERT INTO print_files (print_request_id, file_name, stl) VALUES (?, ?, ?) \
-                RETURNING id, print_request_id, file_name, length(stl), created_at, \
-                slicing_status, slicing_error",
-            )
-            .bind(print_request_id)
-            .bind(file_name)
-            .bind(bytes)
-            .fetch_one(&self.pool),
-        )?;
-        Ok(row_to_stl_file(row))
-    }
-
-    pub fn get_stl(&self, file_id: i64) -> Result<Option<Vec<u8>>, ApplicationError> {
-        let row: Option<(Vec<u8>,)> = self.runtime.block_on(
-            sqlx::query_as("SELECT stl FROM print_files WHERE id = ?")
-                .bind(file_id)
-                .fetch_optional(&self.pool),
-        )?;
-        Ok(row.map(|(stl,)| stl))
-    }
-
-    pub fn save_gcode(&self, file_id: i64, gcode: &str) -> Result<(), ApplicationError> {
-        self.runtime.block_on(
-            sqlx::query(
-                "UPDATE print_files \
-                    SET gcode = ?, slicing_status = 'done', slicing_error = NULL \
-                    WHERE id = ?",
-            )
-            .bind(gcode)
-            .bind(file_id)
-            .execute(&self.pool),
-        )?;
-        Ok(())
-    }
-
-    pub fn save_slicing_error(&self, file_id: i64, message: &str) -> Result<(), ApplicationError> {
-        self.runtime.block_on(
-            sqlx::query(
-                "UPDATE print_files SET slicing_status = 'error', slicing_error = ? WHERE id = ?",
-            )
-            .bind(message)
-            .bind(file_id)
-            .execute(&self.pool),
-        )?;
-        Ok(())
-    }
-
-    pub fn pending_stl_ids(&self) -> Result<Vec<i64>, ApplicationError> {
-        let rows: Vec<(i64,)> = self.runtime.block_on(
-            sqlx::query_as(
-                "SELECT id FROM print_files WHERE slicing_status = 'pending' ORDER BY id",
-            )
-            .fetch_all(&self.pool),
-        )?;
-        Ok(rows.into_iter().map(|(id,)| id).collect())
-    }
-
-    pub fn get_file(&self, print_request_id: i64) -> Result<Option<StlFile>, ApplicationError> {
-        let row: Option<StlFileRow> = self.runtime.block_on(
-            sqlx::query_as(
-                "SELECT id, print_request_id, file_name, length(stl), created_at, \
-                        slicing_status, slicing_error \
-                 FROM print_files WHERE print_request_id = ?",
-            )
-            .bind(print_request_id)
-            .fetch_optional(&self.pool),
-        )?;
-        Ok(row.map(row_to_stl_file))
-    }
-
-    pub fn get_gcode(&self, file_id: i64) -> Result<Option<String>, ApplicationError> {
-        let row: Option<(Option<String>,)> = self.runtime.block_on(
-            sqlx::query_as("SELECT gcode FROM print_files WHERE id = ?")
-                .bind(file_id)
-                .fetch_optional(&self.pool),
-        )?;
-        Ok(row.and_then(|(gcode,)| gcode))
-    }
 }
 
 #[cfg(test)]
@@ -237,7 +50,21 @@ pub mod test_support {
 
     use super::Database;
     use crate::models::user::{NewOperator, Role, User};
-    use crate::print_request::{NewPrintRequest, PrintRequest};
+    use crate::models::print_request::{NewPrintRequest, PrintParameters, PrintRequest};
+
+    /// Parámetros vacíos marcados como desconocidos, para las solicitudes de prueba.
+    pub fn unknown_parameters() -> PrintParameters {
+        PrintParameters {
+            material: None,
+            layer_height: None,
+            infill_percent: None,
+            infill_pattern: None,
+            supports: None,
+            orientation: None,
+            quality: None,
+            params_unknown: true,
+        }
+    }
 
     pub fn test_database() -> Database {
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -254,6 +81,7 @@ pub mod test_support {
                 name: "Ana".to_string(),
                 email: "ana@fi.uba.ar".to_string(),
                 description: "Engranaje".to_string(),
+                parameters: unknown_parameters(),
             })
             .unwrap()
     }
@@ -277,8 +105,7 @@ pub mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use super::test_support::{create_test_request, test_database};
-    use super::*;
+    use super::test_support::test_database;
 
     #[test]
     fn test_connect_creates_database_and_tables() {
@@ -293,169 +120,5 @@ mod tests {
             )
             .unwrap();
         assert_eq!(tables.len(), 1);
-    }
-
-    #[test]
-    fn test_create_and_list_print_requests() {
-        let database = test_database();
-        let new_request = NewPrintRequest {
-            name: "Ana".to_string(),
-            email: "ana@fi.uba.ar".to_string(),
-            description: "Engranaje".to_string(),
-        };
-
-        let created = database.create_print_request(&new_request).unwrap();
-        assert_eq!(created.name, "Ana");
-        assert!(created.id > 0);
-
-        let list = database.list_print_requests().unwrap();
-        assert_eq!(list, vec![created]);
-    }
-
-    #[test]
-    fn test_create_print_request_with_stl() {
-        let database = test_database();
-        let new_request = NewPrintRequest {
-            name: "Ana".to_string(),
-            email: "ana@fi.uba.ar".to_string(),
-            description: "Engranaje".to_string(),
-        };
-
-        let (request, file) = database
-            .create_print_request_with_stl(&new_request, "pieza.stl", b"solid x")
-            .unwrap();
-        assert_eq!(request.name, "Ana");
-        assert_eq!(file.print_request_id, request.id);
-        assert_eq!(file.size_bytes, 7);
-        assert_eq!(file.slicing_status, "pending");
-        assert_eq!(database.get_file(request.id).unwrap(), Some(file));
-    }
-
-    #[test]
-    fn test_create_print_request_with_stl_is_all_or_nothing() {
-        let database = test_database();
-        database
-            .runtime
-            .block_on(
-                sqlx::query(
-                    "CREATE TRIGGER fail_files BEFORE INSERT ON print_files \
-                     BEGIN SELECT RAISE(ABORT, 'falla de prueba'); END",
-                )
-                .execute(&database.pool),
-            )
-            .unwrap();
-
-        let new_request = NewPrintRequest {
-            name: "Ana".to_string(),
-            email: "ana@fi.uba.ar".to_string(),
-            description: "Engranaje".to_string(),
-        };
-        assert!(
-            database
-                .create_print_request_with_stl(&new_request, "pieza.stl", b"solid x")
-                .is_err()
-        );
-        assert!(database.list_print_requests().unwrap().is_empty());
-    }
-
-    #[test]
-    fn test_save_stl() {
-        let database = test_database();
-        let request = create_test_request(&database);
-
-        let saved = database
-            .save_stl(request.id, "pieza.stl", b"solid x")
-            .unwrap();
-        assert_eq!(saved.print_request_id, request.id);
-        assert_eq!(saved.file_name, "pieza.stl");
-        assert_eq!(saved.size_bytes, 7);
-    }
-
-    #[test]
-    fn test_save_stl_twice_for_same_request_fails() {
-        let database = test_database();
-        let request = create_test_request(&database);
-
-        database
-            .save_stl(request.id, "uno.stl", b"solid uno")
-            .unwrap();
-        assert!(
-            database
-                .save_stl(request.id, "dos.stl", b"solid dos")
-                .is_err()
-        );
-    }
-
-    fn slicing_status(database: &Database, file_id: i64) -> (String, Option<String>) {
-        database
-            .runtime
-            .block_on(
-                sqlx::query_as(
-                    "SELECT slicing_status, slicing_error FROM print_files WHERE id = ?",
-                )
-                .bind(file_id)
-                .fetch_one(&database.pool),
-            )
-            .unwrap()
-    }
-
-    #[test]
-    fn test_slicing_flow() {
-        let database = test_database();
-        let first_request = create_test_request(&database);
-        let second_request = create_test_request(&database);
-        let first = database
-            .save_stl(first_request.id, "uno.stl", b"solid uno")
-            .unwrap();
-        let second = database
-            .save_stl(second_request.id, "dos.stl", b"solid dos")
-            .unwrap();
-
-        assert_eq!(
-            database.pending_stl_ids().unwrap(),
-            vec![first.id, second.id]
-        );
-        assert_eq!(
-            database.get_stl(first.id).unwrap(),
-            Some(b"solid uno".to_vec())
-        );
-        assert_eq!(database.get_stl(9999).unwrap(), None);
-
-        database.save_gcode(first.id, "G1 X10").unwrap();
-        database
-            .save_slicing_error(second.id, "el slicer falló")
-            .unwrap();
-
-        assert!(database.pending_stl_ids().unwrap().is_empty());
-        assert_eq!(
-            slicing_status(&database, first.id),
-            ("done".to_string(), None)
-        );
-        assert_eq!(
-            slicing_status(&database, second.id),
-            ("error".to_string(), Some("el slicer falló".to_string()))
-        );
-    }
-
-    #[test]
-    fn test_get_file_and_gcode() {
-        let database = test_database();
-        let request = create_test_request(&database);
-
-        assert_eq!(database.get_file(request.id).unwrap(), None);
-
-        let saved = database
-            .save_stl(request.id, "pieza.stl", b"solid a")
-            .unwrap();
-        let file = database.get_file(request.id).unwrap().unwrap();
-        assert_eq!(file, saved);
-        assert_eq!(file.slicing_status, "pending");
-        assert_eq!(database.get_gcode(saved.id).unwrap(), None);
-
-        database.save_gcode(saved.id, "G1 X10").unwrap();
-        assert_eq!(
-            database.get_gcode(saved.id).unwrap(),
-            Some("G1 X10".to_string())
-        );
     }
 }

@@ -1,6 +1,6 @@
-use chrono::{DateTime, Duration, NaiveTime, Utc};
+use chrono::{DateTime, Utc};
 
-use crate::models::scheduler::calendar;
+use crate::models::scheduler::calendar::{self, LabHours};
 use crate::models::scheduler::queue::JobRequest;
 use crate::models::scheduler::time_range::TimeRange;
 
@@ -8,7 +8,6 @@ use crate::models::scheduler::time_range::TimeRange;
 pub enum PrinterStatus {
     Available,
     Busy,
-    AwaitingConfirmation,
     Maintenance,
     Offline,
 }
@@ -18,7 +17,6 @@ impl PrinterStatus {
         match self {
             PrinterStatus::Available => "available",
             PrinterStatus::Busy => "busy",
-            PrinterStatus::AwaitingConfirmation => "awaiting_confirmation",
             PrinterStatus::Maintenance => "maintenance",
             PrinterStatus::Offline => "offline",
         }
@@ -28,7 +26,6 @@ impl PrinterStatus {
         match text.trim().to_lowercase().as_str() {
             "available" => Some(PrinterStatus::Available),
             "busy" => Some(PrinterStatus::Busy),
-            "awaiting_confirmation" => Some(PrinterStatus::AwaitingConfirmation),
             "maintenance" => Some(PrinterStatus::Maintenance),
             "offline" => Some(PrinterStatus::Offline),
             _ => None,
@@ -36,41 +33,23 @@ impl PrinterStatus {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
-#[allow(dead_code)]
-pub enum PrinterHealth {
-    Online,
-    Offline,
-    Fault,
-}
-
-#[allow(dead_code)]
 #[derive(Debug)]
 pub struct Printer {
     pub id: i64,
     pub name: String,
     pub status: PrinterStatus,
     pub occupied_slots: Vec<TimeRange>,
-    pub shift_start: NaiveTime,
-    pub shift_end: NaiveTime,
-    pub active_days: [bool; 7],
     pub max_capacity_mm3: Option<u64>,
     pub supported_materials: Vec<String>,
 }
 
-#[allow(dead_code)]
 impl Printer {
     pub fn new(id: i64) -> Self {
-        let mut active_days = [false; 7];
-        active_days[..5].fill(true);
         Self {
             id,
             name: format!("Impresora {id}"),
             status: PrinterStatus::Available,
             occupied_slots: Vec::new(),
-            shift_start: NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
-            shift_end: NaiveTime::from_hms_opt(17, 0, 0).unwrap(),
-            active_days,
             max_capacity_mm3: None,
             supported_materials: vec!["PLA".to_string(), "PETG".to_string()],
         }
@@ -98,8 +77,10 @@ impl Printer {
         capacity_supported && material_supported
     }
 
+    // Acepta trabajos (no está en mantenimiento ni apagada) y el turno no se superpone con
+    // los ocupados. Puede estar ocupada imprimiendo: los turnos se agendan uno detrás de otro.
     pub fn is_available_at(&self, proposed_slot: &TimeRange) -> bool {
-        if self.status != PrinterStatus::Available {
+        if !self.accepts_jobs() {
             return false;
         }
 
@@ -109,19 +90,14 @@ impl Printer {
             .any(|slot| slot.overlaps(proposed_slot))
     }
 
+    // El horario es el del laboratorio, el mismo para todas las impresoras.
     pub fn find_next_slot(
         &self,
         current_time: DateTime<Utc>,
         duration_minutes: u32,
+        hours: &LabHours,
     ) -> Option<TimeRange> {
-        calendar::find_available_slot(
-            current_time,
-            duration_minutes,
-            &self.active_days,
-            self.shift_start,
-            self.shift_end,
-            &self.occupied_slots,
-        )
+        calendar::find_available_slot(current_time, duration_minutes, hours, &self.occupied_slots)
     }
 
     pub fn assign_slot(&mut self, slot: TimeRange) {
@@ -156,28 +132,8 @@ impl Printer {
         {
             self.occupied_slots.remove(position);
         }
-        let is_working = matches!(
-            self.status,
-            PrinterStatus::Busy | PrinterStatus::AwaitingConfirmation
-        );
-        if self.occupied_slots.is_empty() && is_working {
+        if self.occupied_slots.is_empty() && self.status == PrinterStatus::Busy {
             self.status = PrinterStatus::Available;
-        }
-    }
-
-    pub fn check_if_awaiting_confirmation(&mut self, current_time: DateTime<Utc>) {
-        if self.status == PrinterStatus::Busy
-            && let Some(TimeRange::Absolute { end, .. }) = self.occupied_slots.last()
-            && current_time >= *end
-        {
-            self.status = PrinterStatus::AwaitingConfirmation;
-        }
-    }
-
-    pub fn extend_current_slot(&mut self, extra_minutes: u32) {
-        self.status = PrinterStatus::Busy;
-        if let Some(TimeRange::Absolute { end, .. }) = self.occupied_slots.last_mut() {
-            *end += Duration::minutes(i64::from(extra_minutes));
         }
     }
 }
@@ -187,7 +143,7 @@ mod tests {
     use super::*;
     use crate::models::lma::ticket::Ticket;
     use crate::models::scheduler::queue::{JobStatus, Priority};
-    use chrono::TimeZone;
+    use chrono::{Duration, TimeZone};
 
     fn sample_job(capacity: Option<u64>, material: Option<&str>) -> JobRequest {
         let now = Utc.with_ymd_and_hms(2026, 10, 26, 9, 0, 0).unwrap();
@@ -201,9 +157,9 @@ mod tests {
                 None,
                 now,
             ),
+            piece_number: 1,
             priority: Priority::Fiuba,
             duration_minutes: 60,
-            gcode_path: "/tmp/job_1.gcode".to_string(),
             required_capacity_mm3: capacity,
             required_material: material.map(str::to_string),
             status: JobStatus::Pending,
@@ -223,7 +179,6 @@ mod tests {
         for status in [
             PrinterStatus::Available,
             PrinterStatus::Busy,
-            PrinterStatus::AwaitingConfirmation,
             PrinterStatus::Maintenance,
             PrinterStatus::Offline,
         ] {
@@ -264,27 +219,21 @@ mod tests {
     }
 
     #[test]
-    fn printer_assigns_and_extends_slot() {
+    fn busy_printer_is_available_for_a_later_slot_but_not_in_maintenance() {
         let mut printer = Printer::new(1);
         let start = Utc.with_ymd_and_hms(2026, 10, 26, 9, 0, 0).unwrap();
-        let end = Utc.with_ymd_and_hms(2026, 10, 26, 10, 0, 0).unwrap();
-        let slot = TimeRange::Absolute { start, end };
+        let first = TimeRange::Absolute { start, end: start + Duration::hours(1) };
+        let later = TimeRange::Absolute {
+            start: start + Duration::hours(1),
+            end: start + Duration::hours(2),
+        };
 
-        assert!(printer.is_available_at(&slot));
-        printer.assign_slot(slot);
+        printer.assign_slot(first.clone());
         assert_eq!(printer.status, PrinterStatus::Busy);
+        assert!(printer.is_available_at(&later));
+        assert!(!printer.is_available_at(&first));
 
-        printer.check_if_awaiting_confirmation(end);
-        assert_eq!(printer.status, PrinterStatus::AwaitingConfirmation);
-
-        printer.extend_current_slot(30);
-        assert_eq!(printer.status, PrinterStatus::Busy);
-        assert_eq!(
-            printer.occupied_slots.last(),
-            Some(&TimeRange::Absolute {
-                start,
-                end: Utc.with_ymd_and_hms(2026, 10, 26, 10, 30, 0).unwrap(),
-            })
-        );
+        printer.status = PrinterStatus::Maintenance;
+        assert!(!printer.is_available_at(&later));
     }
 }

@@ -131,9 +131,11 @@ fn bad_request(message: &str) -> ApplicationError {
 
 #[cfg(test)]
 pub mod test_support {
+    /// Arma un cuerpo multipart con campos de texto y archivos (nombre del campo,
+    /// nombre del archivo, bytes).
     pub fn multipart_body(
         fields: &[(&str, &str)],
-        file: Option<(&str, &str, &[u8])>,
+        files: &[(&str, &str, &[u8])],
     ) -> (String, Vec<u8>) {
         let boundary = "----LmaTestBoundary";
         let mut body = Vec::new();
@@ -146,7 +148,7 @@ pub mod test_support {
                 .as_bytes(),
             );
         }
-        if let Some((name, file_name, bytes)) = file {
+        for (name, file_name, bytes) in files {
             body.extend_from_slice(
                 format!(
                     "--{}\r\nContent-Disposition: form-data; name=\"{}\"; filename=\"{}\"\r\nContent-Type: application/octet-stream\r\n\r\n",
@@ -172,7 +174,7 @@ mod tests {
         let stl = [0x00, 0xFF, b'\r', b'\n', b'-', b'-', 0x80];
         let (content_type, body) = multipart_body(
             &[("name", "Ana Pérez"), ("description", "línea 1\r\nlínea 2")],
-            Some(("stl", "pieza.stl", &stl)),
+            &[("stl", "pieza.stl", &stl)],
         );
 
         let form = parse_multipart(&content_type, &body).unwrap();
@@ -184,7 +186,7 @@ mod tests {
 
     #[test]
     fn test_parse_empty_form() {
-        let (content_type, body) = multipart_body(&[], None);
+        let (content_type, body) = multipart_body(&[], &[]);
         assert_eq!(
             parse_multipart(&content_type, &body).unwrap(),
             MultipartForm::default()

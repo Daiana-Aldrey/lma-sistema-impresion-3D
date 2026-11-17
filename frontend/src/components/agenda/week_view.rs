@@ -2,14 +2,14 @@
 
 use leptos::prelude::*;
 
-use super::types::{Printer, ScheduledJob};
+use super::types::{AgendaEntry, EntryState, Printer};
 use crate::calendar::CalendarDate;
 
 #[component]
 pub fn WeekView(
     current_date: Signal<CalendarDate>,
     printers: Signal<Vec<Printer>>,
-    jobs: Signal<Vec<ScheduledJob>>,
+    entries: Signal<Vec<AgendaEntry>>,
 ) -> impl IntoView {
     let week_monday = move || current_date.get().monday_of_week();
 
@@ -72,35 +72,42 @@ pub fn WeekView(
 
                                     <div class="space-y-1.5 text-xs">
                                         {move || {
-                                            // En el día de hoy mostramos los trabajos actuales
-                                            if is_today() {
-                                                jobs.get()
-                                                    .iter()
-                                                    .map(|j| {
-                                                        let p_name = printers
-                                                            .get()
-                                                            .iter()
-                                                            .find(|p| p.id == j.printer_id)
-                                                            .map(|p| p.name.clone())
-                                                            .unwrap_or_else(|| "Impresora".to_string());
-                                                        view! {
-                                                            <div class="p-2 bg-white rounded-lg border border-slate-200 shadow-xs">
-                                                                <span class="text-[10px] font-bold text-blue-600">{j.code.clone()}</span>
-                                                                <p class="font-medium text-slate-800 truncate">{j.title.clone()}</p>
-                                                                <span class="text-[10px] text-slate-400">{p_name}</span>
-                                                            </div>
-                                                        }
-                                                    })
-                                                    .collect_view()
-                                                    .into_any()
-                                            } else {
-                                                view! {
+                                            let day = day_date();
+                                            let day_entries: Vec<AgendaEntry> = entries
+                                                .get()
+                                                .into_iter()
+                                                .filter(|entry| entry.date == day && entry.state() != EntryState::Cancelled)
+                                                .collect();
+                                            if day_entries.is_empty() {
+                                                return view! {
                                                     <div class="p-2 bg-white/70 rounded-lg border border-dashed border-slate-200 text-slate-400 text-[11px] text-center">
-                                                        "Sin trabajos"
+                                                        "Sin turnos"
                                                     </div>
                                                 }
-                                                    .into_any()
+                                                    .into_any();
                                             }
+                                            day_entries
+                                                .into_iter()
+                                                .map(|entry| {
+                                                    let printer_name = printers
+                                                        .get()
+                                                        .iter()
+                                                        .find(|p| p.id == entry.printer_id)
+                                                        .map(|p| p.name.clone())
+                                                        .unwrap_or_else(|| "Impresora".to_string());
+                                                    let state = entry.state();
+                                                    view! {
+                                                        <div class=format!("p-2 rounded-lg border-l-4 {}", state.card_classes())>
+                                                            <span class="text-[10px] font-bold">{entry.code.clone()}</span>
+                                                            <p class="font-medium truncate">{entry.file_name.clone()}</p>
+                                                            <span class="text-[10px] opacity-80">
+                                                                {format!("{} · {} · {}", entry.start_time_str(), printer_name, state.label())}
+                                                            </span>
+                                                        </div>
+                                                    }
+                                                })
+                                                .collect_view()
+                                                .into_any()
                                         }}
                                     </div>
                                 </div>

@@ -5,6 +5,11 @@ RUN rustup target add wasm32-unknown-unknown
 
 RUN cargo install trunk --version 0.21.14 --locked
 
+# Trunk descarga wasm-bindgen de GitHub en cada build, y a veces esa descarga falla (504).
+# Si ya está instalado con la misma versión que usa el frontend (frontend/Cargo.lock),
+# Trunk usa ese y no descarga nada. Al actualizar wasm-bindgen, cambiar también esta versión.
+RUN cargo install wasm-bindgen-cli --version 0.2.129 --locked
+
 WORKDIR /frontend
 COPY frontend/ ./
 RUN trunk build --release

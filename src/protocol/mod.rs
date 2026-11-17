@@ -8,7 +8,6 @@ pub use op_upload::OperacionUploadStl;
 use std::net::TcpStream;
 use std::io::{Read, Result, Error, ErrorKind};
 
-
 /*                        HEADER PROTOCOLO
 
 +------------------------------+
@@ -21,10 +20,6 @@ use std::io::{Read, Result, Error, ErrorKind};
 |           PAYLOAD            |
 +------------------------------+
 */
-
-/* El pay */
-
-// FUNCIONES SOPORTADAS
 
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,8 +34,6 @@ pub enum OpCode {
     UploadInfo = 2
 }
 
-
-/// FUNCIÓN PRINCIPAL DEL PROTOCOLO
 /// Recibe el socket, identifica la operación, lee sus datos y la ejecuta.
 pub fn process(stream: &mut TcpStream) -> Result<()> {
 

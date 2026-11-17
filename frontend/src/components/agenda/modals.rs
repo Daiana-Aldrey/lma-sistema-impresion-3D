@@ -1,47 +1,79 @@
-//! Modales interactivos para detalles de trabajo, cambio de estado de impresora,
-//! registro de nueva impresora y asignación de nuevos trabajos.
-
 use leptos::prelude::*;
 
-use super::types::{Printer, ScheduledJob};
+use super::types::{AgendaEntry, EntryState, Printer};
 
-// JOB DETAILS
-
+/// Detalle de un turno, con las acciones que corresponden a su estado:
+/// sugerido → confirmar · confirmado → iniciar · imprimiendo → finalizó bien / falló.
+/// Mientras no empezó se puede mover a otra impresora u horario, o cancelar la pieza.
 #[component]
-pub fn JobDetailModal<FClose, FReassign, FCancel, FComplete>(
-    job: ScheduledJob,
+pub fn EntryDetailModal<FClose, FAction, FMove>(
+    entry: AgendaEntry,
     printers: Vec<Printer>,
     on_close: FClose,
-    on_reassign: FReassign,
-    on_cancel: FCancel,
-    on_complete: FComplete,
+    on_action: FAction,
+    on_move: FMove,
 ) -> impl IntoView
 where
     FClose: Fn() + 'static + Copy,
-    FReassign: Fn(i64, i64) + 'static + Copy,
-    FCancel: Fn(i64) + 'static + Copy,
-    FComplete: Fn(i64) + 'static + Copy,
+    FAction: Fn(i64, &'static str) + 'static + Copy,
+    FMove: Fn(i64, i64, String) + 'static + Copy,
 {
-    let reassign_id = RwSignal::new(job.printer_id);
-    let job_id = job.id;
+    let entry_id = entry.id;
+    let state = entry.state();
+    let move_printer = RwSignal::new(entry.printer_id);
+    let move_date = RwSignal::new(entry.date.iso());
+    let move_time = RwSignal::new(entry.start_time_str());
     let printer_name = printers
         .iter()
-        .find(|p| p.id == job.printer_id)
+        .find(|p| p.id == entry.printer_id)
         .map(|p| p.name.clone())
         .unwrap_or_else(|| "Sin asignar".to_string());
-
-    let time_str = format!(
-        "{} - {} ({}h)",
-        job.start_time_str(),
-        job.end_time_str(),
-        job.duration
+    let schedule = format!(
+        "{} · {} - {} ({})",
+        entry.date.short_label(),
+        entry.start_time_str(),
+        entry.end_time_str(),
+        entry.duration_str()
     );
-
-    let (p_label, p_badge_class) = match job.priority.to_lowercase().as_str() {
-        p if p.contains("urgente") || p.contains("urgent") => ("Urgente", "bg-rose-500/20 text-rose-300 border-rose-500/30"),
-        p if p.contains("alta") || p.contains("high") || p.contains("docente") || p.contains("investiga") || p.contains("uba") => ("Alta", "bg-amber-500/20 text-amber-300 border-amber-500/30"),
-        _ => ("Regular", "bg-emerald-500/20 text-emerald-300 border-emerald-500/30"),
+    let gcode_status = match entry.gcode_source.as_str() {
+        "operador" => ("Se imprime con el G-code del operador", "bg-emerald-100 text-emerald-800 border-emerald-200"),
+        "auto" => ("Se imprime con el G-code automático", "bg-sky-100 text-sky-800 border-sky-200"),
+        _ => ("Todavía se está generando el G-code", "bg-amber-100 text-amber-800 border-amber-200"),
     };
+
+    let button = |label: &'static str, action: &'static str, classes: &'static str, enabled: bool| {
+        view! {
+            <button
+                type="button"
+                disabled=!enabled
+                on:click=move |_| on_action(entry_id, action)
+                class=format!("px-3.5 py-2 rounded-lg text-xs font-semibold transition disabled:opacity-40 disabled:cursor-not-allowed {classes}")
+            >
+                {label}
+            </button>
+        }
+    };
+    const PRIMARY: &str = "bg-fiuba-blue hover:bg-fiuba-celeb text-white shadow-sm";
+    const DANGER: &str = "bg-red-50 hover:bg-red-100 text-red-600 border border-red-200";
+    let actions = match state {
+        EntryState::Suggested => view! {
+            {button("Cancelar pieza", "cancel", DANGER, true)}
+            {button("Confirmar", "confirm", PRIMARY, entry.has_gcode())}
+        }
+        .into_any(),
+        EntryState::Confirmed => view! {
+            {button("Cancelar pieza", "cancel", DANGER, true)}
+            {button("Iniciar impresión", "start", PRIMARY, true)}
+        }
+        .into_any(),
+        EntryState::Printing => view! {
+            {button("Falló", "fail", DANGER, true)}
+            {button("Finalizó bien", "finish", PRIMARY, true)}
+        }
+        .into_any(),
+        _ => view! { <span class="text-xs text-slate-500">"Este intento ya terminó."</span> }.into_any(),
+    };
+    let movable = matches!(state, EntryState::Suggested | EntryState::Confirmed);
 
     view! {
         <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
@@ -49,146 +81,167 @@ where
                 class="bg-white rounded-2xl max-w-lg w-full shadow-2xl overflow-hidden border border-slate-100"
                 on:click=move |e| e.stop_propagation()
             >
-                // Encabezado del modal
                 <div class="bg-slate-900 text-white p-5 flex items-start justify-between">
                     <div>
                         <div class="flex items-center gap-2 mb-1.5">
                             <span class="px-2.5 py-0.5 rounded text-[10px] font-extrabold uppercase tracking-wider bg-fiuba-blue text-white">
-                                {job.code.clone()}
+                                {entry.code.clone()}
                             </span>
-                            <span class=format!("px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider border {}", p_badge_class)>
-                                {p_label}
+                            <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider border border-white/30">
+                                {state.label()}
                             </span>
                         </div>
-                        <h3 class="text-xl font-bold text-white">{job.title.clone()}</h3>
+                        <h3 class="text-xl font-bold text-white">{entry.file_name.clone()}</h3>
                     </div>
-                    <button
-                        on:click=move |_| on_close()
-                        class="text-slate-400 hover:text-white transition p-1"
-                    >
+                    <button on:click=move |_| on_close() class="text-slate-400 hover:text-white transition p-1">
                         <i class="fa-solid fa-xmark text-xl"></i>
                     </button>
                 </div>
 
-                // Contenido del modal
                 <div class="p-6 space-y-4 text-sm">
-                    // Grilla de información
                     <div class="grid grid-cols-2 gap-4 bg-slate-50 p-4 rounded-xl border border-slate-200">
                         <div>
                             <span class="text-xs text-slate-400 block font-medium">"Solicitante"</span>
-                            <span class="font-semibold text-slate-800">{job.requester.clone()}</span>
+                            <span class="font-semibold text-slate-800">{entry.requester.clone()}</span>
+                            <span class="text-[10px] text-slate-500 block">{entry.priority_label()}</span>
                         </div>
                         <div>
                             <span class="text-xs text-slate-400 block font-medium">"Email de contacto"</span>
-                            <span class="font-semibold text-slate-800 truncate block">{job.email.clone()}</span>
+                            <span class="font-semibold text-slate-800 truncate block">{entry.email.clone()}</span>
                         </div>
                         <div>
-                            <span class="text-xs text-slate-400 block font-medium">"Impresora Asignada"</span>
+                            <span class="text-xs text-slate-400 block font-medium">"Impresora"</span>
                             <span class="font-semibold text-fiuba-blue">{printer_name}</span>
                         </div>
                         <div>
-                            <span class="text-xs text-slate-400 block font-medium">"Horario Programado"</span>
-                            <span class="font-semibold text-slate-800">{time_str}</span>
+                            <span class="text-xs text-slate-400 block font-medium">"Horario"</span>
+                            <span class="font-semibold text-slate-800">{schedule}</span>
                         </div>
                     </div>
 
-                    // Reasignar Impresora
-                    <div class="space-y-1">
-                        <label class="block text-xs font-bold text-slate-600 uppercase">
-                            "Cambiar Impresora Asignada"
-                        </label>
-                        <div class="flex gap-2">
-                            <select
-                                class="flex-1 px-3 py-2 border border-slate-300 rounded-lg text-xs font-medium focus:ring-2 focus:ring-fiuba-blue bg-white"
-                                on:change=move |ev| {
-                                    if let Ok(val) = event_target_value(&ev).parse::<i64>() {
-                                        reassign_id.set(val);
+                    <span class=format!("inline-flex px-2.5 py-1 text-[11px] font-bold rounded-md border {}", gcode_status.1)>
+                        {gcode_status.0}
+                    </span>
+                    {(state == EntryState::Confirmed).then(|| view! {
+                        <p class="text-xs text-slate-500">
+                            {format!(
+                                "Arranca sola a las {}. Si la ponés antes, tocá Iniciar impresión.",
+                                entry.start_time_str()
+                            )}
+                        </p>
+                    })}
+                    {(entry.gcode_source == "auto" && state == EntryState::Suggested).then(|| view! {
+                        <p class="text-xs text-slate-500">
+                            "Si preferís usar tu propio G-code, subilo desde la pestaña Solicitudes antes de confirmar."
+                        </p>
+                    })}
+
+                    {movable.then(|| view! {
+                        <div class="space-y-1">
+                            <label class="block text-xs font-bold text-slate-600 uppercase">"Mover turno"</label>
+                            <div class="flex flex-wrap gap-2">
+                                <select
+                                    class="flex-1 min-w-[8rem] px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white"
+                                    on:change=move |ev| {
+                                        if let Ok(value) = event_target_value(&ev).parse::<i64>() {
+                                            move_printer.set(value);
+                                        }
                                     }
-                                }
-                            >
-                                {printers
-                                    .iter()
-                                    .map(|p| {
-                                        let is_sel = p.id == job.printer_id;
-                                        view! {
-                                            <option value=p.id selected=is_sel>
+                                >
+                                    {printers
+                                        .iter()
+                                        .map(|p| view! {
+                                            <option value=p.id selected=p.id == move_printer.get_untracked()>
                                                 {p.name.clone()}
                                             </option>
-                                        }
-                                    })
-                                    .collect_view()}
-                            </select>
-                            <button
-                                on:click=move |_| on_reassign(job_id, reassign_id.get())
-                                class="px-3 py-2 bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold rounded-lg transition"
-                            >
-                                "Reasignar"
-                            </button>
-                        </div>
-                    </div>
-
-                    // Detalles de Archivo & Slicing
-                    <div class="space-y-2">
-                        <h4 class="text-xs font-bold text-slate-500 uppercase tracking-wider">
-                            "Archivos y Laminación (G-Code)"
-                        </h4>
-                        <div class="flex items-center justify-between p-3 rounded-xl border border-slate-200 bg-white shadow-sm">
-                            <div class="flex items-center space-x-3">
-                                <div class="w-8 h-8 rounded-lg bg-blue-50 text-fiuba-blue flex items-center justify-center font-bold">
-                                    <i class="fa-solid fa-file-code"></i>
-                                </div>
-                                <div>
-                                    <p class="font-medium text-slate-800 text-xs">{job.gcode_name.clone()}</p>
-                                    <p class="text-[10px] text-slate-400">"Laminado con PrusaSlicer • Capa 0.2mm"</p>
-                                </div>
+                                        })
+                                        .collect_view()}
+                                </select>
+                                <input type="date" class="px-2 py-2 border border-slate-300 rounded-lg text-xs" bind:value=move_date />
+                                <input type="time" step="300" class="px-2 py-2 border border-slate-300 rounded-lg text-xs" bind:value=move_time />
+                                <button
+                                    type="button"
+                                    on:click=move |_| on_move(
+                                        entry_id,
+                                        move_printer.get(),
+                                        format!("{}T{}", move_date.get(), move_time.get()),
+                                    )
+                                    class="px-3 py-2 bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold rounded-lg transition"
+                                >
+                                    "Mover"
+                                </button>
                             </div>
-                            <span class="px-2.5 py-1 bg-emerald-100 text-emerald-800 text-[10px] font-bold rounded-md flex items-center gap-1 border border-emerald-200">
-                                <i class="fa-solid fa-check"></i>
-                                "G-code Listo"
-                            </span>
                         </div>
-                    </div>
-
-                    // Observaciones
-                    <div>
-                        <span class="text-xs text-slate-400 block font-medium mb-1">
-                            "Descripción / Notas del Ticket"
-                        </span>
-                        <p class="text-xs text-slate-600 bg-slate-50 p-3 rounded-lg border border-slate-200 italic">
-                            {format!("\"{}\"", job.desc)}
-                        </p>
-                    </div>
+                    })}
                 </div>
 
-                // Acciones de pie de página
-                <div class="bg-slate-50 px-6 py-4 border-t border-slate-200 flex items-center justify-between">
+                <div class="bg-slate-50 px-6 py-4 border-t border-slate-200 flex items-center justify-between gap-2">
                     <button
-                        on:click=move |_| on_cancel(job_id)
-                        class="px-3.5 py-2 bg-red-50 hover:bg-red-100 text-red-600 rounded-lg text-xs font-semibold border border-red-200 transition"
+                        on:click=move |_| on_close()
+                        class="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-lg text-xs font-semibold transition"
                     >
-                        "Cancelar Trabajo"
+                        "Cerrar"
                     </button>
-                    <div class="flex items-center space-x-2">
-                        <button
-                            on:click=move |_| on_close()
-                            class="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-lg text-xs font-semibold transition"
-                        >
-                            "Cerrar"
-                        </button>
-                        <button
-                            on:click=move |_| on_complete(job_id)
-                            class="px-4 py-2 bg-fiuba-blue hover:bg-fiuba-celeb text-white rounded-lg text-xs font-semibold transition shadow-sm"
-                        >
-                            "Completar Impresión"
-                        </button>
-                    </div>
+                    <div class="flex items-center gap-2">{actions}</div>
                 </div>
             </div>
         </div>
     }
 }
 
-// GESTIÓN DE ESTADO DE IMPRESORA
+/// Se muestra cuando el operador mueve un turno a una hora en la que no hay nadie en el
+/// laboratorio para ponerlo a imprimir. Aceptar lo mueve igual; Rechazar lo deja como estaba.
+#[component]
+pub fn OutsideHoursModal<FReject, FAccept>(
+    /// Inicio pedido, "AAAA-MM-DDTHH:MM".
+    start: String,
+    on_reject: FReject,
+    on_accept: FAccept,
+) -> impl IntoView
+where
+    FReject: Fn() + 'static + Copy,
+    FAccept: Fn() + 'static + Clone,
+{
+    let when = start.replace('T', " a las ");
+    view! {
+        <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[60] flex items-center justify-center p-4">
+            <div
+                class="bg-white rounded-2xl max-w-md w-full shadow-2xl overflow-hidden border border-slate-100"
+                role="alertdialog"
+                aria-labelledby="outside-hours-title"
+                on:click=move |e| e.stop_propagation()
+            >
+                <div class="p-6 space-y-2">
+                    <h3 id="outside-hours-title" class="text-lg font-bold text-slate-900">
+                        "Comienzo de impresión fuera de horario laboral"
+                    </h3>
+                    <p class="text-sm text-slate-600">
+                        {format!(
+                            "El turno arrancaría el {when}, fuera del horario del laboratorio. \
+                             ¿Querés moverlo igual?"
+                        )}
+                    </p>
+                </div>
+                <div class="bg-slate-50 px-6 py-4 border-t border-slate-200 flex justify-end gap-2">
+                    <button
+                        type="button"
+                        on:click=move |_| on_reject()
+                        class="px-4 py-2 bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 rounded-lg text-xs font-semibold transition"
+                    >
+                        "Rechazar"
+                    </button>
+                    <button
+                        type="button"
+                        on:click=move |_| on_accept()
+                        class="px-4 py-2 bg-fiuba-blue hover:bg-fiuba-celeb text-white shadow-sm rounded-lg text-xs font-semibold transition"
+                    >
+                        "Aceptar"
+                    </button>
+                </div>
+            </div>
+        </div>
+    }
+}
 
 #[component]
 pub fn PrinterStatusModal<FClose, FSave, FDelete>(
@@ -235,7 +288,6 @@ where
                             "Seleccionar Nuevo Estado"
                         </label>
                         <div class="space-y-2">
-                            // Disponible
                             <label class="flex items-center p-3 rounded-xl border border-slate-200 hover:bg-slate-50 cursor-pointer transition">
                                 <input
                                     type="radio"
@@ -251,23 +303,6 @@ where
                                 </span>
                             </label>
 
-                            // En Ejecución
-                            <label class="flex items-center p-3 rounded-xl border border-slate-200 hover:bg-slate-50 cursor-pointer transition">
-                                <input
-                                    type="radio"
-                                    name="printer-status-opt"
-                                    value="busy"
-                                    checked=move || selected_status.get() == "busy"
-                                    on:change=move |_| selected_status.set("busy".to_string())
-                                    class="text-blue-600 focus:ring-blue-500"
-                                />
-                                <span class="ml-3 flex items-center gap-2 text-sm font-semibold text-slate-800">
-                                    <span class="w-2.5 h-2.5 rounded-full bg-blue-500"></span>
-                                    "En Ejecución (Busy)"
-                                </span>
-                            </label>
-
-                            // Mantenimiento
                             <label class="flex items-center p-3 rounded-xl border border-slate-200 hover:bg-slate-50 cursor-pointer transition">
                                 <input
                                     type="radio"
@@ -283,7 +318,6 @@ where
                                 </span>
                             </label>
 
-                            // Offline
                             <label class="flex items-center p-3 rounded-xl border border-slate-200 hover:bg-slate-50 cursor-pointer transition">
                                 <input
                                     type="radio"
@@ -335,8 +369,6 @@ where
         </div>
     }
 }
-
-//  AGREGAR NUEVA IMPRESORA
 
 #[component]
 pub fn NewPrinterModal<FClose, FCreate>(
@@ -421,216 +453,6 @@ where
                             class="px-4 py-2 bg-fiuba-blue hover:bg-fiuba-celeb text-white rounded-lg text-xs font-semibold transition shadow-sm"
                         >
                             "Crear Impresora"
-                        </button>
-                    </div>
-                </form>
-            </div>
-        </div>
-    }
-}
-
-// =========================================================================
-// MODAL 4: ASIGNAR NUEVO TRABAJO (NEW JOB MODAL)
-// =========================================================================
-
-#[derive(Debug, Clone)]
-pub struct NewJobFormData {
-    pub code: String,
-    pub title: String,
-    pub requester: String,
-    pub email: String,
-    pub printer_id: i64,
-    pub start_time: String,
-    pub duration: f64,
-    pub priority: String,
-}
-
-#[component]
-pub fn NewJobModal<FClose, FSubmit>(
-    printers: Vec<Printer>,
-    on_close: FClose,
-    on_submit_job: FSubmit,
-) -> impl IntoView
-where
-    FClose: Fn() + 'static + Copy,
-    FSubmit: Fn(NewJobFormData) + 'static + Copy,
-{
-    let code = RwSignal::new("LMA-188".to_string());
-    let title = RwSignal::new(String::new());
-    let requester = RwSignal::new(String::new());
-    let email = RwSignal::new(String::new());
-    let printer_id = RwSignal::new(printers.first().map(|p| p.id).unwrap_or(1));
-    let start_time = RwSignal::new("12:00".to_string());
-    let duration_str = RwSignal::new("2.0".to_string());
-    let priority = RwSignal::new("Regular".to_string());
-
-    let on_submit = move |ev: leptos::ev::SubmitEvent| {
-        ev.prevent_default();
-        let dur = duration_str.get().parse::<f64>().unwrap_or(2.0);
-        on_submit_job(NewJobFormData {
-            code: code.get(),
-            title: title.get(),
-            requester: requester.get(),
-            email: email.get(),
-            printer_id: printer_id.get(),
-            start_time: start_time.get(),
-            duration: dur,
-            priority: priority.get(),
-        });
-    };
-
-    view! {
-        <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-            <div
-                class="bg-white rounded-2xl max-w-lg w-full shadow-2xl overflow-hidden border border-slate-100"
-                on:click=move |e| e.stop_propagation()
-            >
-                <div class="bg-slate-900 text-white p-5 flex items-center justify-between">
-                    <h3 class="text-lg font-bold text-white flex items-center gap-2">
-                        <i class="fa-solid fa-calendar-plus text-emerald-400"></i>
-                        "Asignar Trabajo de Impresión"
-                    </h3>
-                    <button
-                        on:click=move |_| on_close()
-                        class="text-slate-400 hover:text-white transition"
-                    >
-                        <i class="fa-solid fa-xmark text-xl"></i>
-                    </button>
-                </div>
-
-                <form on:submit=on_submit class="p-6 space-y-4">
-                    <div class="grid grid-cols-2 gap-3">
-                        <div>
-                            <label class="block text-xs font-bold text-slate-700 uppercase mb-1">
-                                "Código / Ticket ID"
-                            </label>
-                            <input
-                                type="text"
-                                required
-                                bind:value=code
-                                class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-fiuba-blue"
-                            />
-                        </div>
-                        <div>
-                            <label class="block text-xs font-bold text-slate-700 uppercase mb-1">
-                                "Nombre de la Pieza"
-                            </label>
-                            <input
-                                type="text"
-                                required
-                                placeholder="Ej: Engranaje Helicoidal"
-                                bind:value=title
-                                class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-fiuba-blue"
-                            />
-                        </div>
-                    </div>
-
-                    <div class="grid grid-cols-2 gap-3">
-                        <div>
-                            <label class="block text-xs font-bold text-slate-700 uppercase mb-1">
-                                "Solicitante"
-                            </label>
-                            <input
-                                type="text"
-                                required
-                                placeholder="Ing. Carlos Pérez"
-                                bind:value=requester
-                                class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-fiuba-blue"
-                            />
-                        </div>
-                        <div>
-                            <label class="block text-xs font-bold text-slate-700 uppercase mb-1">
-                                "Email"
-                            </label>
-                            <input
-                                type="email"
-                                required
-                                placeholder="cperez@fi.uba.ar"
-                                bind:value=email
-                                class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-fiuba-blue"
-                            />
-                        </div>
-                    </div>
-
-                    <div class="grid grid-cols-3 gap-3">
-                        <div>
-                            <label class="block text-xs font-bold text-slate-700 uppercase mb-1">
-                                "Impresora"
-                            </label>
-                            <select
-                                class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-fiuba-blue bg-white"
-                                on:change=move |ev| {
-                                    if let Ok(val) = event_target_value(&ev).parse::<i64>() {
-                                        printer_id.set(val);
-                                    }
-                                }
-                            >
-                                {printers
-                                    .iter()
-                                    .map(|p| {
-                                        view! {
-                                            <option value=p.id>
-                                                {p.name.clone()}
-                                            </option>
-                                        }
-                                    })
-                                    .collect_view()}
-                            </select>
-                        </div>
-                        <div>
-                            <label class="block text-xs font-bold text-slate-700 uppercase mb-1">
-                                "Hora Inicio"
-                            </label>
-                            <input
-                                type="time"
-                                required
-                                bind:value=start_time
-                                class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-fiuba-blue"
-                            />
-                        </div>
-                        <div>
-                            <label class="block text-xs font-bold text-slate-700 uppercase mb-1">
-                                "Duración (hs)"
-                            </label>
-                            <input
-                                type="number"
-                                step="0.5"
-                                min="0.5"
-                                max="10"
-                                required
-                                bind:value=duration_str
-                                class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-fiuba-blue"
-                            />
-                        </div>
-                    </div>
-
-                    <div>
-                        <label class="block text-xs font-bold text-slate-700 uppercase mb-1">
-                            "Prioridad"
-                        </label>
-                        <select
-                            class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-fiuba-blue bg-white"
-                            on:change=move |ev| priority.set(event_target_value(&ev))
-                        >
-                            <option value="Regular" selected=move || priority.get() == "Regular">"Regular (Verde)"</option>
-                            <option value="Alta" selected=move || priority.get() == "Alta">"Alta (Amarillo)"</option>
-                            <option value="Urgente" selected=move || priority.get() == "Urgente">"Urgente (Rojo)"</option>
-                        </select>
-                    </div>
-
-                    <div class="flex justify-end space-x-2 pt-2">
-                        <button
-                            type="button"
-                            on:click=move |_| on_close()
-                            class="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-lg text-xs font-semibold transition"
-                        >
-                            "Cancelar"
-                        </button>
-                        <button
-                            type="submit"
-                            class="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold transition shadow-sm"
-                        >
-                            "Programar Trabajo"
                         </button>
                     </div>
                 </form>

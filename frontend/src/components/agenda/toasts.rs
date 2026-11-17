@@ -1,5 +1,3 @@
-//! Sistema de notificaciones flotantes.
-
 use leptos::prelude::*;
 
 use super::types::{ToastKind, ToastNotification};

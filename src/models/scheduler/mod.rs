@@ -5,5 +5,7 @@ pub mod queue;
 pub mod scheduler;
 pub mod time_range;
 
+pub use calendar::LabHours;
 pub use queue::{JobRequest, JobStatus, Priority};
-pub use scheduler::{Scheduler, SchedulerError};
+pub use scheduler::{ScheduledJob, Scheduler, SchedulerError, slot_bounds};
+pub use time_range::TimeRange;
