@@ -27,7 +27,9 @@ body {
 .topbar {
   position: sticky;
   top: 0;
-  z-index: 10;
+  /* Por encima de lo sticky de la agenda (hasta z-30) y por debajo de la consola (z-40)
+     y los modales y avisos (z-50 y más). */
+  z-index: 35;
   background: rgba(255, 255, 255, 0.92);
   backdrop-filter: blur(8px);
   border-bottom: 4px solid var(--fiuba-blue);
