@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::path::Path;
@@ -6,6 +7,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
 use std::thread;
 
+use crate::config::lookup_env;
 use crate::db::Database;
 use crate::slicer::stl_file::FileKey;
 use crate::utils::{log_error, log_info};
@@ -16,10 +18,19 @@ pub struct SlicerConfig {
 }
 
 impl SlicerConfig {
+    #[allow(dead_code)]
     pub fn load_from_environment_variables() -> Self {
-        let program = env::var("SLICER_PROGRAM").unwrap_or_else(|_| "prusa-slicer".to_string());
+        Self::from_lookup(|name| env::var(name).ok())
+    }
+
+    pub fn load_from_dotenv(dotenv: &HashMap<String, String>) -> Self {
+        Self::from_lookup(|name| lookup_env(dotenv, name))
+    }
+
+    fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
+        let program = get("SLICER_PROGRAM").unwrap_or_else(|| "prusa-slicer".to_string());
         let profile_path =
-            env::var("SLICER_PROFILE").unwrap_or_else(|_| "slicer/config.ini".to_string());
+            get("SLICER_PROFILE").unwrap_or_else(|| "slicer/config.ini".to_string());
         SlicerConfig {
             program,
             profile_path,

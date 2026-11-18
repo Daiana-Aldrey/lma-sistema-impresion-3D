@@ -25,8 +25,13 @@ fn main() -> Result<(), ApplicationError> {
 
     log_info("Initializing LMA Server Application..");
 
-    let configuration = ServerConfiguration::load_from_environment_variables();
-    let auth_config = AuthConfig::load_from_environment_variables();
+    let dotenv = config::load_dotenv();
+    if !dotenv.is_empty() {
+        log_info("Loaded configuration from .env");
+    }
+
+    let configuration = ServerConfiguration::load_from_dotenv(&dotenv);
+    let auth_config = AuthConfig::load_from_dotenv(&dotenv);
     let server_address = configuration.get_address();
     let static_dir = configuration.static_dir.clone();
     log_info(&format!("Serving the web page from {}", static_dir.display()));
@@ -43,9 +48,9 @@ fn main() -> Result<(), ApplicationError> {
         err
     })?;
 
-    let slicer_config = SlicerConfig::load_from_environment_variables();
+    let slicer_config = SlicerConfig::load_from_dotenv(&dotenv);
     let slicer_queue = slicer::start_worker(slicer_config, Arc::clone(&database));
-    let email_config = EmailConfig::load_from_environment_variables();
+    let email_config = EmailConfig::load_from_dotenv(&dotenv);
     let email_notifier = email_service::start_worker(email_config, Arc::clone(&database));
 
     match database.pending_stl_keys() {

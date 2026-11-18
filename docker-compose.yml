@@ -16,7 +16,7 @@ services:
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
-      SMTP_FROM: ${SMTP_FROM:-examplemail@gmail.com}
+      SMTP_FROM: ${SMTP_FROM:-lma@fi.uba.ar}
       SMTP_TLS: ${SMTP_TLS:-starttls}
       TZ: America/Argentina/Buenos_Aires
     ports:

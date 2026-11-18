@@ -1,5 +1,55 @@
+use std::collections::HashMap;
 use std::env;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// Lee un archivo .env sin modificar las variables del proceso.
+pub fn load_dotenv_file(path: &Path) -> HashMap<String, String> {
+    let Ok(content) = fs::read_to_string(path) else {
+        return HashMap::new();
+    };
+    parse_dotenv(&content)
+}
+
+pub fn load_dotenv() -> HashMap<String, String> {
+    load_dotenv_file(Path::new(".env"))
+}
+
+pub fn parse_dotenv(content: &str) -> HashMap<String, String> {
+    let mut values = HashMap::new();
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.strip_prefix("export ").map(str::trim_start).unwrap_or(line);
+        let Some((raw_key, raw_value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = raw_key.trim();
+        if key.is_empty() {
+            continue;
+        }
+        let value = unquote_env_value(raw_value.trim());
+        values.insert(key.to_string(), value);
+    }
+    values
+}
+
+fn unquote_env_value(value: &str) -> String {
+    if value.len() >= 2
+        && ((value.starts_with('"') && value.ends_with('"'))
+            || (value.starts_with('\'') && value.ends_with('\'')))
+    {
+        return value[1..value.len() - 1].to_string();
+    }
+    value.to_string()
+}
+
+/// Busca primero en las variables de entorno del proceso y, si no está, en el `.env`.
+pub fn lookup_env(dotenv: &HashMap<String, String>, name: &str) -> Option<String> {
+    env::var(name).ok().or_else(|| dotenv.get(name).cloned())
+}
 
 #[derive(Debug)]
 pub struct ServerConfiguration {
@@ -10,18 +60,27 @@ pub struct ServerConfiguration {
 }
 
 impl ServerConfiguration {
+    #[cfg(test)]
     pub fn load_from_environment_variables() -> Self {
-        let host = env::var("HOST").unwrap_or_else(|_| "0.0.0.0".to_string());
+        Self::from_lookup(|name| env::var(name).ok())
+    }
 
-        let port = env::var("PORT")
-            .unwrap_or_else(|_| "8080".to_string())
+    pub fn load_from_dotenv(dotenv: &HashMap<String, String>) -> Self {
+        Self::from_lookup(|name| lookup_env(dotenv, name))
+    }
+
+    fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
+        let host = get("HOST").unwrap_or_else(|| "0.0.0.0".to_string());
+
+        let port = get("PORT")
+            .unwrap_or_else(|| "8080".to_string())
             .parse::<u16>()
             .unwrap_or(8080);
 
         let database_url =
-            env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite://lma.db".to_string());
+            get("DATABASE_URL").unwrap_or_else(|| "sqlite://lma.db".to_string());
 
-        let static_dir = env::var("STATIC_DIR").unwrap_or_else(|_| "frontend/dist".to_string());
+        let static_dir = get("STATIC_DIR").unwrap_or_else(|| "frontend/dist".to_string());
 
         ServerConfiguration {
             host,
@@ -48,14 +107,23 @@ pub struct AuthConfig {
 }
 
 impl AuthConfig {
+    #[cfg(test)]
     pub fn load_from_environment_variables() -> Self {
+        Self::from_lookup(|name| env::var(name).ok())
+    }
+
+    pub fn load_from_dotenv(dotenv: &HashMap<String, String>) -> Self {
+        Self::from_lookup(|name| lookup_env(dotenv, name))
+    }
+
+    fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
         let admin_username =
-            env::var("ADMIN_USERNAME").unwrap_or_else(|_| "LMAFIUBA".to_string());
+            get("ADMIN_USERNAME").unwrap_or_else(|| "LMAFIUBA".to_string());
         let admin_email =
-            env::var("ADMIN_EMAIL").unwrap_or_else(|_| "lma@fi.uba.ar".to_string());
+            get("ADMIN_EMAIL").unwrap_or_else(|| "lma@fi.uba.ar".to_string());
         let admin_password =
-            env::var("ADMIN_PASSWORD").unwrap_or_else(|_| DEFAULT_ADMIN_PASSWORD.to_string());
-        let session_hours = parse_session_hours(env::var("SESSION_HOURS").ok());
+            get("ADMIN_PASSWORD").unwrap_or_else(|| DEFAULT_ADMIN_PASSWORD.to_string());
+        let session_hours = parse_session_hours(get("SESSION_HOURS"));
 
         AuthConfig {
             admin_username,
@@ -78,7 +146,8 @@ fn parse_session_hours(value: Option<String>) -> i64 {
 }
 
 const DEFAULT_SMTP_PORT: u16 = 587;
-const DEFAULT_EMAIL_FROM: &str = "examplemail@gmail.com";
+/// Correo único obligatorio del laboratorio para el modo global y los avisos de recepción.
+pub const LAB_EMAIL_FROM: &str = "lma@fi.uba.ar";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SmtpTlsMode {
@@ -89,6 +158,7 @@ pub enum SmtpTlsMode {
 
 /// Configuración para el envío de correos por SMTP. Si `smtp_host` es `None`, el envío
 /// real queda deshabilitado y las notificaciones solo quedan registradas en la base.
+/// Si `smtp_host` es `"mock"`, el servidor levanta un SMTP de juguete local para pruebas/demos.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmailConfig {
     pub smtp_host: Option<String>,
@@ -100,13 +170,22 @@ pub struct EmailConfig {
 }
 
 impl EmailConfig {
+    #[cfg(test)]
     pub fn load_from_environment_variables() -> Self {
-        let smtp_host = optional_env("SMTP_HOST");
-        let smtp_port = parse_smtp_port(env::var("SMTP_PORT").ok());
-        let smtp_user = optional_env("SMTP_USER");
-        let smtp_password = optional_env("SMTP_PASSWORD");
-        let from_address = optional_env("SMTP_FROM").unwrap_or_else(|| DEFAULT_EMAIL_FROM.to_string());
-        let smtp_tls = parse_smtp_tls(env::var("SMTP_TLS").ok());
+        Self::from_lookup(|name| env::var(name).ok())
+    }
+
+    pub fn load_from_dotenv(dotenv: &HashMap<String, String>) -> Self {
+        Self::from_lookup(|name| lookup_env(dotenv, name))
+    }
+
+    fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
+        let smtp_host = optional_value(get("SMTP_HOST"));
+        let smtp_port = parse_smtp_port(get("SMTP_PORT"));
+        let smtp_user = optional_value(get("SMTP_USER"));
+        let smtp_password = optional_value(get("SMTP_PASSWORD"));
+        let from_address = LAB_EMAIL_FROM.to_string();
+        let smtp_tls = parse_smtp_tls(get("SMTP_TLS"));
 
         EmailConfig {
             smtp_host,
@@ -117,13 +196,18 @@ impl EmailConfig {
             smtp_tls,
         }
     }
+
+    pub fn is_mock(&self) -> bool {
+        self.smtp_host
+            .as_deref()
+            .is_some_and(|host| host.trim().eq_ignore_ascii_case("mock"))
+    }
 }
 
-fn optional_env(name: &str) -> Option<String> {
-    env::var(name)
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
+fn optional_value(value: Option<String>) -> Option<String> {
+    value
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
 }
 
 fn parse_smtp_port(value: Option<String>) -> u16 {
@@ -175,7 +259,7 @@ mod tests {
     #[test]
     fn test_default_email_config() {
         let config = EmailConfig::load_from_environment_variables();
-        assert_eq!(config.from_address, "examplemail@gmail.com");
+        assert_eq!(config.from_address, "lma@fi.uba.ar");
         assert_eq!(config.smtp_port, 587);
         assert_eq!(config.smtp_tls, SmtpTlsMode::StartTls);
     }
@@ -203,5 +287,44 @@ mod tests {
             static_dir: PathBuf::from("frontend/dist"),
         };
         assert_eq!(config.get_address(), "127.0.0.1:3000")
+    }
+
+    #[test]
+    fn test_parse_dotenv_and_email_mock() {
+        let dotenv = parse_dotenv(
+            r#"
+            # comentario
+            SMTP_HOST=mock
+            export SMTP_FROM="otro@fi.uba.ar"
+            EMPTY=
+            MALFORMED_LINE
+            PORT='9090'
+            "#,
+        );
+        assert_eq!(dotenv.get("SMTP_HOST").map(String::as_str), Some("mock"));
+        assert_eq!(
+            dotenv.get("SMTP_FROM").map(String::as_str),
+            Some("otro@fi.uba.ar")
+        );
+        assert_eq!(dotenv.get("EMPTY").map(String::as_str), Some(""));
+        assert_eq!(dotenv.get("PORT").map(String::as_str), Some("9090"));
+        assert!(!dotenv.contains_key("MALFORMED_LINE"));
+
+        let email = EmailConfig::load_from_dotenv(&dotenv);
+        assert!(email.is_mock());
+        assert_eq!(email.from_address, "lma@fi.uba.ar");
+
+        let server = ServerConfiguration::load_from_dotenv(&dotenv);
+        assert_eq!(server.port, 9090);
+    }
+
+    #[test]
+    fn test_is_mock_case_insensitive() {
+        let mut config = EmailConfig::load_from_environment_variables();
+        assert!(!config.is_mock());
+        config.smtp_host = Some("MOCK".to_string());
+        assert!(config.is_mock());
+        config.smtp_host = Some("smtp.fi.uba.ar".to_string());
+        assert!(!config.is_mock());
     }
 }

@@ -118,3 +118,45 @@ pub struct PendingNotification {
     pub subject: String,
     pub body: String,
 }
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct NotificationRecord {
+    pub id: i64,
+    pub print_request_id: i64,
+    pub ticket: String,
+    pub requester: String,
+    pub kind: String,
+    pub sender_email: Option<String>,
+    pub email: String,
+    pub subject: String,
+    pub body: String,
+    pub created_at: String,
+    pub sent_at: Option<String>,
+}
+
+impl NotificationRecord {
+    pub fn to_json(&self, global_from: &str) -> String {
+        let from = self.sender_email.as_deref().unwrap_or(global_from);
+        let sent_at = self
+            .sent_at
+            .as_ref()
+            .map_or_else(|| "null".to_string(), |ts| format!("\"{}\"", json_escape(ts)));
+        format!(
+            "{{\"id\":{},\"print_request_id\":{},\"ticket\":\"{}\",\"requester\":\"{}\",\
+             \"kind\":\"{}\",\"from\":\"{}\",\"is_operator_sender\":{},\"to\":\"{}\",\
+             \"subject\":\"{}\",\"body\":\"{}\",\"created_at\":\"{}\",\"sent_at\":{}}}",
+            self.id,
+            self.print_request_id,
+            json_escape(&self.ticket),
+            json_escape(&self.requester),
+            json_escape(&self.kind),
+            json_escape(from),
+            self.sender_email.is_some(),
+            json_escape(&self.email),
+            json_escape(&self.subject),
+            json_escape(&self.body),
+            json_escape(&self.created_at),
+            sent_at,
+        )
+    }
+}
