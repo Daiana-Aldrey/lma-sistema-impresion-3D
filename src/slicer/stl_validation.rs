@@ -1,15 +1,12 @@
 //! Validación de archivos de modelos 3D para el sistema de gestión de impresoras LMA.
-//! Valida los archivos que suben los solicitantes: 
-//! tamaño, nombre, extensión y geometría. También mide la pieza (caja delimitadora
-//! en mm) para que el planificador pueda verificar si cabe en la cama de una impresora.
+//! Valida los archivos que suben los solicitantes:
+//! tamaño, nombre, extensión y geometría.
 
 use std::cmp::Ordering;
 use std::io::Cursor;
 use stl_io::IndexedMesh;
 
 const MAX_FILENAME_LENGTH: usize = 255;
-const STL_EXTENSION: &str = ".stl";
-const OBJ_EXTENSION: &str = ".obj";
 const HEADER_SIZE: usize = 80;
 const TRIANGLE_COUNT_SIZE: usize = 4;
 const BYTES_PER_TRIANGLE: u64 = 50;
@@ -29,6 +26,20 @@ impl ModelFormat {
             ModelFormat::Obj => "obj",
         }
     }
+
+    pub fn content_type(self) -> &'static str {
+        match self {
+            ModelFormat::Stl => "model/stl",
+            ModelFormat::Obj => "model/obj",
+        }
+    }
+
+    pub fn from_file_name(file_name: &str) -> Option<Self> {
+        let (_, extension) = file_name.rsplit_once('.')?;
+        [ModelFormat::Stl, ModelFormat::Obj]
+            .into_iter()
+            .find(|format| extension.eq_ignore_ascii_case(format.extension()))
+    }
 }
 
 /// Metadatos sobre un archivo de modelo validado. Las medidas están en mm, redondeadas a 2 decimales.
@@ -40,31 +51,6 @@ pub struct StlMetadata {
     pub width: f64,
     pub depth: f64,
     pub height: f64,
-}
-
-/// Volumen útil de la cama de una impresora, en mm.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct BuildVolume {
-    pub width: f64,
-    pub depth: f64,
-    pub height: f64,
-}
-
-impl StlMetadata {
-    /// Si la pieza cabe en el volumen dado, en cualquier orientación
-    pub fn fits_in(&self, volume: &BuildVolume) -> bool {
-        let mut piece = [self.width, self.depth, self.height];
-        let mut bed = [volume.width, volume.depth, volume.height];
-        piece.sort_by(f64::total_cmp);
-        bed.sort_by(f64::total_cmp);
-        piece.iter().zip(bed.iter()).all(|(p, b)| p <= b)
-    }
-
-    /// Si al menos uno de los volúmenes puede contener la pieza. Si ninguno puede, la solicitud
-    /// debe pasar a revisión manual en lugar de programarse automáticamente.
-    pub fn fits_any(&self, volumes: &[BuildVolume]) -> bool {
-        volumes.iter().any(|volume| self.fits_in(volume))
-    }
 }
 
 /// Enum para los errores de validación del modelo.
@@ -93,22 +79,6 @@ impl std::fmt::Display for StlError {
             StlError::NoTriangles => write!(f, "El archivo no contiene triángulos"),
             StlError::InvalidCoordinates => write!(f, "El modelo tiene coordenadas inválidas"),
             StlError::NoVolume => write!(f, "El modelo tiene una dimensión igual a cero"),
-        }
-    }
-}
-
-impl StlError {
-    /// Códgio de errores HTTP correspondientes a cada error.
-    pub fn http_code(&self) -> u16 {
-        match self {
-            StlError::InvalidName | StlError::IncorrectExtension | StlError::EmptyFile => 400,
-
-            StlError::FileTooLarge => 413,
-
-            StlError::InvalidStl
-            | StlError::NoTriangles
-            | StlError::InvalidCoordinates
-            | StlError::NoVolume => 422,
         }
     }
 }
@@ -161,20 +131,10 @@ pub fn validate_stl(
     }
 
     let name = clean_name(file_name)?;
-    let lower_name = name.to_lowercase();
-
-    // Un archivo llamado solo ".stl" or ".obj" no tiene nombre.
-    if lower_name == STL_EXTENSION || lower_name == OBJ_EXTENSION {
+    let format = ModelFormat::from_file_name(&name).ok_or(StlError::IncorrectExtension)?;
+    if name.len() == format.extension().len() + 1 {
         return Err(StlError::InvalidName);
     }
-
-    let format = if lower_name.ends_with(STL_EXTENSION) {
-        ModelFormat::Stl
-    } else if lower_name.ends_with(OBJ_EXTENSION) {
-        ModelFormat::Obj
-    } else {
-        return Err(StlError::IncorrectExtension);
-    };
 
     let bounds = match format {
         ModelFormat::Stl => stl_bounds(bytes)?,
@@ -691,67 +651,5 @@ mod tests {
             validate_stl("piece.obj", &obj_box(10.0, 10.0, 0.0), LIMIT),
             Err(StlError::NoVolume)
         );
-    }
-
-    // ---------- printer bed ----------
-
-    // Made-up volumes, only for these tests (the real ones are loaded per printer).
-    const SMALL_BED: BuildVolume = BuildVolume { width: 290.0, depth: 220.0, height: 250.0 };
-    const BIG_BED: BuildVolume = BuildVolume { width: 300.0, depth: 240.0, height: 250.0 };
-
-    fn metadata_of(width: f64, depth: f64, height: f64) -> StlMetadata {
-        StlMetadata {
-            name: "piece.stl".to_string(),
-            format: ModelFormat::Stl,
-            file_size_bytes: 1,
-            width,
-            depth,
-            height,
-        }
-    }
-
-    #[test]
-    fn piece_that_fits_one_bed_but_not_the_other() {
-        let piece = metadata_of(295.0, 230.0, 10.0);
-
-        assert!(!piece.fits_in(&SMALL_BED));
-        assert!(piece.fits_in(&BIG_BED));
-        assert!(piece.fits_any(&[SMALL_BED, BIG_BED]));
-    }
-
-    #[test]
-    fn piece_that_fits_only_when_turned() {
-        // 280 mm deep does not fit the 220 mm depth as it is, but it does lying along the width.
-        let piece = metadata_of(10.0, 280.0, 100.0);
-
-        assert!(piece.fits_in(&SMALL_BED));
-    }
-
-    #[test]
-    fn piece_too_big_for_every_bed_needs_review() {
-        let piece = metadata_of(400.0, 400.0, 400.0);
-
-        assert!(!piece.fits_any(&[SMALL_BED, BIG_BED]));
-        assert!(!piece.fits_any(&[]));
-    }
-
-    // ---------- HTTP status codes ----------
-
-    #[test]
-    fn each_error_has_its_http_code() {
-        let expected = [
-            (StlError::InvalidName, 400),
-            (StlError::IncorrectExtension, 400),
-            (StlError::EmptyFile, 400),
-            (StlError::FileTooLarge, 413),
-            (StlError::InvalidStl, 422),
-            (StlError::NoTriangles, 422),
-            (StlError::InvalidCoordinates, 422),
-            (StlError::NoVolume, 422),
-        ];
-
-        for (error, code) in expected {
-            assert_eq!(error.http_code(), code);
-        }
     }
 }

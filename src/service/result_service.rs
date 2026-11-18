@@ -70,8 +70,8 @@ mod tests {
             outcome,
             notes: None,
             reprint_of: None,
-            scheduled_start: Some(chrono::Utc::now()),
-            scheduled_end: Some(chrono::Utc::now()),
+            scheduled_start: Some(time(9, 0)),
+            scheduled_end: Some(time(10, 0)),
         }
     }
 

@@ -7,7 +7,8 @@ use std::sync::mpsc::{self, Sender};
 use std::thread;
 
 use crate::db::Database;
-use crate::slicer::stl_file::FileKey;
+use crate::slicer::stl_file::{FileKey, model_format};
+use crate::slicer::stl_validation::ModelFormat;
 use crate::utils::{log_error, log_info};
 
 pub struct SlicerConfig {
@@ -27,25 +28,25 @@ impl SlicerConfig {
     }
 }
 
-pub fn slice(config: &SlicerConfig, file: FileKey, stl: &[u8], extension: &str) -> Result<String, String> {
+pub fn slice(config: &SlicerConfig, file: FileKey, model: &[u8], format: ModelFormat) -> Result<String, String> {
     let work_dir = env::temp_dir().join(format!("lma-slicer-{}", file));
 
-    let result = slice_in_dir(config, &work_dir, stl, extension);
+    let result = slice_in_dir(config, &work_dir, model, format);
 
     let _ = fs::remove_dir_all(&work_dir);
 
     result
 }
 
-fn slice_in_dir(config: &SlicerConfig, work_dir: &Path, stl: &[u8], extension: &str) -> Result<String, String> {
+fn slice_in_dir(config: &SlicerConfig, work_dir: &Path, model: &[u8], format: ModelFormat) -> Result<String, String> {
     fs::create_dir_all(work_dir)
         .map_err(|err| format!("no se pudo crear la carpeta temporal: {}", err))?;
 
-    let model_path = work_dir.join(format!("model.{}", extension));
+    let model_path = work_dir.join(format!("model.{}", format.extension()));
     let gcode_path = work_dir.join("model.gcode");
 
-    fs::write(&model_path, stl)
-        .map_err(|err| format!("no se pudo escribir el STL temporal: {}", err))?;
+    fs::write(&model_path, model)
+        .map_err(|err| format!("no se pudo escribir el modelo temporal: {}", err))?;
 
     let output = Command::new(&config.program)
         .arg("--export-gcode")
@@ -84,24 +85,17 @@ pub fn start_worker(config: SlicerConfig, database: Arc<Database>) -> Sender<Fil
 }
 
 pub fn process_file(config: &SlicerConfig, database: &Database, file: FileKey) {
-    // Buscamos tanto los bytes del archivo como la metadata para sacar el nombre
-    let (stl, file_info) = match (database.get_stl(file), database.get_file(file)) {
-        (Ok(Some(stl)), Ok(Some(info))) => (stl, info),
+    let (model, file_info) = match (database.get_stl(file), database.get_file(file)) {
+        (Ok(Some(model)), Ok(Some(info))) => (model, info),
         _ => {
             log_error(&format!("File {} does not exist, nothing to slice", file));
             return;
         }
     };
 
-    // Extraemos la extensión del nombre original (por defecto "stl" si no tiene)
-    let extension = file_info.file_name.rsplit_once('.')
-        .map(|(_, ext)| ext.to_lowercase())
-        .unwrap_or_else(|| "stl".to_string());
-
     log_info(&format!("Slicing file {}...", file));
 
-    // Le pasamos la extensión a slice!
-    let saved = match slice(config, file, &stl, &extension) {
+    let saved = match slice(config, file, &model, model_format(&file_info.file_name)) {
         Ok(gcode) => {
             log_info(&format!("File {} sliced", file));
             database.save_gcode(file, &gcode)
@@ -180,24 +174,29 @@ endsolid tetra
             program: "programa-que-no-existe".to_string(),
             ..test_config()
         };
-        // Agregado "stl"
-        let error = slice(&config, test_file(9001), TETRAHEDRON_STL.as_bytes(), "stl").unwrap_err();
+        let error = slice(&config, test_file(9001), TETRAHEDRON_STL.as_bytes(), ModelFormat::Stl).unwrap_err();
         assert!(error.contains("no se pudo ejecutar"));
     }
 
     #[test]
     #[ignore]
     fn test_slice_generates_gcode() {
-        // Agregado "stl"
-        let gcode = slice(&test_config(), test_file(9002), TETRAHEDRON_STL.as_bytes(), "stl").unwrap();
+        let gcode = slice(&test_config(), test_file(9002), TETRAHEDRON_STL.as_bytes(), ModelFormat::Stl).unwrap();
+        assert!(gcode.contains("estimated printing time"));
+    }
+
+    #[test]
+    #[ignore]
+    fn test_slice_generates_gcode_from_obj() {
+        let obj = b"v 0 0 0\nv 20 0 0\nv 0 20 0\nv 0 0 20\nf 1 3 2\nf 1 2 4\nf 1 4 3\nf 2 3 4\n";
+        let gcode = slice(&test_config(), test_file(9004), obj, ModelFormat::Obj).unwrap();
         assert!(gcode.contains("estimated printing time"));
     }
 
     #[test]
     #[ignore]
     fn test_slice_rejects_invalid_stl() {
-        // Agregado "stl"
-        let error = slice(&test_config(), test_file(9003), b"esto no es un stl", "stl").unwrap_err();
+        let error = slice(&test_config(), test_file(9003), b"esto no es un stl", ModelFormat::Stl).unwrap_err();
         assert!(error.contains("el slicer falló"));
     }
 }
