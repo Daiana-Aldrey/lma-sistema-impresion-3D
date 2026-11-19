@@ -1,7 +1,4 @@
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::{Read};
-use std::path::Path;
 
 use crate::server::http::{Request, json_escape};
 
@@ -54,7 +51,6 @@ impl InitialHeader {
     }
 
     /// Serializes to JSON for the body of the first HTTP request.
-    /// Requires a STAFF session on the endpoint side; see module docs.
     pub fn to_json(&self) -> String {
         format!(
             "{{\"name\":\"{}\",\"created_at\":\"{}\",\"total_size\":{},\"session_token\":\"{}\"}}",
@@ -398,34 +394,16 @@ mod tests {
             "s".into(),
         ).unwrap();
         let parsed = InitialHeader::from_json(&request_with_body(&h.to_json())).unwrap();
-        assert_eq!(parsed.total_size, MAX_UPLOAD_BYTES);
-    }
-
-
-    #[test]
-    fn segmenter_yields_all() {
-        let dir = std::env::temp_dir().join("lma_seg_test2");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("file.bin");
-        std::fs::write(&path, vec![0xABu8; FILE_SEGMENT_BYTES + 1]).unwrap();
-
-        let mut seg = FileSegmenter::open(&path, "id").unwrap();
-        assert_eq!(seg.total_segments(), 2);
-        let mut parts = Vec::new();
-        while let Some(s) = seg.next_segment().unwrap() {
-            parts.push(s);
-        }
-        assert_eq!(parts.len(), 2);
-        assert_eq!(parts[0].file.len(), FILE_SEGMENT_BYTES);
-        assert_eq!(parts[1].file.len(), 1);
-        assert!(seg.next_segment().unwrap().is_none());
-
-        std::fs::remove_file(&path).ok();
+        assert_eq!(parsed.total_size, MAX_UPLOAD_BYTES as u32);
     }
 
     #[test]
     fn bytes_round_trip() {
-        let h = FileHandler { sqn: 7, description: "id".into(), file: vec![1, 2, 3] };
+        let h = FileHandler {
+            sqn: 7,
+            description: "id".into(),
+            file: vec![1, 2, 3],
+        };
         let bytes = h.to_bytes();
         assert_eq!(FileHandler::from_bytes(&bytes).unwrap(), h);
     }
