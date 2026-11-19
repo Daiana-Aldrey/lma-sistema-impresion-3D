@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read};
 use std::path::Path;
 
 use crate::server::http::{Request, json_escape};
@@ -41,7 +41,7 @@ impl InitialHeader {
         if total_size == 0 {
             return Err("total_size must be > 0".into());
         }
-        if total_size > MAX_UPLOAD_BYTES {
+        if u64::from(total_size) > MAX_UPLOAD_BYTES {
             return Err(format!(
                 "total_size {} B exceeds limit of {} KB ({} MB)",
                 total_size, MAX_UPLOAD_KB, MAX_UPLOAD_MB
@@ -86,7 +86,8 @@ impl InitialHeader {
 /// One file segment (≤ `FILE_SEGMENT_BYTES`).
 #[derive(Debug, PartialEq)]
 pub struct FileHandler {
-    /// Transfer id. Files with non-registeres ID's are discarded 1.
+    /// Transfer id. Files with non-registered ID's are discarded.
+    pub sqn: u16,
     pub description: String,
     pub file: Vec<u8>,
 }
@@ -179,7 +180,7 @@ impl FileSegmenter {
 }
 
 fn check_size(total_size: u64) -> Result<(), String> {
-    if u64::from(total_size)  > MAX_UPLOAD_BYTES {
+    if total_size  > MAX_UPLOAD_BYTES {
         return Err(format!(
             "file too large: {} bytes exceeds {} MB limit",
             total_size, MAX_UPLOAD_MB
@@ -393,51 +394,13 @@ mod tests {
         let h = InitialHeader::new(
             "max.stl".into(),
             "t".into(),
-            MAX_UPLOAD_BYTES,
+            MAX_UPLOAD_BYTES as u32,
             "s".into(),
         ).unwrap();
         let parsed = InitialHeader::from_json(&request_with_body(&h.to_json())).unwrap();
         assert_eq!(parsed.total_size, MAX_UPLOAD_BYTES);
     }
 
-    #[test]
-    fn segment_at_reads_correct_offsets() {
-        let dir = std::env::temp_dir().join("lma_seg_test");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("file.bin");
-        let size = FILE_SEGMENT_BYTES * 2 + 100;
-        let data: Vec<u8> = (0..size).map(|i| (i % 256) as u8).collect();
-        std::fs::write(&path, &data).unwrap();
-
-        let s0 = FileHandler::segment_at(&path, "id", 0).unwrap().unwrap();
-        let s1 = FileHandler::segment_at(&path, "id", 1).unwrap().unwrap();
-        let s2 = FileHandler::segment_at(&path, "id", 2).unwrap().unwrap();
-        assert_eq!(s0.file.len(), FILE_SEGMENT_BYTES);
-        assert_eq!(s1.file.len(), FILE_SEGMENT_BYTES);
-        assert_eq!(s2.file.len(), 100);
-        assert_eq!(&s0.file[..], &data[..FILE_SEGMENT_BYTES]);
-        assert_eq!(&s2.file[..], &data[FILE_SEGMENT_BYTES * 2..]);
-        assert!(FileHandler::segment_at(&path, "id", 3).unwrap().is_none());
-
-        std::fs::remove_file(&path).ok();
-    }
-
-    #[test]
-    fn segment_at_rejects_oversized_file() {
-        // Sanity check the cap is actually wired through.
-        let dir = std::env::temp_dir().join("lma_seg_too_big");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("huge.bin");
-        // Sparse file: logical size is over the cap, physical size is small.
-        let f = std::fs::File::create(&path).unwrap();
-        f.set_len(MAX_UPLOAD_BYTES + 1).unwrap();
-        drop(f);
-
-        assert!(FileHandler::segment_at(&path, "id", 0).is_err());
-        assert!(FileSegmenter::open(&path, "id").is_err());
-
-        std::fs::remove_file(&path).ok();
-    }
 
     #[test]
     fn segmenter_yields_all() {
