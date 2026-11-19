@@ -1,6 +1,7 @@
 pub mod trait_op;
 pub mod op_upload;
 pub mod logger;
+pub mod file_protocol;
 
 pub use trait_op::Operacion;
 pub use op_upload::OperacionUploadStl;

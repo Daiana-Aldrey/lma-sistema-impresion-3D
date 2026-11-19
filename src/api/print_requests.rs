@@ -72,7 +72,7 @@ pub(super) fn download_gcode(request: &Request, database: &Database) -> Result<V
         ApplicationError::InternalServerError(format!("file {} is done but has no G-code", key))
     })?;
 
-    Ok(file_or_range_response(
+    Ok(file_response(
         "text/plain; charset=utf-8",
         &gcode_file_name(&file.file_name),
         gcode.as_bytes(),
@@ -87,7 +87,7 @@ pub(super) fn download_stl(request: &Request, database: &Database) -> Result<Vec
         ApplicationError::InternalServerError(format!("file {} has no STL", key))
     })?;
 
-    Ok(file_or_range_response(
+    Ok(file_response(
         "model/stl",
         &stl_download_name(&file.file_name),
         &stl,
