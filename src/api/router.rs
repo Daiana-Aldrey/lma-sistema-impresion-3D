@@ -1,6 +1,6 @@
 use std::path::Path;
 use std::sync::mpsc::Sender;
-
+use crate::api::file_upload::{self, UploadRegistry, UPLOAD_PREFIX};
 use super::agenda::{handle_agenda_request, is_agenda_path};
 use super::print_requests::{self, PRINT_REQUEST_PREFIX};
 use super::users::{self, OPERATORS_PREFIX};
@@ -21,6 +21,7 @@ pub fn handle_request(
     slicer_queue: &Sender<FileKey>,
     auth_config: &AuthConfig,
     static_dir: &Path,
+    uploads: &UploadRegistry,
 ) -> Vec<u8> {
     let request = match Request::parse(raw_request) {
         Ok(request) => request,
@@ -71,10 +72,10 @@ pub fn handle_request(
         ("PATCH", "/api/v1/auth/password") => {
             users::update_own_password(&request, database).map(String::into_bytes)
         }
-        ("GET", "/api/v1/operators") => {
+        ("GET", OPERATORS_PREFIX) => {
             users::list_operators(&request, database).map(String::into_bytes)
         }
-        ("POST", "/api/v1/operators") => {
+        ("POST",OPERATORS_PREFIX) => {
             users::create_operator(&request, database).map(String::into_bytes)
         }
         ("PATCH", path) if path.starts_with(OPERATORS_PREFIX) && path.ends_with("/active") => {
@@ -82,6 +83,25 @@ pub fn handle_request(
         }
         ("PATCH", path) if path.starts_with(OPERATORS_PREFIX) => {
             users::update_operator(&request, database).map(String::into_bytes)
+        }
+        ("POST", "/api/v1/uploads") => {
+            file_upload::create_upload(&request, uploads).map(String::into_bytes)
+        }
+        ("PUT", path) if path.starts_with(UPLOAD_PREFIX) && path.contains("/chunks/") => {
+             file_upload::put_chunk(&request, uploads).map(String::into_bytes)
+        }
+        ("POST", path) if path.starts_with(UPLOAD_PREFIX) && path.ends_with("/finalize") => {
+            // Aquí va la integración con la DB cuando la tengas:
+            //   let (name, bytes) = uploads::finalize_upload(&request, uploads)?;
+            //   database.save_stl(...)?;
+            // Por ahora, devolvemos un JSON con el tamaño como confirmación.
+            file_upload::finalize_upload(&request, uploads)
+                .map(|(name, bytes)| json_response(201, &format!(
+                    "{{\"file_name\":\"{}\",\"size\":{}}}", name, bytes.len()
+                )))
+        }
+        ("DELETE", path) if path.starts_with(UPLOAD_PREFIX) => {
+            file_upload::cancel_upload(&request, uploads).map(String::into_bytes)
         }
 
         // Las atiende agenda.rs; acá solo se controla quién puede usarlas.

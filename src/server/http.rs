@@ -103,6 +103,81 @@ pub fn file_response(content_type: &str, file_name: &str, body: &[u8]) -> Vec<u8
     response
 }
 
+/// Devuelve una respuesta 206 si el request trae Range; si no, delega a file_response.
+fn file_or_range_response(
+    request: &Request,
+    content_type: &str,
+    filename: &str,
+    data: &[u8],
+) -> Vec<u8> {
+    let range = match request.headers.get("range") {
+        Some(r) => r,
+        None => {
+            let mut full = file_response(content_type, filename, data);
+            // Avisa al cliente los rangos soportados
+            add_header(&mut full, "Range isn't accepted\n");
+            return full;
+        }
+    };
+
+    let (start, end) = match parse_range(range, data.len()) {
+        Some(bounds) => bounds,
+        None => return range_unsatisfiable(data.len()),
+    };
+    let slice = &data[start..=end];
+
+    let mut response = format!(
+        "HTTP/1.1 206 Partial Content\r\n\
+         Content-Type: {}\r\n\
+         Content-Length: {}\r\n\
+         Content-Range: bytes {}-{}/{}\r\n\
+         Accept-Ranges: bytes\r\n\
+         Content-Disposition: attachment; filename=\"{}\"\r\n\
+         \r\n",
+        content_type, slice.len(), start, end, data.len(), filename
+    ).into_bytes();
+    response.extend_from_slice(slice);
+    response
+}
+
+fn parse_range(header: &str, len: usize) -> Option<(usize, usize)> {
+    let spec = header.strip_prefix("bytes=")?;
+    let (a, b) = spec.split_once('-')?;
+    let (start, end) = if a.is_empty() {
+        let n: usize = b.parse().ok()?;
+        if n == 0 || len == 0 { return None; }
+        (len.saturating_sub(n), len - 1)
+    } else {
+        let start: usize = a.parse().ok()?;
+        let end = if b.is_empty() {
+            len.checked_sub(1)?
+        } else {
+            b.parse::<usize>().ok()?.min(len.checked_sub(1)?)
+        };
+        (start, end)
+    };
+    if start > end || start >= len { return None; }
+    Some((start, end))
+}
+
+fn range_unsatisfiable(len: usize) -> Vec<u8> {
+    format!(
+        "HTTP/1.1 416 Range Not Satisfiable\r\n\
+         Content-Range: bytes */{}\r\n\
+         Content-Length: 0\r\n\
+         \r\n", len
+    ).into_bytes()
+}
+fn add_header(response: &mut Vec<u8>, header: &str) {
+    let sep = b"\r\n\r\n";
+    if let Some(pos) = find_subslice(response, sep) {
+        let insert_at = pos + 2; // después del primer \r\n
+        response.splice(insert_at..insert_at, header.bytes());
+    }
+}
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
 pub fn static_response(content_type: &str, cache_control: &str, body: &[u8]) -> Vec<u8> {
     let head = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: {}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
