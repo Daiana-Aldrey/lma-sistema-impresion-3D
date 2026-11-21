@@ -8,6 +8,7 @@ use chrono::{Duration, NaiveDate};
 use crate::db::Database;
 use crate::models::agenda::{AgendaEntry, list_to_json};
 use crate::models::lma::PrinterStatus;
+use crate::models::print_run::{FailureCause, FinishDetails};
 use crate::models::scheduler::agenda_json::{parse_agenda_date_time, printers_json};
 use crate::server::http::{Request, json_response, parse_form};
 use crate::service::agenda_service;
@@ -67,8 +68,8 @@ pub fn handle_agenda_request(request: &Request, database: &Database) -> Result<S
             match *action {
                 "confirm" => agenda_service::confirm(database, id)?,
                 "start" => agenda_service::start(database, id)?,
-                "finish" => agenda_service::finish(database, id, true)?,
-                "fail" => agenda_service::finish(database, id, false)?,
+                "finish" => agenda_service::finish(database, id, true, &finish_details(&form)?)?,
+                "fail" => agenda_service::finish(database, id, false, &finish_details(&form)?)?,
                 "cancel" => agenda_service::cancel(database, id)?,
                 _ => return Err(ApplicationError::NotFound(request.path.clone())),
             }
@@ -76,6 +77,25 @@ pub fn handle_agenda_request(request: &Request, database: &Database) -> Result<S
         }
         _ => Err(ApplicationError::NotFound(request.path.clone())),
     }
+}
+
+/// Lo que el operador puede agregar al terminar una pieza (los dos campos son opcionales):
+/// `failure_cause` (bed_adhesion, clog, filament_run_out, power_outage, model_problem u
+/// other; solo si falló) y `notes`.
+fn finish_details(form: &HashMap<String, String>) -> Result<FinishDetails, ApplicationError> {
+    let failure_cause = match form.get("failure_cause").map(|cause| cause.trim()) {
+        None | Some("") => None,
+        Some(text) => Some(FailureCause::parse(text).ok_or_else(|| {
+            ApplicationError::BadRequest(
+                "causa de falla inválida: bed_adhesion, clog, filament_run_out, power_outage, model_problem u other"
+                    .to_string(),
+            )
+        })?),
+    };
+    Ok(FinishDetails {
+        failure_cause,
+        notes: form.get("notes").cloned(),
+    })
 }
 
 fn create_printer(form: &HashMap<String, String>, database: &Database) -> Result<String, ApplicationError> {

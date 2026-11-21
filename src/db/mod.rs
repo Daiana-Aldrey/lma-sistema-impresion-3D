@@ -2,7 +2,7 @@ mod agenda;
 mod print_requests;
 pub mod database;
 mod users;
-mod results;
+mod stats;
 
 pub use database::Database;
 

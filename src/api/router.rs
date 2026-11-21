@@ -3,6 +3,7 @@ use std::sync::mpsc::Sender;
 
 use super::agenda::{handle_agenda_request, is_agenda_path};
 use super::print_requests::{self, PRINT_REQUEST_PREFIX};
+use super::stats::{self, STATS_PATH};
 use super::users::{self, OPERATORS_PREFIX};
 use crate::config::AuthConfig;
 use crate::db::Database;
@@ -59,6 +60,9 @@ pub fn handle_request(
                 .and_then(|_| print_requests::update_print_parameters(&request, database))
                 .map(String::into_bytes)
         }
+        ("GET", STATS_PATH) => authorize(&request, database, STAFF)
+            .and_then(|_| stats::get_stats(&request, database))
+            .map(String::into_bytes),
         ("POST", "/api/v1/auth/login") => {
             users::handle_login(&request, database, auth_config).map(String::into_bytes)
         }

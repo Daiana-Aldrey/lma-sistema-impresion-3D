@@ -10,6 +10,7 @@ use chrono::{DateTime, Local, Utc};
 
 use crate::db::Database;
 use crate::models::agenda::{AgendaEntry, Notification};
+use crate::models::print_run::FinishDetails;
 use crate::models::scheduler::LabHours;
 use crate::slicer::gcode_info::estimated_minutes;
 use crate::slicer::stl_file::FileKey;
@@ -96,13 +97,18 @@ pub fn confirm(database: &Database, id: i64) -> Result<(), ApplicationError> {
 }
 
 pub fn start(database: &Database, id: i64) -> Result<(), ApplicationError> {
-    locked(|| database.start_entry(id).map(notify))
+    locked(|| database.start_entry(id, lab_now()).map(notify))
 }
 
 /// Si la impresión falló, la pieza vuelve a la agenda con una sugerencia nueva.
-pub fn finish(database: &Database, id: i64, succeeded: bool) -> Result<(), ApplicationError> {
+pub fn finish(
+    database: &Database,
+    id: i64,
+    succeeded: bool,
+    details: &FinishDetails,
+) -> Result<(), ApplicationError> {
     locked(|| {
-        notify(database.finish_entry(id, succeeded)?);
+        notify(database.finish_entry(id, succeeded, details, lab_now())?);
         if succeeded { Ok(()) } else { replan(database) }
     })
 }

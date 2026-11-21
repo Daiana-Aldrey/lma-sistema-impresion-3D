@@ -1,72 +1,125 @@
-//! Estadísticas de uso a partir de los resultados de impresión.
+//! Estadísticas de uso del laboratorio a partir de los intentos de impresión terminados.
 //!
-//! Son funciones puras: reciben los resultados (y, cuando hace falta, datos que ya tiene la
-//! agenda o la base) y devuelven los números, sin tocar la base de datos ni la API.
+//! Son funciones puras: reciben los datos ya leídos de la agenda y devuelven los números,
+//! sin tocar la base de datos ni la API.
 //!
-//! De dónde sale cada dato:
-//! - **Resultados** (`print_results`): impresora, inicio y fin reales, cómo salió, causa de
-//!   falla, reimpresiones y el turno que la agenda tenía planeado.
-//! - **Agenda** (`Printer`): el turno y los días activos de cada impresora, que dan los
-//!   minutos disponibles para calcular la ocupación (eso lo arma `print_report`).
-//! - **Solicitudes** (`print_requests`): cuándo se creó cada una, para medir cuánto esperó.
-#![allow(dead_code)] // hasta que se conecte con la API
+//! Supuestos que conviene tener presentes:
+//! - Un "trabajo realizado" es un intento de impresión finalizado con éxito.
+//! - Las **horas disponibles** de una impresora son todas las horas del período desde que
+//!   existe hasta ahora (24 h por día, también fines de semana), porque una impresión puede
+//!   seguir después del cierre del laboratorio. Solo el *comienzo* de una impresión necesita
+//!   que haya alguien.
+//! - El filamento de una impresión fallida es lo que habría gastado completa: el realmente
+//!   gastado no se sabe, así que `wasted_mm` es un máximo.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
+use std::f64::consts::PI;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 
-use crate::models::print_result::{FailureCause, Outcome, PrintResult};
+use crate::models::print_run::{FailureCause, Outcome, PrintRun};
+use crate::models::scheduler::Priority;
+
+/// Diámetro del filamento que usa el LMA (el mismo que `filament_diameter` del perfil).
+pub const FILAMENT_DIAMETER_MM: f64 = 1.75;
+
+/// Densidad que se supone para pasar de largo a gramos: la del PLA. El PETG es parecido
+/// (1,27); el ABS es más liviano (1,04), así que para ABS los gramos salen algo altos.
+pub const FILAMENT_DENSITY_G_PER_CM3: f64 = 1.24;
+
+/// Cómo se muestra un trabajo sin material indicado.
+pub const NO_MATERIAL: &str = "sin indicar";
+
+/// Gramos aproximados de un largo de filamento (ver `FILAMENT_DENSITY_G_PER_CM3`).
+pub fn grams_from_mm(millimeters: f64) -> f64 {
+    let section_mm2 = PI * (FILAMENT_DIAMETER_MM / 2.0).powi(2);
+    millimeters * section_mm2 / 1000.0 * FILAMENT_DENSITY_G_PER_CM3
+}
+
+/// Suma de mm de filamento. Una suma vacía de `f64` da `-0.0` en Rust, que saldría como
+/// `-0` en el JSON: sumarle `0.0` lo deja en `0`.
+fn sum_mm(values: impl Iterator<Item = f64>) -> f64 {
+    values.sum::<f64>() + 0.0
+}
+
+/// `numerator / denominator`, o `None` si el denominador no es positivo.
+fn ratio(numerator: f64, denominator: f64) -> Option<f64> {
+    (denominator > 0.0).then(|| numerator / denominator)
+}
+
+// ---------- resumen de impresiones ----------
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PrintStats {
     pub total: usize,
     pub successes: usize,
     pub failures: usize,
-    /// Fracción de impresiones exitosas (de 0 a 1). `None` si todavía no hay resultados.
+    /// Fracción de impresiones exitosas (de 0 a 1). `None` si no hay impresiones.
     pub success_rate: Option<f64>,
-    /// Causas de falla de la más frecuente a la menos frecuente.
+    /// Causas de falla de la más frecuente a la menos frecuente (con "sin indicar" incluida).
     pub failure_causes: Vec<(FailureCause, usize)>,
-    /// Cuántas de las impresiones son reimpresiones de otra.
+    /// Cuántas son un nuevo intento de una pieza que había fallado.
     pub reprints: usize,
+    /// Minutos que las impresoras estuvieron imprimiendo (exitosas y fallidas).
     pub total_minutes: i64,
-    /// Minutos de impresora gastados en impresiones que fallaron.
+    /// De esos, los gastados en impresiones que fallaron.
     pub failed_minutes: i64,
-    /// Duración promedio de una impresión. `None` si no hay resultados.
+    /// Duración promedio de una impresión exitosa (las fallidas se cortan a mitad de camino).
     pub average_minutes: Option<f64>,
-    /// Cuántas impresiones tenían un turno planeado en la agenda.
-    pub scheduled: usize,
-    /// Lo real menos lo planeado, en promedio, de las que tenían turno. Positivo: tardaron
-    /// más de lo planeado. `None` si ninguna tenía turno.
+    /// Espera promedio desde que se creó la solicitud hasta que empezó a imprimirse, contando
+    /// solo el primer intento de cada pieza.
+    pub average_wait_minutes: Option<f64>,
+    /// Lo real menos lo planeado, en promedio. Positivo: tardaron más de lo planeado.
     pub average_deviation_minutes: Option<f64>,
-    /// Cuántas de las que tenían turno tardaron más de lo planeado.
+    /// Cuántas tardaron más de lo planeado.
     pub overruns: usize,
+    /// Filamento total de todas las impresiones, en mm.
+    pub filament_mm: f64,
+    /// De ese total, el de las impresiones exitosas: lo que se produjo.
+    pub produced_mm: f64,
+    /// De ese total, el de las que fallaron (un máximo, ver arriba).
+    pub wasted_mm: f64,
+    /// Impresiones cuyo G-code no traía el filamento: no entran en los totales de material.
+    pub without_filament: usize,
 }
 
-pub fn summarize(results: &[PrintResult]) -> PrintStats {
-    let total = results.len();
-    let failures = results.iter().filter(|r| r.outcome.is_failure()).count();
+pub fn summarize(runs: &[PrintRun]) -> PrintStats {
+    let total = runs.len();
+    let failures = runs.iter().filter(|run| run.outcome.is_failure()).count();
     let successes = total - failures;
-    let total_minutes: i64 = results.iter().map(PrintResult::duration_minutes).sum();
-    let failed_minutes: i64 = results
-        .iter()
-        .filter(|r| r.outcome.is_failure())
-        .map(PrintResult::duration_minutes)
-        .sum();
+
+    let minutes = |filter: fn(&PrintRun) -> bool| -> i64 {
+        runs.iter().filter(|run| filter(run)).map(PrintRun::duration_minutes).sum()
+    };
+    let total_minutes = minutes(|_| true);
+    let failed_minutes = minutes(|run| run.outcome.is_failure());
+    let successful_minutes = total_minutes - failed_minutes;
 
     let mut causes: HashMap<FailureCause, usize> = HashMap::new();
-    for result in results {
-        if let Outcome::Failure(cause) = result.outcome {
+    for run in runs {
+        if let Outcome::Failure(cause) = run.outcome {
             *causes.entry(cause).or_insert(0) += 1;
         }
     }
     let mut failure_causes: Vec<(FailureCause, usize)> = causes.into_iter().collect();
     failure_causes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.as_str().cmp(b.0.as_str())));
 
-    // lo real menos lo planeado, solo de las que tenían turno
-    let deviations: Vec<i64> = results
+    // espera: solo el primer intento de cada pieza, y sin fechas que no cierran
+    let waits: Vec<i64> = runs
         .iter()
-        .filter_map(|r| r.scheduled_minutes().map(|planned| r.duration_minutes() - planned))
+        .filter(|run| !run.is_reprint)
+        .map(PrintRun::wait_minutes)
+        .filter(|wait| *wait >= 0)
         .collect();
+
+    let deviations: Vec<i64> = runs
+        .iter()
+        .map(|run| run.duration_minutes() - run.scheduled_minutes())
+        .collect();
+
+    let filament = |filter: fn(&PrintRun) -> bool| -> f64 {
+        sum_mm(runs.iter().filter(|run| filter(run)).filter_map(|run| run.filament_mm))
+    };
 
     PrintStats {
         total,
@@ -74,90 +127,247 @@ pub fn summarize(results: &[PrintResult]) -> PrintStats {
         failures,
         success_rate: ratio(successes as f64, total as f64),
         failure_causes,
-        reprints: results.iter().filter(|r| r.reprint_of.is_some()).count(),
+        reprints: runs.iter().filter(|run| run.is_reprint).count(),
         total_minutes,
         failed_minutes,
-        average_minutes: ratio(total_minutes as f64, total as f64),
-        scheduled: deviations.len(),
+        average_minutes: ratio(successful_minutes as f64, successes as f64),
+        average_wait_minutes: ratio(waits.iter().sum::<i64>() as f64, waits.len() as f64),
         average_deviation_minutes: ratio(deviations.iter().sum::<i64>() as f64, deviations.len() as f64),
         overruns: deviations.iter().filter(|deviation| **deviation > 0).count(),
+        filament_mm: filament(|_| true),
+        produced_mm: filament(|run| !run.outcome.is_failure()),
+        wasted_mm: filament(|run| run.outcome.is_failure()),
+        without_filament: runs.iter().filter(|run| run.filament_mm.is_none()).count(),
     }
 }
 
-/// Cuánto esperó una solicitud, en promedio, desde que se creó hasta que empezó a imprimirse.
-///
-/// `request_dates` dice cuándo se creó cada solicitud (`id` → fecha). Cuenta solo la primera
-/// impresión de cada solicitud: una reimpresión no vuelve a esperar desde el principio.
-/// Se salta los resultados sin fecha de solicitud y los que figuran empezando antes de que
-/// se creara la solicitud, que serían un dato mal cargado. `None` si no queda ninguno.
-pub fn average_wait_minutes(
-    results: &[PrintResult],
-    request_dates: &HashMap<i64, DateTime<Utc>>,
-) -> Option<f64> {
-    let waits: Vec<i64> = results
-        .iter()
-        .filter(|result| result.reprint_of.is_none())
-        .filter_map(|result| {
-            let created = request_dates.get(&result.print_request_id)?;
-            let wait = (result.started_at - *created).num_minutes();
-            (wait >= 0).then_some(wait)
-        })
-        .collect();
+// ---------- impresoras ----------
 
-    ratio(waits.iter().sum::<i64>() as f64, waits.len() as f64)
+/// Una impresora tal como la necesitan las estadísticas.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrinterInfo {
+    pub id: i64,
+    pub name: String,
+    /// Las dadas de baja solo aparecen si imprimieron algo en el período.
+    pub active: bool,
+    /// Desde cuándo existe: antes de eso no cuenta como disponible.
+    pub created_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct PrinterOccupancy {
-    pub printer_id: i64,
+pub struct PrinterUsage {
+    pub id: i64,
+    pub name: String,
+    pub prints: usize,
+    pub successes: usize,
+    pub failures: usize,
     /// Minutos que estuvo imprimiendo.
     pub used_minutes: i64,
-    /// Minutos que estuvo disponible (dato que se pasa de afuera).
+    /// Minutos del período en que existió (ver el supuesto de arriba).
     pub available_minutes: i64,
-    /// `used / available`. `None` si no hay tiempo disponible registrado.
+    /// `used / available`. `None` si no hubo tiempo disponible.
     pub occupancy: Option<f64>,
+    /// Filamento de todas sus impresiones, en mm.
+    pub filament_mm: f64,
+    pub produced_mm: f64,
+    pub without_filament: usize,
 }
 
-/// Ocupación de cada impresora. `available_minutes` dice cuántos minutos estuvo disponible
-/// cada una en el período que se está mirando. Aparece toda impresora que figure en los
-/// resultados o en `available_minutes`, ordenadas por id.
-pub fn printer_occupancy(
-    results: &[PrintResult],
-    available_minutes: &HashMap<i64, i64>,
-) -> Vec<PrinterOccupancy> {
-    let mut used: HashMap<i64, i64> = HashMap::new();
-    for result in results {
-        *used.entry(result.printer_id).or_insert(0) += result.duration_minutes();
+/// Uso de cada impresora entre `from` (incluido) y `to` (excluido), sin contar el futuro:
+/// el tiempo disponible llega hasta `now`. Ordenadas por id.
+pub fn printer_usage(
+    runs: &[PrintRun],
+    printers: &[PrinterInfo],
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Vec<PrinterUsage> {
+    let mut by_printer: BTreeMap<i64, Vec<&PrintRun>> = BTreeMap::new();
+    for run in runs {
+        by_printer.entry(run.printer_id).or_default().push(run);
     }
 
-    let printer_ids: BTreeSet<i64> = used
-        .keys()
-        .chain(available_minutes.keys())
-        .copied()
-        .collect();
+    let mut usage: Vec<PrinterUsage> = printers
+        .iter()
+        .filter(|printer| printer.active || by_printer.contains_key(&printer.id))
+        .map(|printer| {
+            let printer_runs = by_printer.get(&printer.id).map(Vec::as_slice).unwrap_or(&[]);
+            let used_minutes: i64 = printer_runs.iter().map(|run| run.duration_minutes()).sum();
 
-    printer_ids
-        .into_iter()
-        .map(|printer_id| {
-            let used_minutes = used.get(&printer_id).copied().unwrap_or(0);
-            let available = available_minutes.get(&printer_id).copied().unwrap_or(0);
-            PrinterOccupancy {
-                printer_id,
+            let window_start = from.max(printer.created_at);
+            let window_end = to.min(now);
+            let available_minutes = (window_end - window_start).num_minutes().max(0);
+
+            PrinterUsage {
+                id: printer.id,
+                name: printer.name.clone(),
+                prints: printer_runs.len(),
+                successes: printer_runs.iter().filter(|run| !run.outcome.is_failure()).count(),
+                failures: printer_runs.iter().filter(|run| run.outcome.is_failure()).count(),
                 used_minutes,
-                available_minutes: available,
-                occupancy: ratio(used_minutes as f64, available as f64),
+                available_minutes,
+                occupancy: ratio(used_minutes as f64, available_minutes as f64),
+                filament_mm: sum_mm(printer_runs.iter().filter_map(|run| run.filament_mm)),
+                produced_mm: sum_mm(
+                    printer_runs
+                        .iter()
+                        .filter(|run| !run.outcome.is_failure())
+                        .filter_map(|run| run.filament_mm),
+                ),
+                without_filament: printer_runs.iter().filter(|run| run.filament_mm.is_none()).count(),
             }
         })
-        .collect()
+        .collect();
+    usage.sort_by_key(|printer| printer.id);
+    usage
 }
 
-/// `numerator / denominator`, o `None` si el denominador no es positivo.
-fn ratio(numerator: f64, denominator: f64) -> Option<f64> {
-    if denominator > 0.0 {
-        Some(numerator / denominator)
-    } else {
-        None
+// ---------- trabajos realizados, agrupados ----------
+
+/// Los trabajos realizados son los intentos que terminaron bien.
+fn completed(runs: &[PrintRun]) -> impl Iterator<Item = &PrintRun> {
+    runs.iter().filter(|run| !run.outcome.is_failure())
+}
+
+/// Trabajos realizados por tipo de usuario (según su mail), de más a menos.
+pub fn jobs_by_user_type(runs: &[PrintRun]) -> Vec<(Priority, usize)> {
+    let mut counts: BTreeMap<Priority, usize> = BTreeMap::new();
+    for run in completed(runs) {
+        *counts.entry(Priority::from_email(&run.requester_email)).or_insert(0) += 1;
     }
+    let mut counts: Vec<(Priority, usize)> = counts.into_iter().collect();
+    counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+    counts
+}
+
+/// Trabajos realizados por material, de más a menos. Sin material indicado, `NO_MATERIAL`.
+pub fn jobs_by_material(runs: &[PrintRun]) -> Vec<(String, usize)> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for run in completed(runs) {
+        let material = run
+            .material
+            .as_deref()
+            .map(str::trim)
+            .filter(|material| !material.is_empty())
+            .map_or_else(|| NO_MATERIAL.to_string(), str::to_uppercase);
+        *counts.entry(material).or_insert(0) += 1;
+    }
+    let mut counts: Vec<(String, usize)> = counts.into_iter().collect();
+    counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    counts
+}
+
+/// Cómo se agrupan los trabajos en el tiempo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Granularity {
+    Day,
+    Week,
+    Month,
+    Year,
+}
+
+impl Granularity {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_lowercase().as_str() {
+            "day" => Some(Granularity::Day),
+            "week" => Some(Granularity::Week),
+            "month" => Some(Granularity::Month),
+            "year" => Some(Granularity::Year),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Granularity::Day => "day",
+            Granularity::Week => "week",
+            Granularity::Month => "month",
+            Granularity::Year => "year",
+        }
+    }
+
+    /// La etiqueta del grupo al que pertenece un día: "2026-11-16", "2026-W47", "2026-11"
+    /// o "2026". Las semanas son las ISO (de lunes a domingo).
+    pub fn key(&self, date: NaiveDate) -> String {
+        match self {
+            Granularity::Day => date.format("%Y-%m-%d").to_string(),
+            Granularity::Week => format!("{}-W{:02}", date.iso_week().year(), date.iso_week().week()),
+            Granularity::Month => date.format("%Y-%m").to_string(),
+            Granularity::Year => date.format("%Y").to_string(),
+        }
+    }
+}
+
+/// Trabajos realizados por período, en orden cronológico. Los períodos sin trabajos no
+/// aparecen.
+pub fn jobs_per_period(runs: &[PrintRun], granularity: Granularity) -> Vec<(String, usize)> {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for run in completed(runs) {
+        *counts.entry(granularity.key(run.started_at.date_naive())).or_insert(0) += 1;
+    }
+    counts.into_iter().collect()
+}
+
+// ---------- solicitudes y piezas ----------
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RequestRow {
+    pub id: i64,
+    /// Cuándo se creó, en la hora del laboratorio.
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PieceRow {
+    pub print_request_id: i64,
+    /// 'pendiente', 'programada', 'en_ejecucion', 'finalizada' o 'cancelada'.
+    pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct JobCounts {
+    /// Solicitudes creadas en el período.
+    pub requests_received: usize,
+    /// Piezas de esas solicitudes.
+    pub pieces: usize,
+    /// De esas piezas, cuántas ya se imprimieron.
+    pub finished: usize,
+    /// Cuántas se cancelaron (lo más parecido a "rechazadas" que guarda el sistema).
+    pub cancelled: usize,
+    /// Cuántas siguen esperando o imprimiéndose.
+    pub pending: usize,
+}
+
+/// Cuenta las solicitudes creadas entre `from` (incluido) y `to` (excluido), y el estado
+/// actual de sus piezas.
+pub fn job_counts(
+    requests: &[RequestRow],
+    pieces: &[PieceRow],
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> JobCounts {
+    let in_period: Vec<i64> = requests
+        .iter()
+        .filter(|request| from <= request.created_at && request.created_at < to)
+        .map(|request| request.id)
+        .collect();
+
+    let mut counts = JobCounts {
+        requests_received: in_period.len(),
+        pieces: 0,
+        finished: 0,
+        cancelled: 0,
+        pending: 0,
+    };
+    for piece in pieces.iter().filter(|piece| in_period.contains(&piece.print_request_id)) {
+        counts.pieces += 1;
+        match piece.status.as_str() {
+            "finalizada" => counts.finished += 1,
+            "cancelada" => counts.cancelled += 1,
+            _ => counts.pending += 1,
+        }
+    }
+    counts
 }
 
 #[cfg(test)]
@@ -165,203 +375,328 @@ mod tests {
     use super::*;
     use chrono::{Duration, TimeZone};
 
-    fn at(hour: u32, minute: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 11, 16, hour, minute, 0).unwrap()
+    fn at(day: u32, hour: u32, minute: u32) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 11, day, hour, minute, 0).unwrap()
     }
 
-    fn result(printer_id: i64, minutes: i64, outcome: Outcome, reprint_of: Option<i64>) -> PrintResult {
-        PrintResult {
-            id: 1,
+    /// Un intento de la impresora 1 el lunes 16 a las 9, que duró `minutes` y estaba planeado
+    /// para 60 minutos, de una solicitud creada una hora antes.
+    fn run(minutes: i64, outcome: Outcome) -> PrintRun {
+        PrintRun {
+            entry_id: 1,
             print_request_id: 1,
-            printer_id,
-            started_at: at(9, 0),
-            finished_at: at(9, 0) + Duration::minutes(minutes),
-            scheduled_start: None,
-            scheduled_end: None,
+            piece_number: 1,
+            printer_id: 1,
+            started_at: at(16, 9, 0),
+            finished_at: at(16, 9, 0) + Duration::minutes(minutes),
+            scheduled_start: at(16, 9, 0),
+            scheduled_end: at(16, 10, 0),
             outcome,
             notes: None,
-            reprint_of,
-            created_at: String::new(),
+            is_reprint: false,
+            filament_mm: None,
+            material: None,
+            requester_email: "ana@fi.uba.ar".to_string(),
+            request_created_at: at(16, 8, 0),
         }
     }
 
-    /// Una impresión de `real` minutos que la agenda tenía planeada en `planned`.
-    fn planned(planned: i64, real: i64) -> PrintResult {
-        PrintResult {
-            scheduled_start: Some(at(9, 0)),
-            scheduled_end: Some(at(9, 0) + Duration::minutes(planned)),
-            ..result(1, real, Outcome::Success, None)
-        }
-    }
-
+    const OK: Outcome = Outcome::Success;
     const CLOG: Outcome = Outcome::Failure(FailureCause::Clog);
     const ADHESION: Outcome = Outcome::Failure(FailureCause::BedAdhesion);
 
-    // ---------- summary ----------
+    fn with(run: PrintRun, change: impl FnOnce(&mut PrintRun)) -> PrintRun {
+        let mut run = run;
+        change(&mut run);
+        run
+    }
+
+    // ---------- resumen ----------
 
     #[test]
-    fn no_results_means_no_rates() {
+    fn nothing_printed_means_no_rates() {
         let stats = summarize(&[]);
 
         assert_eq!(stats.total, 0);
         assert_eq!(stats.success_rate, None);
         assert_eq!(stats.average_minutes, None);
+        assert_eq!(stats.average_wait_minutes, None);
         assert_eq!(stats.average_deviation_minutes, None);
         assert!(stats.failure_causes.is_empty());
+        assert_eq!(stats.filament_mm, 0.0);
+        // no -0.0: saldría como "-0" en el JSON
+        assert!(stats.filament_mm.is_sign_positive() && stats.wasted_mm.is_sign_positive());
     }
 
     #[test]
     fn counts_rate_and_times() {
-        let results = [
-            result(1, 60, Outcome::Success, None),
-            result(1, 120, Outcome::Success, None),
-            result(2, 30, CLOG, None),
-            result(2, 90, Outcome::Success, Some(3)),
-        ];
+        let runs = [run(60, OK), run(120, OK), run(30, CLOG), with(run(90, OK), |r| r.is_reprint = true)];
 
-        let stats = summarize(&results);
+        let stats = summarize(&runs);
 
         assert_eq!((stats.total, stats.successes, stats.failures), (4, 3, 1));
         assert_eq!(stats.success_rate, Some(0.75));
         assert_eq!(stats.total_minutes, 300);
-        assert_eq!(stats.average_minutes, Some(75.0));
+        assert_eq!(stats.failed_minutes, 30);
+        // el promedio es de las exitosas: (60 + 120 + 90) / 3
+        assert_eq!(stats.average_minutes, Some(90.0));
         assert_eq!(stats.reprints, 1);
     }
 
     #[test]
-    fn failed_minutes_only_count_the_failures() {
-        let results = [
-            result(1, 60, Outcome::Success, None),
-            result(1, 45, CLOG, None),
-            result(2, 15, ADHESION, None),
+    fn failure_causes_are_sorted_by_frequency_and_include_unspecified() {
+        let unspecified = Outcome::Failure(FailureCause::Unspecified);
+        let runs = [
+            run(10, ADHESION),
+            run(10, CLOG),
+            run(10, CLOG),
+            run(10, unspecified),
+            run(10, OK),
         ];
-
-        assert_eq!(summarize(&results).failed_minutes, 60);
-    }
-
-    #[test]
-    fn failure_causes_are_sorted_by_frequency() {
-        let results = [
-            result(1, 10, ADHESION, None),
-            result(1, 10, CLOG, None),
-            result(1, 10, CLOG, None),
-            result(1, 10, Outcome::Success, None),
-        ];
-
-        let stats = summarize(&results);
 
         assert_eq!(
-            stats.failure_causes,
-            vec![(FailureCause::Clog, 2), (FailureCause::BedAdhesion, 1)]
+            summarize(&runs).failure_causes,
+            vec![
+                (FailureCause::Clog, 2),
+                (FailureCause::BedAdhesion, 1),
+                (FailureCause::Unspecified, 1)
+            ]
         );
     }
 
-    // ---------- planned vs real ----------
-
     #[test]
     fn deviation_compares_real_against_planned() {
-        // planned 60 / real 90 (+30), planned 120 / real 100 (-20), planned 60 / real 60 (0)
-        let results = [planned(60, 90), planned(120, 100), planned(60, 60)];
+        // planeado 60: reales 90 (+30), 100 (+40) y 50 (-10)
+        let runs = [run(90, OK), run(100, OK), run(50, OK)];
 
-        let stats = summarize(&results);
+        let stats = summarize(&runs);
 
-        assert_eq!(stats.scheduled, 3);
-        assert_eq!(stats.overruns, 1);
-        let average = stats.average_deviation_minutes.unwrap();
-        assert!((average - 10.0 / 3.0).abs() < 1e-9);
+        assert_eq!(stats.overruns, 2);
+        assert_eq!(stats.average_deviation_minutes, Some(20.0));
     }
 
     #[test]
-    fn results_without_a_planned_slot_do_not_count_for_the_deviation() {
-        let results = [planned(60, 90), result(1, 500, Outcome::Success, None)];
-
-        let stats = summarize(&results);
-
-        assert_eq!(stats.scheduled, 1);
-        assert_eq!(stats.average_deviation_minutes, Some(30.0));
-        // but they do count in the totals
-        assert_eq!(stats.total, 2);
-    }
-
-    // ---------- waiting time ----------
-
-    fn print_of_request(id: i64, started: DateTime<Utc>, reprint_of: Option<i64>) -> PrintResult {
-        PrintResult {
-            print_request_id: id,
-            started_at: started,
-            finished_at: started + Duration::minutes(30),
-            ..result(1, 30, Outcome::Success, reprint_of)
-        }
-    }
-
-    #[test]
-    fn waiting_time_is_creation_to_start() {
-        let dates = HashMap::from([(1, at(8, 0)), (2, at(7, 0))]);
-        let results = [
-            print_of_request(1, at(9, 0), None),  // waited 60
-            print_of_request(2, at(10, 0), None), // waited 180
+    fn waiting_time_counts_only_first_attempts_with_sane_dates() {
+        let runs = [
+            run(30, OK),                                                // esperó 60
+            with(run(30, OK), |r| r.request_created_at = at(16, 7, 0)), // esperó 120
+            with(run(30, OK), |r| r.is_reprint = true),                 // una reimpresión no cuenta
+            with(run(30, OK), |r| r.request_created_at = at(16, 12, 0)), // empezó antes de existir
         ];
 
-        assert_eq!(average_wait_minutes(&results, &dates), Some(120.0));
+        assert_eq!(summarize(&runs).average_wait_minutes, Some(90.0));
+        assert_eq!(summarize(&runs[2..3]).average_wait_minutes, None);
     }
 
+    // ---------- material ----------
+
     #[test]
-    fn a_reprint_does_not_wait_again_from_the_start() {
-        let dates = HashMap::from([(1, at(8, 0))]);
-        let results = [
-            print_of_request(1, at(9, 0), None),
-            print_of_request(1, at(15, 0), Some(10)),
+    fn filament_is_split_between_produced_and_wasted() {
+        let runs = [
+            with(run(60, OK), |r| r.filament_mm = Some(1000.0)),
+            with(run(60, OK), |r| r.filament_mm = Some(500.0)),
+            with(run(20, CLOG), |r| r.filament_mm = Some(300.0)),
+            run(60, OK), // el G-code no traía el dato
         ];
 
-        assert_eq!(average_wait_minutes(&results, &dates), Some(60.0));
+        let stats = summarize(&runs);
+
+        assert_eq!(stats.filament_mm, 1800.0);
+        assert_eq!(stats.produced_mm, 1500.0);
+        assert_eq!(stats.wasted_mm, 300.0);
+        assert_eq!(stats.without_filament, 1);
     }
 
     #[test]
-    fn waiting_time_skips_what_it_cannot_trust() {
-        let dates = HashMap::from([(1, at(8, 0)), (3, at(12, 0))]);
-        let results = [
-            print_of_request(1, at(9, 0), None), // waited 60
-            print_of_request(2, at(9, 0), None), // no date for the request
-            print_of_request(3, at(9, 0), None), // started before the request existed
+    fn a_meter_of_pla_weighs_about_three_grams() {
+        let grams = grams_from_mm(1000.0);
+
+        assert!((grams - 2.982).abs() < 0.01, "got {grams}");
+        assert_eq!(grams_from_mm(0.0), 0.0);
+        // un carrete de 1 kg tiene unos 335 m
+        assert!((grams_from_mm(335_000.0) - 1000.0).abs() < 10.0);
+    }
+
+    // ---------- impresoras ----------
+
+    fn printer(id: i64, active: bool, created_at: DateTime<Utc>) -> PrinterInfo {
+        PrinterInfo { id, name: format!("Impresora {id}"), active, created_at }
+    }
+
+    fn on_printer(printer_id: i64, minutes: i64, outcome: Outcome, filament: Option<f64>) -> PrintRun {
+        with(run(minutes, outcome), |r| {
+            r.printer_id = printer_id;
+            r.filament_mm = filament;
+        })
+    }
+
+    #[test]
+    fn usage_is_minutes_used_over_minutes_available() {
+        // el lunes 16 completo (24 h = 1440 min), todo en el pasado
+        let from = at(16, 0, 0);
+        let to = at(17, 0, 0);
+        let now = at(20, 0, 0);
+        let printers = [printer(1, true, at(1, 0, 0)), printer(2, true, at(1, 0, 0))];
+        let runs = [
+            on_printer(1, 180, OK, Some(1000.0)),
+            on_printer(1, 60, CLOG, Some(500.0)),
+            on_printer(2, 720, OK, None),
         ];
 
-        assert_eq!(average_wait_minutes(&results, &dates), Some(60.0));
-        assert_eq!(average_wait_minutes(&[], &dates), None);
-        assert_eq!(average_wait_minutes(&results[1..2], &dates), None);
+        let usage = printer_usage(&runs, &printers, from, to, now);
+
+        assert_eq!(usage.len(), 2);
+        assert_eq!(usage[0].id, 1);
+        assert_eq!((usage[0].prints, usage[0].successes, usage[0].failures), (2, 1, 1));
+        assert_eq!(usage[0].used_minutes, 240);
+        assert_eq!(usage[0].available_minutes, 1440);
+        assert_eq!(usage[0].occupancy, Some(240.0 / 1440.0));
+        assert_eq!((usage[0].filament_mm, usage[0].produced_mm), (1500.0, 1000.0));
+        assert_eq!(usage[1].occupancy, Some(0.5));
+        assert_eq!(usage[1].without_filament, 1);
     }
 
-    // ---------- occupancy ----------
-
     #[test]
-    fn occupancy_is_used_over_available() {
-        let results = [
-            result(1, 120, Outcome::Success, None),
-            result(1, 60, CLOG, None),
-            result(2, 30, Outcome::Success, None),
+    fn available_time_does_not_count_the_future_or_before_the_printer_existed() {
+        let from = at(16, 0, 0);
+        let to = at(18, 0, 0); // el período llega hasta el 18...
+        let now = at(16, 12, 0); // ...pero ahora es el 16 a las 12
+        let printers = [
+            printer(1, true, at(1, 0, 0)),
+            printer(2, true, at(16, 6, 0)), // se creó el 16 a las 6
         ];
-        let available = HashMap::from([(1, 360), (2, 120)]);
 
-        let occupancy = printer_occupancy(&results, &available);
+        let usage = printer_usage(&[], &printers, from, to, now);
 
-        assert_eq!(occupancy.len(), 2);
-        assert_eq!(occupancy[0].printer_id, 1);
-        assert_eq!(occupancy[0].used_minutes, 180);
-        assert_eq!(occupancy[0].occupancy, Some(0.5));
-        assert_eq!(occupancy[1].occupancy, Some(0.25));
+        assert_eq!(usage[0].available_minutes, 12 * 60);
+        assert_eq!(usage[1].available_minutes, 6 * 60);
+        assert_eq!(usage[0].occupancy, Some(0.0));
     }
 
     #[test]
-    fn occupancy_includes_idle_printers_and_those_without_availability() {
-        let results = [result(3, 60, Outcome::Success, None)];
-        let available = HashMap::from([(1, 480)]);
+    fn a_period_in_the_future_has_no_availability_and_no_occupancy() {
+        let printers = [printer(1, true, at(1, 0, 0))];
 
-        let occupancy = printer_occupancy(&results, &available);
+        let usage = printer_usage(&[], &printers, at(20, 0, 0), at(21, 0, 0), at(16, 0, 0));
 
-        // printer 1: available but never used; printer 3: used but no availability recorded
-        assert_eq!(occupancy[0].printer_id, 1);
-        assert_eq!(occupancy[0].used_minutes, 0);
-        assert_eq!(occupancy[0].occupancy, Some(0.0));
-        assert_eq!(occupancy[1].printer_id, 3);
-        assert_eq!(occupancy[1].occupancy, None);
+        assert_eq!(usage[0].available_minutes, 0);
+        assert_eq!(usage[0].occupancy, None);
+    }
+
+    #[test]
+    fn inactive_printers_only_show_up_if_they_printed() {
+        let printers = [printer(1, true, at(1, 0, 0)), printer(2, false, at(1, 0, 0)), printer(3, false, at(1, 0, 0))];
+        let runs = [on_printer(3, 60, OK, None)];
+
+        let usage = printer_usage(&runs, &printers, at(16, 0, 0), at(17, 0, 0), at(20, 0, 0));
+
+        let ids: Vec<i64> = usage.iter().map(|printer| printer.id).collect();
+        assert_eq!(ids, vec![1, 3]);
+    }
+
+    // ---------- agrupaciones ----------
+
+    #[test]
+    fn jobs_by_user_type_count_only_completed_jobs() {
+        let runs = [
+            run(10, OK),
+            run(10, OK),
+            run(10, CLOG), // no cuenta: falló
+            with(run(10, OK), |r| r.requester_email = "x@uba.ar".to_string()),
+            with(run(10, OK), |r| r.requester_email = "x@gmail.com".to_string()),
+            with(run(10, OK), |r| r.requester_email = "y@gmail.com".to_string()),
+        ];
+
+        assert_eq!(
+            jobs_by_user_type(&runs),
+            vec![(Priority::Fiuba, 2), (Priority::External, 2), (Priority::Uba, 1)]
+        );
+    }
+
+    #[test]
+    fn jobs_by_material_groups_case_insensitively() {
+        let material = |name: Option<&str>| with(run(10, OK), |r| r.material = name.map(String::from));
+        let runs = [
+            material(Some("PLA")),
+            material(Some("pla")),
+            material(Some(" PETG ")),
+            material(None),
+            material(Some("   ")),
+            with(run(10, CLOG), |r| r.material = Some("ABS".to_string())),
+        ];
+
+        assert_eq!(
+            jobs_by_material(&runs),
+            vec![("PLA".to_string(), 2), (NO_MATERIAL.to_string(), 2), ("PETG".to_string(), 1)]
+        );
+    }
+
+    #[test]
+    fn granularity_keys() {
+        let monday = NaiveDate::from_ymd_opt(2026, 11, 16).unwrap();
+        let sunday = NaiveDate::from_ymd_opt(2026, 11, 22).unwrap();
+        let new_year = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(); // todavía es la semana 53 de 2026
+
+        assert_eq!(Granularity::Day.key(monday), "2026-11-16");
+        assert_eq!(Granularity::Week.key(monday), "2026-W47");
+        assert_eq!(Granularity::Week.key(sunday), "2026-W47");
+        assert_eq!(Granularity::Week.key(new_year), "2026-W53");
+        assert_eq!(Granularity::Month.key(monday), "2026-11");
+        assert_eq!(Granularity::Year.key(monday), "2026");
+        assert_eq!(Granularity::parse(" Week "), Some(Granularity::Week));
+        assert_eq!(Granularity::parse("hora"), None);
+        assert_eq!(Granularity::Month.as_str(), "month");
+    }
+
+    #[test]
+    fn jobs_per_period_are_chronological_and_skip_failures() {
+        let on = |day: u32, outcome: Outcome| {
+            with(run(10, outcome), |r| {
+                r.started_at = at(day, 9, 0);
+                r.finished_at = at(day, 10, 0);
+            })
+        };
+        let runs = [on(17, OK), on(16, OK), on(16, OK), on(16, CLOG), on(23, OK)];
+
+        assert_eq!(
+            jobs_per_period(&runs, Granularity::Day),
+            vec![("2026-11-16".to_string(), 2), ("2026-11-17".to_string(), 1), ("2026-11-23".to_string(), 1)]
+        );
+        assert_eq!(
+            jobs_per_period(&runs, Granularity::Week),
+            vec![("2026-W47".to_string(), 3), ("2026-W48".to_string(), 1)]
+        );
+        assert_eq!(jobs_per_period(&runs, Granularity::Year), vec![("2026".to_string(), 4)]);
+        assert!(jobs_per_period(&[], Granularity::Day).is_empty());
+    }
+
+    // ---------- solicitudes ----------
+
+    #[test]
+    fn job_counts_only_look_at_requests_of_the_period() {
+        let requests = [
+            RequestRow { id: 1, created_at: at(16, 8, 0) },
+            RequestRow { id: 2, created_at: at(17, 8, 0) },
+            RequestRow { id: 3, created_at: at(18, 0, 0) }, // el límite final no entra
+            RequestRow { id: 4, created_at: at(10, 8, 0) }, // antes del período
+        ];
+        let piece = |request: i64, status: &str| PieceRow { print_request_id: request, status: status.to_string() };
+        let pieces = [
+            piece(1, "finalizada"),
+            piece(1, "cancelada"),
+            piece(2, "pendiente"),
+            piece(2, "programada"),
+            piece(2, "en_ejecucion"),
+            piece(3, "finalizada"),
+            piece(4, "finalizada"),
+        ];
+
+        let counts = job_counts(&requests, &pieces, at(16, 0, 0), at(18, 0, 0));
+
+        assert_eq!(
+            counts,
+            JobCounts { requests_received: 2, pieces: 5, finished: 1, cancelled: 1, pending: 3 }
+        );
+        assert_eq!(job_counts(&[], &[], at(16, 0, 0), at(18, 0, 0)).requests_received, 0);
     }
 }
