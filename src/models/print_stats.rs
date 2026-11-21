@@ -17,7 +17,7 @@ use std::f64::consts::PI;
 
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 
-use crate::models::print_run::{FailureCause, Outcome, PrintRun};
+use crate::models::print_run::PrintRun;
 use crate::models::scheduler::Priority;
 
 /// Diámetro del filamento que usa el LMA (el mismo que `filament_diameter` del perfil).
@@ -56,14 +56,8 @@ pub struct PrintStats {
     pub failures: usize,
     /// Fracción de impresiones exitosas (de 0 a 1). `None` si no hay impresiones.
     pub success_rate: Option<f64>,
-    /// Causas de falla de la más frecuente a la menos frecuente (con "sin indicar" incluida).
-    pub failure_causes: Vec<(FailureCause, usize)>,
     /// Cuántas son un nuevo intento de una pieza que había fallado.
     pub reprints: usize,
-    /// Minutos que las impresoras estuvieron imprimiendo (exitosas y fallidas).
-    pub total_minutes: i64,
-    /// De esos, los gastados en impresiones que fallaron.
-    pub failed_minutes: i64,
     /// Duración promedio de una impresión exitosa (las fallidas se cortan a mitad de camino).
     pub average_minutes: Option<f64>,
     /// Espera promedio desde que se creó la solicitud hasta que empezó a imprimirse, contando
@@ -85,24 +79,14 @@ pub struct PrintStats {
 
 pub fn summarize(runs: &[PrintRun]) -> PrintStats {
     let total = runs.len();
-    let failures = runs.iter().filter(|run| run.outcome.is_failure()).count();
+    let failures = runs.iter().filter(|run| !run.succeeded).count();
     let successes = total - failures;
 
-    let minutes = |filter: fn(&PrintRun) -> bool| -> i64 {
-        runs.iter().filter(|run| filter(run)).map(PrintRun::duration_minutes).sum()
-    };
-    let total_minutes = minutes(|_| true);
-    let failed_minutes = minutes(|run| run.outcome.is_failure());
-    let successful_minutes = total_minutes - failed_minutes;
-
-    let mut causes: HashMap<FailureCause, usize> = HashMap::new();
-    for run in runs {
-        if let Outcome::Failure(cause) = run.outcome {
-            *causes.entry(cause).or_insert(0) += 1;
-        }
-    }
-    let mut failure_causes: Vec<(FailureCause, usize)> = causes.into_iter().collect();
-    failure_causes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.as_str().cmp(b.0.as_str())));
+    let successful_minutes: i64 = runs
+        .iter()
+        .filter(|run| run.succeeded)
+        .map(PrintRun::duration_minutes)
+        .sum();
 
     // espera: solo el primer intento de cada pieza, y sin fechas que no cierran
     let waits: Vec<i64> = runs
@@ -126,17 +110,14 @@ pub fn summarize(runs: &[PrintRun]) -> PrintStats {
         successes,
         failures,
         success_rate: ratio(successes as f64, total as f64),
-        failure_causes,
         reprints: runs.iter().filter(|run| run.is_reprint).count(),
-        total_minutes,
-        failed_minutes,
         average_minutes: ratio(successful_minutes as f64, successes as f64),
         average_wait_minutes: ratio(waits.iter().sum::<i64>() as f64, waits.len() as f64),
         average_deviation_minutes: ratio(deviations.iter().sum::<i64>() as f64, deviations.len() as f64),
         overruns: deviations.iter().filter(|deviation| **deviation > 0).count(),
         filament_mm: filament(|_| true),
-        produced_mm: filament(|run| !run.outcome.is_failure()),
-        wasted_mm: filament(|run| run.outcome.is_failure()),
+        produced_mm: filament(|run| run.succeeded),
+        wasted_mm: filament(|run| !run.succeeded),
         without_filament: runs.iter().filter(|run| run.filament_mm.is_none()).count(),
     }
 }
@@ -163,6 +144,7 @@ pub struct PrinterUsage {
     pub failures: usize,
     /// Minutos que estuvo imprimiendo.
     pub used_minutes: i64,
+    pub failed_minutes: i64,
     /// Minutos del período en que existió (ver el supuesto de arriba).
     pub available_minutes: i64,
     /// `used / available`. `None` si no hubo tiempo disponible.
@@ -173,10 +155,24 @@ pub struct PrinterUsage {
     pub without_filament: usize,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct BusyPeriod {
+    pub printer_id: i64,
+    pub start: DateTime<Utc>,
+    pub end: Option<DateTime<Utc>>,
+    pub failed: bool,
+}
+
+fn minutes_within(period: &BusyPeriod, from: DateTime<Utc>, to: DateTime<Utc>) -> i64 {
+    let end = period.end.map_or(to, |end| end.min(to));
+    (end - period.start.max(from)).num_minutes().max(0)
+}
+
 /// Uso de cada impresora entre `from` (incluido) y `to` (excluido), sin contar el futuro:
 /// el tiempo disponible llega hasta `now`. Ordenadas por id.
 pub fn printer_usage(
     runs: &[PrintRun],
+    busy: &[BusyPeriod],
     printers: &[PrinterInfo],
     from: DateTime<Utc>,
     to: DateTime<Utc>,
@@ -186,32 +182,42 @@ pub fn printer_usage(
     for run in runs {
         by_printer.entry(run.printer_id).or_default().push(run);
     }
+    let window_end = to.min(now);
 
     let mut usage: Vec<PrinterUsage> = printers
         .iter()
-        .filter(|printer| printer.active || by_printer.contains_key(&printer.id))
+        .filter(|printer| {
+            printer.active
+                || by_printer.contains_key(&printer.id)
+                || busy.iter().any(|period| period.printer_id == printer.id)
+        })
         .map(|printer| {
             let printer_runs = by_printer.get(&printer.id).map(Vec::as_slice).unwrap_or(&[]);
-            let used_minutes: i64 = printer_runs.iter().map(|run| run.duration_minutes()).sum();
-
             let window_start = from.max(printer.created_at);
-            let window_end = to.min(now);
+            let minutes = |only_failed: bool| -> i64 {
+                busy.iter()
+                    .filter(|period| period.printer_id == printer.id && (period.failed || !only_failed))
+                    .map(|period| minutes_within(period, window_start, window_end))
+                    .sum()
+            };
+            let used_minutes = minutes(false);
             let available_minutes = (window_end - window_start).num_minutes().max(0);
 
             PrinterUsage {
                 id: printer.id,
                 name: printer.name.clone(),
                 prints: printer_runs.len(),
-                successes: printer_runs.iter().filter(|run| !run.outcome.is_failure()).count(),
-                failures: printer_runs.iter().filter(|run| run.outcome.is_failure()).count(),
+                successes: printer_runs.iter().filter(|run| run.succeeded).count(),
+                failures: printer_runs.iter().filter(|run| !run.succeeded).count(),
                 used_minutes,
+                failed_minutes: minutes(true),
                 available_minutes,
                 occupancy: ratio(used_minutes as f64, available_minutes as f64),
                 filament_mm: sum_mm(printer_runs.iter().filter_map(|run| run.filament_mm)),
                 produced_mm: sum_mm(
                     printer_runs
                         .iter()
-                        .filter(|run| !run.outcome.is_failure())
+                        .filter(|run| run.succeeded)
                         .filter_map(|run| run.filament_mm),
                 ),
                 without_filament: printer_runs.iter().filter(|run| run.filament_mm.is_none()).count(),
@@ -226,7 +232,7 @@ pub fn printer_usage(
 
 /// Los trabajos realizados son los intentos que terminaron bien.
 fn completed(runs: &[PrintRun]) -> impl Iterator<Item = &PrintRun> {
-    runs.iter().filter(|run| !run.outcome.is_failure())
+    runs.iter().filter(|run| run.succeeded)
 }
 
 /// Trabajos realizados por tipo de usuario (según su mail), de más a menos.
@@ -381,7 +387,7 @@ mod tests {
 
     /// Un intento de la impresora 1 el lunes 16 a las 9, que duró `minutes` y estaba planeado
     /// para 60 minutos, de una solicitud creada una hora antes.
-    fn run(minutes: i64, outcome: Outcome) -> PrintRun {
+    fn run(minutes: i64, succeeded: bool) -> PrintRun {
         PrintRun {
             entry_id: 1,
             print_request_id: 1,
@@ -391,7 +397,7 @@ mod tests {
             finished_at: at(16, 9, 0) + Duration::minutes(minutes),
             scheduled_start: at(16, 9, 0),
             scheduled_end: at(16, 10, 0),
-            outcome,
+            succeeded,
             notes: None,
             is_reprint: false,
             filament_mm: None,
@@ -401,9 +407,8 @@ mod tests {
         }
     }
 
-    const OK: Outcome = Outcome::Success;
-    const CLOG: Outcome = Outcome::Failure(FailureCause::Clog);
-    const ADHESION: Outcome = Outcome::Failure(FailureCause::BedAdhesion);
+    const OK: bool = true;
+    const FAILED: bool = false;
 
     fn with(run: PrintRun, change: impl FnOnce(&mut PrintRun)) -> PrintRun {
         let mut run = run;
@@ -422,7 +427,6 @@ mod tests {
         assert_eq!(stats.average_minutes, None);
         assert_eq!(stats.average_wait_minutes, None);
         assert_eq!(stats.average_deviation_minutes, None);
-        assert!(stats.failure_causes.is_empty());
         assert_eq!(stats.filament_mm, 0.0);
         // no -0.0: saldría como "-0" en el JSON
         assert!(stats.filament_mm.is_sign_positive() && stats.wasted_mm.is_sign_positive());
@@ -430,38 +434,15 @@ mod tests {
 
     #[test]
     fn counts_rate_and_times() {
-        let runs = [run(60, OK), run(120, OK), run(30, CLOG), with(run(90, OK), |r| r.is_reprint = true)];
+        let runs = [run(60, OK), run(120, OK), run(30, FAILED), with(run(90, OK), |r| r.is_reprint = true)];
 
         let stats = summarize(&runs);
 
         assert_eq!((stats.total, stats.successes, stats.failures), (4, 3, 1));
         assert_eq!(stats.success_rate, Some(0.75));
-        assert_eq!(stats.total_minutes, 300);
-        assert_eq!(stats.failed_minutes, 30);
         // el promedio es de las exitosas: (60 + 120 + 90) / 3
         assert_eq!(stats.average_minutes, Some(90.0));
         assert_eq!(stats.reprints, 1);
-    }
-
-    #[test]
-    fn failure_causes_are_sorted_by_frequency_and_include_unspecified() {
-        let unspecified = Outcome::Failure(FailureCause::Unspecified);
-        let runs = [
-            run(10, ADHESION),
-            run(10, CLOG),
-            run(10, CLOG),
-            run(10, unspecified),
-            run(10, OK),
-        ];
-
-        assert_eq!(
-            summarize(&runs).failure_causes,
-            vec![
-                (FailureCause::Clog, 2),
-                (FailureCause::BedAdhesion, 1),
-                (FailureCause::Unspecified, 1)
-            ]
-        );
     }
 
     #[test]
@@ -495,7 +476,7 @@ mod tests {
         let runs = [
             with(run(60, OK), |r| r.filament_mm = Some(1000.0)),
             with(run(60, OK), |r| r.filament_mm = Some(500.0)),
-            with(run(20, CLOG), |r| r.filament_mm = Some(300.0)),
+            with(run(20, FAILED), |r| r.filament_mm = Some(300.0)),
             run(60, OK), // el G-code no traía el dato
         ];
 
@@ -523,11 +504,22 @@ mod tests {
         PrinterInfo { id, name: format!("Impresora {id}"), active, created_at }
     }
 
-    fn on_printer(printer_id: i64, minutes: i64, outcome: Outcome, filament: Option<f64>) -> PrintRun {
-        with(run(minutes, outcome), |r| {
+    fn on_printer(printer_id: i64, minutes: i64, succeeded: bool, filament: Option<f64>) -> PrintRun {
+        with(run(minutes, succeeded), |r| {
             r.printer_id = printer_id;
             r.filament_mm = filament;
         })
+    }
+
+    fn busy_of(runs: &[PrintRun]) -> Vec<BusyPeriod> {
+        runs.iter()
+            .map(|run| BusyPeriod {
+                printer_id: run.printer_id,
+                start: run.started_at,
+                end: Some(run.finished_at),
+                failed: !run.succeeded,
+            })
+            .collect()
     }
 
     #[test]
@@ -539,11 +531,11 @@ mod tests {
         let printers = [printer(1, true, at(1, 0, 0)), printer(2, true, at(1, 0, 0))];
         let runs = [
             on_printer(1, 180, OK, Some(1000.0)),
-            on_printer(1, 60, CLOG, Some(500.0)),
+            on_printer(1, 60, FAILED, Some(500.0)),
             on_printer(2, 720, OK, None),
         ];
 
-        let usage = printer_usage(&runs, &printers, from, to, now);
+        let usage = printer_usage(&runs, &busy_of(&runs), &printers, from, to, now);
 
         assert_eq!(usage.len(), 2);
         assert_eq!(usage[0].id, 1);
@@ -566,7 +558,7 @@ mod tests {
             printer(2, true, at(16, 6, 0)), // se creó el 16 a las 6
         ];
 
-        let usage = printer_usage(&[], &printers, from, to, now);
+        let usage = printer_usage(&[], &[], &printers, from, to, now);
 
         assert_eq!(usage[0].available_minutes, 12 * 60);
         assert_eq!(usage[1].available_minutes, 6 * 60);
@@ -577,7 +569,7 @@ mod tests {
     fn a_period_in_the_future_has_no_availability_and_no_occupancy() {
         let printers = [printer(1, true, at(1, 0, 0))];
 
-        let usage = printer_usage(&[], &printers, at(20, 0, 0), at(21, 0, 0), at(16, 0, 0));
+        let usage = printer_usage(&[], &[], &printers, at(20, 0, 0), at(21, 0, 0), at(16, 0, 0));
 
         assert_eq!(usage[0].available_minutes, 0);
         assert_eq!(usage[0].occupancy, None);
@@ -588,10 +580,50 @@ mod tests {
         let printers = [printer(1, true, at(1, 0, 0)), printer(2, false, at(1, 0, 0)), printer(3, false, at(1, 0, 0))];
         let runs = [on_printer(3, 60, OK, None)];
 
-        let usage = printer_usage(&runs, &printers, at(16, 0, 0), at(17, 0, 0), at(20, 0, 0));
+        let usage = printer_usage(&runs, &busy_of(&runs), &printers, at(16, 0, 0), at(17, 0, 0), at(20, 0, 0));
 
         let ids: Vec<i64> = usage.iter().map(|printer| printer.id).collect();
         assert_eq!(ids, vec![1, 3]);
+    }
+
+    #[test]
+    fn a_print_that_crosses_days_splits_its_hours_between_them() {
+        let printers = [printer(1, true, at(1, 0, 0))];
+        let busy = [BusyPeriod { printer_id: 1, start: at(16, 21, 0), end: Some(at(17, 21, 0)), failed: false }];
+        let used = |from, to| printer_usage(&[], &busy, &printers, from, to, at(20, 0, 0))[0].used_minutes;
+
+        assert_eq!(used(at(16, 0, 0), at(17, 0, 0)), 3 * 60);
+        assert_eq!(used(at(17, 0, 0), at(18, 0, 0)), 21 * 60);
+        assert_eq!(used(at(16, 0, 0), at(18, 0, 0)), 24 * 60);
+        assert_eq!(used(at(18, 0, 0), at(19, 0, 0)), 0);
+    }
+
+    #[test]
+    fn failed_minutes_are_also_split_between_periods() {
+        let printers = [printer(1, true, at(1, 0, 0))];
+        let busy = [
+            BusyPeriod { printer_id: 1, start: at(16, 14, 0), end: Some(at(16, 17, 0)), failed: false },
+            BusyPeriod { printer_id: 1, start: at(16, 22, 0), end: Some(at(17, 2, 0)), failed: true },
+        ];
+        let usage = |from, to| printer_usage(&[], &busy, &printers, from, to, at(20, 0, 0))[0].clone();
+
+        let monday = usage(at(16, 0, 0), at(17, 0, 0));
+        let tuesday = usage(at(17, 0, 0), at(18, 0, 0));
+
+        assert_eq!((monday.used_minutes, monday.failed_minutes), (5 * 60, 2 * 60));
+        assert_eq!((tuesday.used_minutes, tuesday.failed_minutes), (2 * 60, 2 * 60));
+    }
+
+    #[test]
+    fn a_print_in_progress_counts_until_now() {
+        let printers = [printer(1, true, at(1, 0, 0))];
+        let busy = [BusyPeriod { printer_id: 1, start: at(16, 14, 0), end: None, failed: false }];
+
+        let usage = printer_usage(&[], &busy, &printers, at(16, 0, 0), at(17, 0, 0), at(16, 18, 0));
+
+        assert_eq!(usage[0].used_minutes, 4 * 60);
+        assert_eq!(usage[0].available_minutes, 18 * 60);
+        assert_eq!(usage[0].prints, 0);
     }
 
     // ---------- agrupaciones ----------
@@ -601,7 +633,7 @@ mod tests {
         let runs = [
             run(10, OK),
             run(10, OK),
-            run(10, CLOG), // no cuenta: falló
+            run(10, FAILED), // no cuenta: falló
             with(run(10, OK), |r| r.requester_email = "x@uba.ar".to_string()),
             with(run(10, OK), |r| r.requester_email = "x@gmail.com".to_string()),
             with(run(10, OK), |r| r.requester_email = "y@gmail.com".to_string()),
@@ -622,7 +654,7 @@ mod tests {
             material(Some(" PETG ")),
             material(None),
             material(Some("   ")),
-            with(run(10, CLOG), |r| r.material = Some("ABS".to_string())),
+            with(run(10, FAILED), |r| r.material = Some("ABS".to_string())),
         ];
 
         assert_eq!(
@@ -650,13 +682,13 @@ mod tests {
 
     #[test]
     fn jobs_per_period_are_chronological_and_skip_failures() {
-        let on = |day: u32, outcome: Outcome| {
-            with(run(10, outcome), |r| {
+        let on = |day: u32, succeeded: bool| {
+            with(run(10, succeeded), |r| {
                 r.started_at = at(day, 9, 0);
                 r.finished_at = at(day, 10, 0);
             })
         };
-        let runs = [on(17, OK), on(16, OK), on(16, OK), on(16, CLOG), on(23, OK)];
+        let runs = [on(17, OK), on(16, OK), on(16, OK), on(16, FAILED), on(23, OK)];
 
         assert_eq!(
             jobs_per_period(&runs, Granularity::Day),

@@ -10,103 +10,13 @@ use crate::utils::error::ApplicationError;
 
 const MAX_NOTES: usize = 500;
 
-/// Por qué falló una impresión.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum FailureCause {
-    /// La pieza se despegó de la cama.
-    BedAdhesion,
-    /// Se tapó la boquilla o se trabó el filamento.
-    Clog,
-    /// Se terminó el filamento.
-    FilamentRunOut,
-    /// Se cortó la luz.
-    PowerOutage,
-    /// El modelo no se podía imprimir bien (por ejemplo, paredes muy finas).
-    ModelProblem,
-    Other,
-    /// El operador no indicó la causa. No se guarda: es la ausencia de causa.
-    Unspecified,
-}
-
-impl FailureCause {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            FailureCause::BedAdhesion => "bed_adhesion",
-            FailureCause::Clog => "clog",
-            FailureCause::FilamentRunOut => "filament_run_out",
-            FailureCause::PowerOutage => "power_outage",
-            FailureCause::ModelProblem => "model_problem",
-            FailureCause::Other => "other",
-            FailureCause::Unspecified => "unspecified",
-        }
+pub fn validate_notes(notes: Option<&str>) -> Result<(), ApplicationError> {
+    if notes.is_some_and(|notes| notes.chars().count() > MAX_NOTES) {
+        return Err(ApplicationError::BadRequest(format!(
+            "las notas no pueden superar los {MAX_NOTES} caracteres"
+        )));
     }
-
-    /// Una causa que indica el operador. `Unspecified` no se puede elegir.
-    pub fn parse(text: &str) -> Option<Self> {
-        match text.trim().to_lowercase().as_str() {
-            "bed_adhesion" => Some(FailureCause::BedAdhesion),
-            "clog" => Some(FailureCause::Clog),
-            "filament_run_out" => Some(FailureCause::FilamentRunOut),
-            "power_outage" => Some(FailureCause::PowerOutage),
-            "model_problem" => Some(FailureCause::ModelProblem),
-            "other" => Some(FailureCause::Other),
-            _ => None,
-        }
-    }
-
-    /// Lo que figura en la columna `failure_cause`: vacío es `Unspecified`.
-    pub fn from_column(column: Option<&str>) -> Result<Self, ApplicationError> {
-        match column {
-            None => Ok(FailureCause::Unspecified),
-            Some(text) => FailureCause::parse(text).ok_or_else(|| {
-                ApplicationError::InternalServerError(format!("causa de falla desconocida en la base: {text}"))
-            }),
-        }
-    }
-}
-
-/// Cómo salió una impresión.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Outcome {
-    Success,
-    Failure(FailureCause),
-}
-
-impl Outcome {
-    pub fn is_failure(&self) -> bool {
-        matches!(self, Outcome::Failure(_))
-    }
-}
-
-/// Lo que el operador puede agregar al marcar una pieza como finalizada o fallida.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct FinishDetails {
-    /// Solo si la impresión falló. Sin causa, queda como "sin indicar".
-    pub failure_cause: Option<FailureCause>,
-    pub notes: Option<String>,
-}
-
-impl FinishDetails {
-    pub fn validate(&self, succeeded: bool) -> Result<(), ApplicationError> {
-        if succeeded && self.failure_cause.is_some() {
-            return Err(ApplicationError::BadRequest(
-                "una impresión finalizada no puede tener causa de falla".to_string(),
-            ));
-        }
-        if self.failure_cause == Some(FailureCause::Unspecified) {
-            return Err(ApplicationError::BadRequest(
-                "elegí una causa de falla o dejala vacía".to_string(),
-            ));
-        }
-        if let Some(notes) = &self.notes
-            && notes.chars().count() > MAX_NOTES
-        {
-            return Err(ApplicationError::BadRequest(format!(
-                "las notas no pueden superar los {MAX_NOTES} caracteres"
-            )));
-        }
-        Ok(())
-    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -122,7 +32,7 @@ pub struct PrintRun {
     /// El turno que planeó la agenda.
     pub scheduled_start: DateTime<Utc>,
     pub scheduled_end: DateTime<Utc>,
-    pub outcome: Outcome,
+    pub succeeded: bool,
     pub notes: Option<String>,
     /// Es un intento posterior a uno fallido de la misma pieza.
     pub is_reprint: bool,
@@ -155,42 +65,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn failure_cause_round_trips_and_unspecified_cannot_be_chosen() {
-        for cause in [
-            FailureCause::BedAdhesion,
-            FailureCause::Clog,
-            FailureCause::FilamentRunOut,
-            FailureCause::PowerOutage,
-            FailureCause::ModelProblem,
-            FailureCause::Other,
-        ] {
-            assert_eq!(FailureCause::parse(cause.as_str()), Some(cause));
-        }
-        assert_eq!(FailureCause::parse(" CLOG "), Some(FailureCause::Clog));
-        assert_eq!(FailureCause::parse("inventada"), None);
-        assert_eq!(FailureCause::parse("unspecified"), None);
-    }
-
-    #[test]
-    fn an_empty_column_is_an_unspecified_cause() {
-        assert_eq!(FailureCause::from_column(None).unwrap(), FailureCause::Unspecified);
-        assert_eq!(FailureCause::from_column(Some("clog")).unwrap(), FailureCause::Clog);
-        assert!(FailureCause::from_column(Some("rara")).is_err());
-    }
-
-    #[test]
-    fn finish_details_rules() {
-        let none = FinishDetails::default();
-        let clog = FinishDetails { failure_cause: Some(FailureCause::Clog), notes: None };
-        let unspecified = FinishDetails { failure_cause: Some(FailureCause::Unspecified), notes: None };
-        let long = FinishDetails { failure_cause: None, notes: Some("a".repeat(MAX_NOTES + 1)) };
-        let fits = FinishDetails { failure_cause: None, notes: Some("a".repeat(MAX_NOTES)) };
-
-        assert!(none.validate(true).is_ok() && none.validate(false).is_ok());
-        assert!(clog.validate(false).is_ok());
-        assert!(matches!(clog.validate(true), Err(ApplicationError::BadRequest(_))));
-        assert!(matches!(unspecified.validate(false), Err(ApplicationError::BadRequest(_))));
-        assert!(matches!(long.validate(false), Err(ApplicationError::BadRequest(_))));
-        assert!(fits.validate(true).is_ok());
+    fn notes_have_a_maximum_length() {
+        assert!(validate_notes(None).is_ok());
+        assert!(validate_notes(Some(&"a".repeat(MAX_NOTES))).is_ok());
+        assert!(matches!(
+            validate_notes(Some(&"a".repeat(MAX_NOTES + 1))),
+            Err(ApplicationError::BadRequest(_))
+        ));
     }
 }

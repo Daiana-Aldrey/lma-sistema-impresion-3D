@@ -4,13 +4,13 @@
 use chrono::{DateTime, Local, NaiveDateTime, Utc};
 
 use super::Database;
-use crate::models::print_run::{FailureCause, Outcome, PrintRun};
-use crate::models::print_stats::{PieceRow, PrinterInfo, RequestRow};
+use crate::models::print_run::PrintRun;
+use crate::models::print_stats::{BusyPeriod, PieceRow, PrinterInfo, RequestRow};
 use crate::models::scheduler::agenda_json::parse_agenda_date_time;
 use crate::utils::error::ApplicationError;
 
 /// (id, solicitud, pieza, impresora, inicio real, fin real, turno desde, turno hasta,
-///  resultado, causa, notas, es reimpresión, filamento, material, mail, solicitud creada)
+///  salió bien, notas, es reimpresión, filamento, material, mail, solicitud creada)
 type RunRow = (
     i64,
     i64,
@@ -20,8 +20,7 @@ type RunRow = (
     String,
     String,
     String,
-    String,
-    Option<String>,
+    bool,
     Option<String>,
     bool,
     Option<f64>,
@@ -34,7 +33,7 @@ type RunRow = (
 /// intento no tiene hora real (terminó antes de que se registrara), se usa la del turno.
 const RUNS_SQL: &str = "SELECT e.id, e.print_request_id, e.piece_number, e.printer_id, \
         COALESCE(e.started_at, e.start_at), COALESCE(e.finished_at, e.end_at), e.start_at, e.end_at, \
-        e.result, e.failure_cause, e.notes, \
+        e.result = 'finalizada', e.notes, \
         EXISTS (SELECT 1 FROM agenda_entries o \
                 WHERE o.print_request_id = e.print_request_id AND o.piece_number = e.piece_number \
                   AND o.id < e.id AND o.result = 'fallida'), \
@@ -47,6 +46,15 @@ const RUNS_SQL: &str = "SELECT e.id, e.print_request_id, e.piece_number, e.print
      WHERE e.result IN ('finalizada', 'fallida') \
        AND COALESCE(e.started_at, e.start_at) >= ? AND COALESCE(e.started_at, e.start_at) < ? \
      ORDER BY COALESCE(e.started_at, e.start_at), e.id";
+
+const BUSY_SQL: &str = "SELECT e.printer_id, COALESCE(e.started_at, e.start_at), \
+        CASE WHEN e.result IS NULL THEN NULL ELSE COALESCE(e.finished_at, e.end_at) END, \
+        e.result IS 'fallida' \
+     FROM agenda_entries e \
+     JOIN pieces p ON p.print_request_id = e.print_request_id AND p.piece_number = e.piece_number \
+     WHERE (e.result IN ('finalizada', 'fallida') OR (e.result IS NULL AND p.status = 'en_ejecucion')) \
+       AND COALESCE(e.started_at, e.start_at) < ?2 \
+       AND (e.result IS NULL OR COALESCE(e.finished_at, e.end_at) > ?1)";
 
 fn invalid_date(text: &str) -> ApplicationError {
     ApplicationError::InternalServerError(format!("fecha inválida en la base: {text}"))
@@ -73,8 +81,7 @@ fn row_to_run(row: RunRow) -> Result<PrintRun, ApplicationError> {
         finished_at,
         scheduled_start,
         scheduled_end,
-        result,
-        failure_cause,
+        succeeded,
         notes,
         is_reprint,
         filament_mm,
@@ -82,11 +89,6 @@ fn row_to_run(row: RunRow) -> Result<PrintRun, ApplicationError> {
         requester_email,
         request_created_at,
     ) = row;
-
-    let outcome = match result.as_str() {
-        "finalizada" => Outcome::Success,
-        _ => Outcome::Failure(FailureCause::from_column(failure_cause.as_deref())?),
-    };
 
     Ok(PrintRun {
         entry_id,
@@ -97,7 +99,7 @@ fn row_to_run(row: RunRow) -> Result<PrintRun, ApplicationError> {
         finished_at: agenda_time(&finished_at)?,
         scheduled_start: agenda_time(&scheduled_start)?,
         scheduled_end: agenda_time(&scheduled_end)?,
-        outcome,
+        succeeded,
         notes,
         is_reprint,
         filament_mm,
@@ -115,6 +117,22 @@ impl Database {
             .runtime
             .block_on(sqlx::query_as(RUNS_SQL).bind(from).bind(to).fetch_all(&self.pool))?;
         rows.into_iter().map(row_to_run).collect()
+    }
+
+    pub fn list_busy_periods(&self, from: &str, to: &str) -> Result<Vec<BusyPeriod>, ApplicationError> {
+        let rows: Vec<(i64, String, Option<String>, bool)> = self
+            .runtime
+            .block_on(sqlx::query_as(BUSY_SQL).bind(from).bind(to).fetch_all(&self.pool))?;
+        rows.into_iter()
+            .map(|(printer_id, start, end, failed)| {
+                Ok(BusyPeriod {
+                    printer_id,
+                    start: agenda_time(&start)?,
+                    end: end.as_deref().map(agenda_time).transpose()?,
+                    failed,
+                })
+            })
+            .collect()
     }
 
     pub fn list_requests_for_stats(&self) -> Result<Vec<RequestRow>, ApplicationError> {
@@ -153,7 +171,6 @@ mod tests {
     use super::*;
     use crate::db::test_support::{test_database, unknown_parameters};
     use crate::models::print_request::{NewPrintFile, NewPrintRequest};
-    use crate::models::print_run::FinishDetails;
     use crate::models::scheduler::LabHours;
     use crate::slicer::stl_file::FileKey;
 
@@ -219,11 +236,11 @@ mod tests {
         let request = approved_request(&database, "ana@fi.uba.ar", 60, Some(2500));
         let ids = start_everything(&database);
 
-        database.finish_entry(ids[0], true, &FinishDetails::default(), monday(15, 10)).unwrap();
+        database.finish_entry(ids[0], true, None, monday(15, 10)).unwrap();
 
         let run = &runs(&database)[0];
         assert_eq!(run.print_request_id, request);
-        assert_eq!(run.outcome, Outcome::Success);
+        assert!(run.succeeded);
         assert_eq!(run.started_at, monday(13, 0));
         assert_eq!(run.finished_at, monday(15, 10));
         assert_eq!(run.duration_minutes(), 130);
@@ -236,47 +253,30 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_keeps_its_cause_and_notes() {
+    fn a_failure_keeps_its_notes() {
         let database = test_database();
         approved_request(&database, "ana@fi.uba.ar", 60, None);
         let ids = start_everything(&database);
-        let details = FinishDetails {
-            failure_cause: Some(FailureCause::BedAdhesion),
-            notes: Some("  se despegó a la mitad  ".to_string()),
-        };
 
-        database.finish_entry(ids[0], false, &details, monday(14, 0)).unwrap();
+        database.finish_entry(ids[0], false, Some("  se despegó a la mitad  "), monday(14, 0)).unwrap();
 
         let run = &runs(&database)[0];
-        assert_eq!(run.outcome, Outcome::Failure(FailureCause::BedAdhesion));
+        assert!(!run.succeeded);
         assert_eq!(run.notes.as_deref(), Some("se despegó a la mitad"));
         assert_eq!(run.filament_mm, None);
     }
 
     #[test]
-    fn a_failure_without_cause_is_unspecified() {
+    fn notes_that_are_too_long_are_rejected_and_change_nothing() {
         let database = test_database();
         approved_request(&database, "ana@fi.uba.ar", 60, None);
         let ids = start_everything(&database);
 
-        database.finish_entry(ids[0], false, &FinishDetails::default(), monday(14, 0)).unwrap();
-
-        assert_eq!(runs(&database)[0].outcome, Outcome::Failure(FailureCause::Unspecified));
-    }
-
-    #[test]
-    fn invalid_details_are_rejected_and_change_nothing() {
-        let database = test_database();
-        approved_request(&database, "ana@fi.uba.ar", 60, None);
-        let ids = start_everything(&database);
-        let cause_on_success = FinishDetails { failure_cause: Some(FailureCause::Clog), notes: None };
-
-        let error = database.finish_entry(ids[0], true, &cause_on_success, monday(14, 0)).unwrap_err();
+        let error = database.finish_entry(ids[0], false, Some(&"a".repeat(501)), monday(14, 0)).unwrap_err();
 
         assert!(matches!(error, ApplicationError::BadRequest(_)));
         assert!(runs(&database).is_empty());
-        // la pieza sigue imprimiéndose: se puede terminar bien después
-        assert!(database.finish_entry(ids[0], true, &FinishDetails::default(), monday(14, 0)).is_ok());
+        assert!(database.finish_entry(ids[0], false, None, monday(14, 0)).is_ok());
     }
 
     #[test]
@@ -286,7 +286,7 @@ mod tests {
         let ids = start_everything(&database);
 
         // un reloj atrasado: "ahora" es antes del comienzo
-        database.finish_entry(ids[0], true, &FinishDetails::default(), monday(9, 0)).unwrap();
+        database.finish_entry(ids[0], true, None, monday(9, 0)).unwrap();
 
         let run = &runs(&database)[0];
         assert_eq!(run.finished_at, run.started_at);
@@ -298,7 +298,7 @@ mod tests {
         let database = test_database();
         approved_request(&database, "ana@fi.uba.ar", 60, None);
         let ids = start_everything(&database);
-        database.finish_entry(ids[0], false, &FinishDetails::default(), monday(14, 0)).unwrap();
+        database.finish_entry(ids[0], false, None, monday(14, 0)).unwrap();
 
         // la pieza vuelve a la agenda: se sugiere, se confirma y se imprime otra vez
         database.plan_suggestions(monday(14, 30), &LabHours::standard()).unwrap();
@@ -310,12 +310,12 @@ mod tests {
             .unwrap();
         database.confirm_entry(retry.id).unwrap();
         database.start_entry(retry.id, monday(15, 0)).unwrap();
-        database.finish_entry(retry.id, true, &FinishDetails::default(), monday(16, 0)).unwrap();
+        database.finish_entry(retry.id, true, None, monday(16, 0)).unwrap();
 
         let all = runs(&database);
         assert_eq!(all.len(), 2);
-        assert!(!all[0].is_reprint && all[0].outcome.is_failure());
-        assert!(all[1].is_reprint && all[1].outcome == Outcome::Success);
+        assert!(!all[0].is_reprint && !all[0].succeeded);
+        assert!(all[1].is_reprint && all[1].succeeded);
         assert_eq!(all[1].started_at, monday(15, 0));
     }
 
@@ -336,7 +336,7 @@ mod tests {
         let database = test_database();
         approved_request(&database, "ana@fi.uba.ar", 60, None);
         let ids = start_everything(&database);
-        database.finish_entry(ids[0], true, &FinishDetails::default(), monday(15, 0)).unwrap();
+        database.finish_entry(ids[0], true, None, monday(15, 0)).unwrap();
 
         let day = |from: &str, to: &str| database.list_print_runs(from, to).unwrap().len();
 
@@ -352,7 +352,7 @@ mod tests {
         let database = test_database();
         let request = approved_request(&database, "ana@fi.uba.ar", 60, Some(1000));
         let ids = start_everything(&database);
-        database.finish_entry(ids[0], false, &FinishDetails::default(), monday(14, 0)).unwrap();
+        database.finish_entry(ids[0], false, None, monday(14, 0)).unwrap();
 
         // el operador sube otro G-code después de la falla
         database
@@ -375,7 +375,7 @@ mod tests {
             .replace_gcode(FileKey { print_request_id: request, file_number: 1 }, ";TIME:600\n", Some(10.0))
             .unwrap();
         let ids = start_everything(&database);
-        database.finish_entry(ids[0], true, &FinishDetails::default(), monday(14, 0)).unwrap();
+        database.finish_entry(ids[0], true, None, monday(14, 0)).unwrap();
 
         assert_eq!(runs(&database)[0].filament_mm, None);
     }
@@ -385,7 +385,7 @@ mod tests {
         let database = test_database();
         let request = approved_request(&database, "ana@fi.uba.ar", 60, None);
         let ids = start_everything(&database);
-        database.finish_entry(ids[0], true, &FinishDetails::default(), monday(14, 0)).unwrap();
+        database.finish_entry(ids[0], true, None, monday(14, 0)).unwrap();
         database
             .runtime
             .block_on(
@@ -396,6 +396,33 @@ mod tests {
             .unwrap();
 
         assert_eq!(runs(&database)[0].material.as_deref(), Some("PETG"));
+    }
+
+    #[test]
+    fn busy_periods_include_the_piece_being_printed_and_overlapping_runs() {
+        let database = test_database();
+        approved_request(&database, "ana@fi.uba.ar", 60, None);
+        approved_request(&database, "beto@fi.uba.ar", 60, None);
+        let ids = start_everything(&database);
+        database.finish_entry(ids[0], true, None, monday(15, 0)).unwrap();
+        let printer = |id| database.get_agenda_entry(id).unwrap().printer_id;
+        let busy = |from: &str, to: &str| database.list_busy_periods(from, to).unwrap();
+
+        let mut whole_day = busy("2030-01-07T00:00", "2030-01-08T00:00");
+        whole_day.sort_by_key(|period| period.end.is_none());
+
+        assert_eq!(
+            whole_day,
+            vec![
+                BusyPeriod { printer_id: printer(ids[0]), start: monday(13, 0), end: Some(monday(15, 0)), failed: false },
+                BusyPeriod { printer_id: printer(ids[1]), start: monday(13, 0), end: None, failed: false },
+            ]
+        );
+        assert_eq!(busy("2030-01-07T14:00", "2030-01-07T14:30").len(), 2);
+        let after_the_first_one = busy("2030-01-07T15:00", "2030-01-08T00:00");
+        assert_eq!(after_the_first_one.len(), 1);
+        assert_eq!(after_the_first_one[0].end, None);
+        assert!(busy("2030-01-07T00:00", "2030-01-07T13:00").is_empty());
     }
 
     #[test]

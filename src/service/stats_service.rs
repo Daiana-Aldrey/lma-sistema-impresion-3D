@@ -39,7 +39,9 @@ pub fn build_report(
     let start = midnight(from);
     let end = midnight(to + Duration::days(1));
 
-    let runs = database.list_print_runs(&format_agenda_date_time(start), &format_agenda_date_time(end))?;
+    let (start_text, end_text) = (format_agenda_date_time(start), format_agenda_date_time(end));
+    let runs = database.list_print_runs(&start_text, &end_text)?;
+    let busy = database.list_busy_periods(&start_text, &end_text)?;
     let requests = database.list_requests_for_stats()?;
     let pieces = database.list_pieces_for_stats()?;
     let printers = database.list_printers_for_stats()?;
@@ -50,7 +52,7 @@ pub fn build_report(
         granularity,
         jobs: job_counts(&requests, &pieces, start, end),
         prints: summarize(&runs),
-        printers: printer_usage(&runs, &printers, start, end, now),
+        printers: printer_usage(&runs, &busy, &printers, start, end, now),
         by_user_type: jobs_by_user_type(&runs),
         by_material: jobs_by_material(&runs),
         per_period: jobs_per_period(&runs, granularity),
@@ -62,7 +64,6 @@ mod tests {
     use super::*;
     use crate::db::test_support::{test_database, unknown_parameters};
     use crate::models::print_request::{NewPrintFile, NewPrintRequest};
-    use crate::models::print_run::{FailureCause, FinishDetails};
     use crate::models::scheduler::LabHours;
     use crate::models::scheduler::agenda_json::parse_agenda_date_time;
     use crate::slicer::stl_file::FileKey;
@@ -93,7 +94,7 @@ mod tests {
         request.id
     }
 
-    /// Dos solicitudes: una impresa bien (2 h) y otra que falló por un atasco (30 min).
+    /// Dos solicitudes: una impresa bien (2 h) y otra que falló (30 min).
     /// Las dos arrancan el lunes 7 de enero de 2030 a las 13.
     fn scenario(database: &Database) {
         approved_request(database, "ana@fi.uba.ar", 60, 3000);
@@ -105,9 +106,8 @@ mod tests {
         }
         database.start_due_entries(monday(13, 0)).unwrap();
         // son dos impresoras: cada pieza arrancó en la suya
-        let clog = FinishDetails { failure_cause: Some(FailureCause::Clog), notes: None };
-        database.finish_entry(entries[0].id, true, &FinishDetails::default(), monday(15, 0)).unwrap();
-        database.finish_entry(entries[1].id, false, &clog, monday(13, 30)).unwrap();
+        database.finish_entry(entries[0].id, true, None, monday(15, 0)).unwrap();
+        database.finish_entry(entries[1].id, false, None, monday(13, 30)).unwrap();
     }
 
     #[test]
@@ -120,8 +120,6 @@ mod tests {
         assert_eq!(report.prints.total, 2);
         assert_eq!((report.prints.successes, report.prints.failures), (1, 1));
         assert_eq!(report.prints.success_rate, Some(0.5));
-        assert_eq!(report.prints.total_minutes, 150);
-        assert_eq!(report.prints.failure_causes, vec![(FailureCause::Clog, 1)]);
         assert_eq!(report.prints.filament_mm, 4000.0);
         assert_eq!(report.prints.produced_mm, 3000.0);
         assert_eq!(report.prints.wasted_mm, 1000.0);
@@ -130,6 +128,8 @@ mod tests {
         assert_eq!(report.jobs.requests_received, 0); // las solicitudes se crearon hoy, no en 2030
         let used: i64 = report.printers.iter().map(|printer| printer.used_minutes).sum();
         assert_eq!(used, 150);
+        let failed: i64 = report.printers.iter().map(|printer| printer.failed_minutes).sum();
+        assert_eq!(failed, 30);
         // cada impresora tuvo todo el día disponible, menos el futuro: 2030-01-07 de 00:00 a 23:59
         assert!(report.printers.iter().all(|printer| printer.available_minutes == 23 * 60 + 59));
     }

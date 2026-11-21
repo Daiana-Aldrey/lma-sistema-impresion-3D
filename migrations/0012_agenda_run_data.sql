@@ -6,13 +6,9 @@
 --   filament_mm              → mm de filamento que dice el G-code con el que se imprimió.
 --                              Se copia del archivo al empezar, para que un cambio posterior
 --                              del G-code no altere lo que gastó este intento.
---   failure_cause            → por qué falló (solo en intentos fallidos). Vacío = sin indicar.
 --   notes                    → comentario libre del operador.
 -- Los intentos que terminaron antes de esta migración quedan con estas columnas vacías.
 ALTER TABLE agenda_entries ADD COLUMN started_at    TEXT;
 ALTER TABLE agenda_entries ADD COLUMN finished_at   TEXT;
 ALTER TABLE agenda_entries ADD COLUMN filament_mm   REAL CHECK (filament_mm IS NULL OR filament_mm > 0);
-ALTER TABLE agenda_entries ADD COLUMN failure_cause TEXT
-    CHECK (failure_cause IS NULL OR failure_cause IN
-           ('bed_adhesion', 'clog', 'filament_run_out', 'power_outage', 'model_problem', 'other'));
 ALTER TABLE agenda_entries ADD COLUMN notes         TEXT;

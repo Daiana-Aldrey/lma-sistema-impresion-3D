@@ -8,7 +8,7 @@ use sqlx::SqliteConnection;
 use super::Database;
 use crate::constants::model_constants::TOTAL_MARGIN_MINUTES;
 use crate::models::agenda::{AgendaEntry, Notification};
-use crate::models::print_run::FinishDetails;
+use crate::models::print_run::validate_notes;
 use crate::models::lma::{Printer, PrinterStatus, Ticket};
 use crate::models::scheduler::agenda_json::{format_agenda_date_time as format_time, parse_agenda_date_time};
 use crate::models::scheduler::{
@@ -721,15 +721,15 @@ impl Database {
 
     /// Termina la impresión de una pieza: bien (queda finalizada) o mal (el intento queda
     /// como fallido y la pieza vuelve a esperar turno). Guarda cuándo terminó (`now`) y, si
-    /// el operador los indicó, la causa de la falla y las notas.
+    /// el operador las indicó, las notas.
     pub fn finish_entry(
         &self,
         id: i64,
         succeeded: bool,
-        details: &FinishDetails,
+        notes: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<Option<Notification>, ApplicationError> {
-        details.validate(succeeded)?;
+        validate_notes(notes)?;
         self.runtime.block_on(async {
             let mut transaction = self.pool.begin().await?;
             let state = entry_state(&mut transaction, id).await?;
@@ -745,12 +745,11 @@ impl Database {
             // Nunca termina antes de haber empezado, aunque el reloj se haya movido.
             sqlx::query(
                 "UPDATE agenda_entries SET result = ?, finished_at = MAX(?2, COALESCE(started_at, ?2)), \
-                     failure_cause = ?3, notes = ?4 WHERE id = ?5",
+                     notes = ?3 WHERE id = ?4",
             )
             .bind(result)
             .bind(format_time(now))
-            .bind(details.failure_cause.map(|cause| cause.as_str()))
-            .bind(details.notes.as_deref().map(str::trim).filter(|notes| !notes.is_empty()))
+            .bind(notes.map(str::trim).filter(|notes| !notes.is_empty()))
             .bind(id)
             .execute(&mut *transaction)
             .await?;
@@ -938,7 +937,7 @@ mod tests {
         assert_eq!(database.start_due_entries(monday(13, 0)).unwrap().len(), 1);
         assert_eq!(printer_status(&database, entry.printer_id), PrinterStatus::Busy);
 
-        database.finish_entry(entry.id, true, &FinishDetails::default(), monday(15, 0)).unwrap();
+        database.finish_entry(entry.id, true, None, monday(15, 0)).unwrap();
         assert_eq!(printer_status(&database, entry.printer_id), PrinterStatus::Available);
         let finished = database.get_agenda_entry(entry.id).unwrap();
         assert_eq!(finished.result.as_deref(), Some("finalizada"));
@@ -1040,7 +1039,7 @@ mod tests {
         database.cancel_entry(cancelled).unwrap();
         database.confirm_entry(completed).unwrap();
         database.start_entry(completed, monday(13, 0)).unwrap();
-        database.finish_entry(completed, true, &FinishDetails::default(), monday(14, 0)).unwrap();
+        database.finish_entry(completed, true, None, monday(14, 0)).unwrap();
 
         assert!(active_entries(&database).is_empty());
         assert!(database

@@ -49,7 +49,7 @@ impl StatsReport {
              \"requests\":{{\"received\":{},\"pieces\":{},\"finished\":{},\"cancelled\":{},\"pending\":{}}},\
              \"prints\":{{\"total\":{},\"successes\":{},\"failures\":{},\"success_rate\":{},\"reprints\":{},\
              \"total_hours\":{},\"failed_hours\":{},\"average_minutes\":{},\"average_wait_minutes\":{},\
-             \"average_deviation_minutes\":{},\"overruns\":{},\"failure_causes\":{}}},\
+             \"average_deviation_minutes\":{},\"overruns\":{}}},\
              \"material\":{{\"filament_mm\":{},\"filament_grams\":{},\"produced_grams\":{},\
              \"wasted_grams\":{},\"prints_without_data\":{}}},\
              \"printers\":{},\"by_user_type\":{},\"by_material\":{},\"per_period\":{}}}",
@@ -66,15 +66,12 @@ impl StatsReport {
             prints.failures,
             number(prints.success_rate),
             prints.reprints,
-            minutes_to_hours(prints.total_minutes),
-            minutes_to_hours(prints.failed_minutes),
+            minutes_to_hours(self.printers.iter().map(|printer| printer.used_minutes).sum()),
+            minutes_to_hours(self.printers.iter().map(|printer| printer.failed_minutes).sum()),
             number(prints.average_minutes),
             number(prints.average_wait_minutes),
             number(prints.average_deviation_minutes),
             prints.overruns,
-            array(&prints.failure_causes, |(cause, count)| {
-                format!("{{\"cause\":\"{}\",\"count\":{}}}", cause.as_str(), count)
-            }),
             prints.filament_mm,
             grams(prints.filament_mm),
             grams(prints.produced_mm),
@@ -115,7 +112,6 @@ impl StatsReport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::print_run::FailureCause;
     use crate::models::print_stats::summarize;
 
     fn report() -> StatsReport {
@@ -132,6 +128,7 @@ mod tests {
                 successes: 2,
                 failures: 1,
                 used_minutes: 150,
+                failed_minutes: 30,
                 available_minutes: 600,
                 occupancy: Some(0.25),
                 filament_mm: 335_000.0,
@@ -151,7 +148,7 @@ mod tests {
         assert!(json.starts_with("{\"from\":\"2026-11-01\",\"to\":\"2026-11-30\",\"group\":\"week\","));
         assert!(json.contains("\"requests\":{\"received\":5,\"pieces\":7,\"finished\":4,\"cancelled\":1,\"pending\":2}"));
         assert!(json.contains("\"success_rate\":null"));
-        assert!(json.contains("\"failure_causes\":[]"));
+        assert!(json.contains("\"total_hours\":2.5,\"failed_hours\":0.5,"), "{json}");
         assert!(json.contains(
             "\"printers\":[{\"id\":1,\"name\":\"Impresora \\\"1\\\"\",\"prints\":3,\"successes\":2,\"failures\":1,\
              \"used_hours\":2.5,\"available_hours\":10,\"occupancy\":0.25,\"filament_mm\":335000,\
@@ -160,15 +157,5 @@ mod tests {
         assert!(json.contains("\"by_user_type\":[{\"type\":\"fiuba\",\"jobs\":3}]"));
         assert!(json.contains("\"by_material\":[{\"material\":\"PLA\",\"jobs\":3}]"));
         assert!(json.ends_with("\"per_period\":[{\"label\":\"2026-W47\",\"jobs\":3}]}"));
-    }
-
-    #[test]
-    fn failure_causes_are_listed_with_their_count() {
-        let mut report = report();
-        report.prints.failure_causes = vec![(FailureCause::Clog, 2), (FailureCause::Unspecified, 1)];
-
-        let json = report.to_json();
-
-        assert!(json.contains("\"failure_causes\":[{\"cause\":\"clog\",\"count\":2},{\"cause\":\"unspecified\",\"count\":1}]"));
     }
 }
