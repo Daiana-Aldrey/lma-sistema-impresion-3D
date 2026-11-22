@@ -36,13 +36,19 @@ impl InitialHeader {
         }
         if total_size == 0 || u64::from(total_size) > MAX_UPLOAD_BYTES {
             return Err(format!(
-                "total_size {} out of range (1..={})",total_size, MAX_UPLOAD_BYTES
+                "total_size {} fuera de rango (1..={})",
+                total_size, MAX_UPLOAD_BYTES
             ));
         }
         if session_token.trim().is_empty() {
             return Err("session_token must not be empty".into());
         }
-        Ok(Self { name, created_at, total_size, session_token })
+        Ok(Self {
+            name,
+            created_at,
+            total_size,
+            session_token,
+        })
     }
 
     pub fn from_request(request: &Request) -> Result<Self, ApplicationError> {
@@ -97,7 +103,7 @@ impl FileHandler {
             .map_err(|_| ApplicationError::BadRequest("transfer_id no es UTF-8".into()))?
             .to_string();
         let file = data[4 + desc_len..].to_vec();
-        Ok(Self { sqn, transfer_id, file })
+        Ok(Self { sqn, transfer_id, file,})
     }
 }
 
@@ -146,9 +152,9 @@ impl Default for TransferRegistry {
 impl TransferRegistry {
     pub fn new() -> Self {
         Self { sessions: Mutex::new(HashMap::new()) }
-    }
-    /// Starts upload, returns answer 201
-    /// Given function must allow to create a file in the DB from an InitialHeader
+        }
+/// Starts upload, returns answer 201
+/// Given function must allow to create a file in the DB from an InitialHeader
     pub fn start_upload<F>(&self, request: &Request, create_in_db: F) -> Vec<u8>
     where
         F: FnOnce(&InitialHeader) -> Result<i64, ApplicationError>,
@@ -194,7 +200,9 @@ impl TransferRegistry {
                 })?;
 
                 if s.direction != Direction::Upload {
-                    return Err(ApplicationError::BadRequest("Attempt to upload in a download session".into()));
+                    return Err(ApplicationError::BadRequest(
+                        "Attempt to upload in a download session".into(),
+                    ));
                 }
                 if s.session_token != session_token {
                     return Err(ApplicationError::Forbidden("Invalid session token".into()));
@@ -215,6 +223,7 @@ impl TransferRegistry {
                 let finished = handler.sqn + 1 >= s.total_segments;
                 (s.db_file_id, offset, finished, s.total_segments)
             };
+
             write_chunk_to_db(db_file_id, offset, &handler.file)?;
 
             let mut sessions = self.sessions.lock().unwrap();
@@ -239,7 +248,7 @@ impl TransferRegistry {
 
         res.unwrap_or_else(|err| error_http_response(&err))
     }
-
+ 
     /// Starts a download from a db_file_id, returns a HTTP message 200 with a transfer_id
     pub fn start_download(&self, db_file_id: i64, header: &InitialHeader) -> Vec<u8> {
         let (transfer_id, total_segments, total_size) =
@@ -283,18 +292,11 @@ impl TransferRegistry {
                 if s.session_token != session_token {
                     return Err(ApplicationError::Forbidden("Invalid session token".into()));
                 }
-                if s.next_sqn >= s.total_segments {
-                    return Ok(None);
-                }
 
                 let sqn = s.next_sqn;
                 let (offset, len) = s.range_for(sqn);
                 let finished = sqn + 1 >= s.total_segments;
-                Ok(Some((s.db_file_id, sqn, offset, len, finished)))
-            }?;
-
-            let Some((db_file_id, sqn, offset, len, finished)) = Some((db_file_id, sqn, offset, len, finished)) else {
-                unreachable!()
+                (s.db_file_id, sqn, offset, len, finished)
             };
 
             let chunk = read_chunk_from_db(db_file_id, offset, len)?;
@@ -375,4 +377,250 @@ fn error_http_response(err: &ApplicationError) -> Vec<u8> {
         ApplicationError::InternalServerError(_) => json_error(500, "error interno del servidor"),
     }
         .into_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status_of(http_response: &[u8]) -> u16 {
+        std::str::from_utf8(&http_response[9..12])
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+
+    fn body_of(http_response: &[u8]) -> &[u8] {
+        let sep = b"\r\n\r\n";
+        let pos = http_response
+            .windows(sep.len())
+            .position(|w| w == sep)
+            .unwrap();
+        &http_response[pos + sep.len()..]
+    }
+
+    fn extract_transfer_id(http_response: &[u8]) -> String {
+        let body = std::str::from_utf8(body_of(http_response)).unwrap();
+        let start = body.find("\"transfer_id\":\"").unwrap() + 15;
+        let end = body[start..].find('"').unwrap() + start;
+        body[start..end].to_string()
+    }
+
+    fn req_with_bytes(body: Vec<u8>) -> Request {
+        Request {
+            method: "POST".into(),
+            path: "/api/v1/transfers".into(),
+            query: String::new(),
+            headers: HashMap::new(),
+            body,
+        }
+    }
+
+    #[test]
+    fn initial_header_validation() {
+        let ok_req = req_with_bytes(
+            b"name=pieza.stl&total_size=1024&created_at=2026&session_token=tok-1".to_vec(),
+        );
+        let parsed = InitialHeader::from_request(&ok_req).unwrap();
+        assert_eq!(parsed.name, "pieza.stl");
+        assert_eq!(parsed.total_size, 1024);
+        assert_eq!(parsed.session_token, "tok-1");
+
+        // Tamaño 0 o mayor a 256 MB
+        assert!(InitialHeader::new("a.stl".into(), "".into(), 0, "tok".into()).is_err());
+        assert!(InitialHeader::new(
+            "a.stl".into(),
+            "".into(),
+            (MAX_UPLOAD_BYTES + 1) as u32,
+            "tok".into()
+        )
+            .is_err());
+    }
+
+    #[test]
+    fn file_handler_binary_roundtrip_and_errors() {
+        let h = FileHandler {
+            sqn: 3,
+            transfer_id: "tx-99".into(),
+            file: vec![10, 20, 30, 40],
+        };
+        let encoded = h.to_bytes();
+        assert_eq!(FileHandler::from_bytes(&encoded).unwrap(), h);
+
+        assert!(FileHandler::from_bytes(&[0, 1]).is_err());
+        assert!(FileHandler::from_bytes(&[0, 1, 0, 50, b'a']).is_err());
+    }
+
+    #[test]
+    fn upload_full_flow_writes_chunks_to_db_at_exact_offsets() {
+        let reg = TransferRegistry::new();
+        let total_size = FILE_SEGMENT_BYTES + 50;
+        let init_req = req_with_bytes(
+            format!(
+                "name=modelo.stl&total_size={}&created_at=2026&session_token=tok-user",
+                total_size
+            )
+                .into_bytes(),
+        );
+
+        let mut fake_db: HashMap<i64, Vec<u8>> = HashMap::new();
+        let start_res = reg.start_upload(&init_req, |hdr| {
+            fake_db.insert(42, vec![0u8; hdr.total_size as usize]);
+            Ok(42) // db_file_id privado
+        });
+        assert_eq!(status_of(&start_res), 201);
+        let transfer_id = extract_transfer_id(&start_res);
+
+        // Segmento 0 (64 KB)
+        let seg0 = FileHandler {
+            sqn: 0,
+            transfer_id: transfer_id.clone(),
+            file: vec![0xAA; FILE_SEGMENT_BYTES],
+        };
+        let res0 = reg.handle_upload_segment(&req_with_bytes(seg0.to_bytes()), "tok-user", |id, off, data| {
+            assert_eq!(id, 42);
+            assert_eq!(off, 0);
+            fake_db.get_mut(&id).unwrap()[off as usize..off as usize + data.len()]
+                .copy_from_slice(data);
+            Ok(())
+        });
+        assert_eq!(status_of(&res0), 200);
+        assert!(std::str::from_utf8(body_of(&res0)).unwrap().contains("\"finished\":false"));
+
+        // Segmento 1 (50 B finales)
+        let seg1 = FileHandler {
+            sqn: 1,
+            transfer_id: transfer_id.clone(),
+            file: vec![0xBB; 50],
+        };
+        let res1 = reg.handle_upload_segment(&req_with_bytes(seg1.to_bytes()), "tok-user", |id, off, data| {
+            assert_eq!(id, 42);
+            assert_eq!(off, FILE_SEGMENT_BYTES as u64);
+            fake_db.get_mut(&id).unwrap()[off as usize..off as usize + data.len()]
+                .copy_from_slice(data);
+            Ok(())
+        });
+        assert_eq!(status_of(&res1), 200);
+        assert!(std::str::from_utf8(body_of(&res1)).unwrap().contains("\"finished\":true"));
+
+        // Verificar contenido completo en SQLite y limpieza de sesión
+        let stored = &fake_db[&42];
+        assert_eq!(&stored[..FILE_SEGMENT_BYTES], &vec![0xAA; FILE_SEGMENT_BYTES][..]);
+        assert_eq!(&stored[FILE_SEGMENT_BYTES..], &vec![0xBB; 50][..]);
+
+        // Un tercer envío falla con 404 porque la sesión ya se eliminó
+        let res2 = reg.handle_upload_segment(&req_with_bytes(seg1.to_bytes()), "tok-user", |_, _, _| Ok(()));
+        assert_eq!(status_of(&res2), 404);
+    }
+
+    #[test]
+    fn upload_validation_errors() {
+        let reg = TransferRegistry::new();
+        let init_req = req_with_bytes(
+            format!(
+                "name=test.stl&total_size={}&session_token=owner-tok",
+                FILE_SEGMENT_BYTES + 10
+            )
+                .into_bytes(),
+        );
+        let start_res = reg.start_upload(&init_req, |_| Ok(1));
+        let transfer_id = extract_transfer_id(&start_res);
+
+        // Token distinto -> 403
+        let seg0 = FileHandler {
+            sqn: 0,
+            transfer_id: transfer_id.clone(),
+            file: vec![1; FILE_SEGMENT_BYTES],
+        };
+        let res = reg.handle_upload_segment(&req_with_bytes(seg0.to_bytes()), "otro-tok", |_, _, _| Ok(()));
+        assert_eq!(status_of(&res), 403);
+
+        // Fuera de orden (sqn 1 antes que 0) -> 400
+        let seg1 = FileHandler {
+            sqn: 1,
+            transfer_id: transfer_id.clone(),
+            file: vec![1; 10],
+        };
+        let res = reg.handle_upload_segment(&req_with_bytes(seg1.to_bytes()), "owner-tok", |_, _, _| Ok(()));
+        assert_eq!(status_of(&res), 400);
+
+        // Tamaño incorrecto -> 400
+        let bad_len = FileHandler {
+            sqn: 0,
+            transfer_id,
+            file: vec![1; 123],
+        };
+        let res = reg.handle_upload_segment(&req_with_bytes(bad_len.to_bytes()), "owner-tok", |_, _, _| Ok(()));
+        assert_eq!(status_of(&res), 400);
+    }
+
+    #[test]
+    fn download_full_flow_reads_slices_and_builds_http_responses() {
+        let reg = TransferRegistry::new();
+        let original: Vec<u8> = (0..FILE_SEGMENT_BYTES + 25)
+            .map(|i| (i % 251) as u8)
+            .collect();
+
+        let header = InitialHeader::new(
+            "pieza.gcode".into(),
+            "2026".into(),
+            original.len() as u32,
+            "admin-tok".into(),
+        )
+            .unwrap();
+
+        let start_res = reg.start_download(99, &header);
+        assert_eq!(status_of(&start_res), 200);
+        let transfer_id = extract_transfer_id(&start_res);
+
+        // Descargar segmento 0
+        let http0 = reg.handle_download_segment(&transfer_id, "admin-tok", |db_id, off, len| {
+            assert_eq!(db_id, 99);
+            assert_eq!(off, 0);
+            assert_eq!(len, FILE_SEGMENT_BYTES);
+            Ok(original[off as usize..off as usize + len].to_vec())
+        });
+        assert_eq!(status_of(&http0), 200);
+        let parsed0 = FileHandler::from_bytes(body_of(&http0)).unwrap();
+        assert_eq!(parsed0.sqn, 0);
+        assert_eq!(parsed0.transfer_id, transfer_id);
+        assert_eq!(parsed0.file, original[..FILE_SEGMENT_BYTES]);
+
+        // Descargar segmento 1 (último)
+        let http1 = reg.handle_download_segment(&transfer_id, "admin-tok", |db_id, off, len| {
+            assert_eq!(db_id, 99);
+            assert_eq!(off, FILE_SEGMENT_BYTES as u64);
+            assert_eq!(len, 25);
+            Ok(original[off as usize..off as usize + len].to_vec())
+        });
+        assert_eq!(status_of(&http1), 200);
+        let parsed1 = FileHandler::from_bytes(body_of(&http1)).unwrap();
+        assert_eq!(parsed1.sqn, 1);
+        assert_eq!(parsed1.file, original[FILE_SEGMENT_BYTES..]);
+
+        // Ya finalizó y se limpió -> 404
+        let http2 = reg.handle_download_segment(&transfer_id, "admin-tok", |_, _, _| Ok(vec![]));
+        assert_eq!(status_of(&http2), 404);
+    }
+
+    #[test]
+    fn download_errors_and_reap_dead() {
+        let reg = TransferRegistry::new();
+        let header = InitialHeader::new("x.stl".into(), "2026".into(), 100, "tok-a".into()).unwrap();
+        let start_res = reg.start_download(7, &header);
+        let transfer_id = extract_transfer_id(&start_res);
+
+        // Token inválido -> 403
+        let res = reg.handle_download_segment(&transfer_id, "tok-b", |_, _, _| Ok(vec![0; 100]));
+        assert_eq!(status_of(&res), 403);
+
+        // SQLite devuelve menos bytes de los pedidos -> 500
+        let res = reg.handle_download_segment(&transfer_id, "tok-a", |_, _, _| Ok(vec![0; 10]));
+        assert_eq!(status_of(&res), 500);
+
+        // Limpieza de sesiones inactivas
+        reg.reap_dead(Duration::from_secs(0));
+        let res = reg.handle_download_segment(&transfer_id, "tok-a", |_, _, _| Ok(vec![0; 100]));
+        assert_eq!(status_of(&res), 404);
+    }
 }
