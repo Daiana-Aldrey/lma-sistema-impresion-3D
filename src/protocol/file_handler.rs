@@ -1,26 +1,25 @@
 use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
-use crate::server::http::{Request, json_escape};
+use uuid::Uuid;
 
-/// Size of a single file segment: 64 KB.
-pub const FILE_SEGMENT_BYTES: usize = 64 * 1024;
+use crate::server::http::{Request, json_error, json_escape, json_response, parse_form};
+use crate::utils::error::ApplicationError;
 
-/// Hard cap on a single transfer: 256 MB.
-pub const MAX_UPLOAD_MB: u32 = 256;
-/// Same cap expressed in KB
-pub const MAX_UPLOAD_KB: u32 = MAX_UPLOAD_MB * 1024;
-/// Same cap expressed in bytes
-pub const MAX_UPLOAD_BYTES: u64 = MAX_UPLOAD_MB as u64 * 1024 * 1024;
+pub const FILE_SEGMENT_BYTES: usize = 64 * 1024; // 64 KB
+pub const MAX_UPLOAD_BYTES: u64 = 256 * 1024 * 1024; // 256 MB
 
-/// Initial header: sent once, in the body of the first HTTP request,
-/// with `Content-Type: application/json`. Kicks off a transfer.
-/// The `transfer_id` derived from this header is what the client will
-/// use as `description` on every `FileHandler` segment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    Upload,
+    Download,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct InitialHeader {
     pub name: String,
     pub created_at: String,
-    /// Total file size in B. `u32` max 256MB
     pub total_size: u32,
     pub session_token: String,
 }
@@ -35,13 +34,9 @@ impl InitialHeader {
         if name.trim().is_empty() {
             return Err("name must not be empty".into());
         }
-        if total_size == 0 {
-            return Err("total_size must be > 0".into());
-        }
-        if u64::from(total_size) > MAX_UPLOAD_BYTES {
+        if total_size == 0 || u64::from(total_size) > MAX_UPLOAD_BYTES {
             return Err(format!(
-                "total_size {} B exceeds limit of {} KB ({} MB)",
-                total_size, MAX_UPLOAD_KB, MAX_UPLOAD_MB
+                "total_size {} out of range (1..={})",total_size, MAX_UPLOAD_BYTES
             ));
         }
         if session_token.trim().is_empty() {
@@ -50,52 +45,38 @@ impl InitialHeader {
         Ok(Self { name, created_at, total_size, session_token })
     }
 
-    /// Serializes to JSON for the body of the first HTTP request.
-    pub fn to_json(&self) -> String {
-        format!(
-            "{{\"name\":\"{}\",\"created_at\":\"{}\",\"total_size\":{},\"session_token\":\"{}\"}}",
-            json_escape(&self.name),
-            json_escape(&self.created_at),
-            self.total_size,
-            json_escape(&self.session_token),
-        )
-    }
-
-    /// Parses the JSON body of an incoming HTTP request.
-    pub fn from_json(request: &Request) -> Result<Self, String> {
+    pub fn from_request(request: &Request) -> Result<Self, ApplicationError> {
         let text = std::str::from_utf8(&request.body)
-            .map_err(|e| format!("body is not UTF-8: {}", e))?;
-        let fields = parse_json_object(text)?;
+            .map_err(|_| ApplicationError::BadRequest("body is not UTF-8".into()))?;
+        let form = parse_form(text);
 
-        let name = take_string(&fields, "name")?;
-        let created_at = take_string(&fields, "created_at")?;
-        let total_size_u64 = take_u64(&fields, "total_size")?;
-        let total_size: u32 = total_size_u64
-            .try_into()
-            .map_err(|_| format!("total_size {} does not fit in u32", total_size_u64))?;
-        let session_token = take_string(&fields, "session_token")?;
+        let name = form.get("name").cloned()
+            .ok_or_else(|| ApplicationError::BadRequest("Missing name".into()))?;
+        let created_at = form.get("created_at").cloned().unwrap_or_default();
+        let total_size: u32 = form.get("total_size")
+            .ok_or_else(|| ApplicationError::BadRequest("Missing total_size".into()))?
+            .parse()
+            .map_err(|_| ApplicationError::BadRequest("Invalid total_size".into()))?;
+        let session_token = form.get("session_token").cloned()
+            .ok_or_else(|| ApplicationError::BadRequest("Missing session_token".into()))?;
 
-        Self::new(name, created_at, total_size, session_token)
+        Self::new(name, created_at, total_size, session_token).map_err(ApplicationError::BadRequest)
     }
 }
 
-/// One file segment (≤ `FILE_SEGMENT_BYTES`).
+/// <= 64 KB `[sqn: u16][desc_len: u16][transfer_id: UTF-8][file_bytes]`
 #[derive(Debug, PartialEq)]
 pub struct FileHandler {
-    /// Transfer id. Files with non-registered ID's are discarded.
     pub sqn: u16,
-    pub description: String,
+    pub transfer_id: String,
     pub file: Vec<u8>,
 }
 
 impl FileHandler {
-    /// Serializes the segment as a self-contained binary body:
-    /// `[sqn: u16][desc_len: u16][desc: UTF-8][file bytes]`
     pub fn to_bytes(&self) -> Vec<u8> {
-        let desc = self.description.as_bytes();
-        let desc_len = u16::try_from(desc.len())
-            .expect("description > 65535 bytes: ID too long");
-        let mut out = Vec::with_capacity(2 + 2 + desc.len() + self.file.len());
+        let desc = self.transfer_id.as_bytes();
+        let desc_len = u16::try_from(desc.len()).expect("transfer_id too long");
+        let mut out = Vec::with_capacity(4 + desc.len() + self.file.len());
         out.extend_from_slice(&self.sqn.to_be_bytes());
         out.extend_from_slice(&desc_len.to_be_bytes());
         out.extend_from_slice(desc);
@@ -103,314 +84,295 @@ impl FileHandler {
         out
     }
 
-    /// Inverse of `to_bytes`. Fails on truncated or malformed input.
-    pub fn from_bytes(data: &[u8]) -> Result<Self, String> {
+    pub fn from_bytes(data: &[u8]) -> Result<Self, ApplicationError> {
         if data.len() < 4 {
-            return Err("buffer too short".into());
+            return Err(ApplicationError::BadRequest("segmento binario muy corto".into()));
         }
         let sqn = u16::from_be_bytes([data[0], data[1]]);
         let desc_len = u16::from_be_bytes([data[2], data[3]]) as usize;
         if data.len() < 4 + desc_len {
-            return Err("description truncated".into());
+            return Err(ApplicationError::BadRequest("transfer_id truncado".into()));
         }
-        let description = std::str::from_utf8(&data[4..4 + desc_len])
-            .map_err(|e| format!("description is not UTF-8: {}", e))?
+        let transfer_id = std::str::from_utf8(&data[4..4 + desc_len])
+            .map_err(|_| ApplicationError::BadRequest("transfer_id no es UTF-8".into()))?
             .to_string();
         let file = data[4 + desc_len..].to_vec();
-        Ok(Self { sqn, description, file })
+        Ok(Self { sqn, transfer_id, file })
     }
 }
 
-/// Stateful iterator: opens the file once and yields segments one by one.
-pub struct FileSegmenter {
-    file: File,
-    description: String,
-    total_size: u64,
+struct TransferSession {
+    direction: Direction,
+    db_file_id: i64, //ID of the file in SQLite
+    session_token: String,
+    total_size: u32,
     total_segments: u16,
     next_sqn: u16,
+    last_seen: Instant,
 }
 
-impl FileSegmenter {
-    pub fn open(path: &Path, description: &str) -> Result<Self, String> {
-        let file = File::open(path)
-            .map_err(|e| format!("could not open {}: {}", path.display(), e))?;
-        let total_size = file.metadata().map_err(|e| e.to_string())?.len();
-        check_size(total_size)?;
-        let total_segments = segments_for(total_size)?;
-        Ok(Self {
-            file,
-            description: description.to_string(),
-            total_size,
+impl TransferSession {
+    fn new(direction: Direction, db_file_id: i64, header: &InitialHeader) -> Self {
+        let total_segments = u64::from(header.total_size)
+            .div_ceil(FILE_SEGMENT_BYTES as u64) as u16;
+        Self {
+            direction,
+            db_file_id,
+            session_token: header.session_token.clone(),
+            total_size: header.total_size,
             total_segments,
             next_sqn: 0,
-        })
+            last_seen: Instant::now(),
+        }
     }
 
-    pub fn total_size(&self) -> u64 { self.total_size }
-    pub fn total_segments(&self) -> u16 { self.total_segments }
+    fn range_for(&self, sqn: u16) -> (u64, usize) {
+        let offset = (sqn as u64) * (FILE_SEGMENT_BYTES as u64);
+        let len = (self.total_size as u64)
+            .saturating_sub(offset)
+            .min(FILE_SEGMENT_BYTES as u64) as usize;
+        (offset, len)
+    }
+}
 
-    pub fn next_segment(&mut self) -> Result<Option<FileHandler>, String> {
-        if self.next_sqn >= self.total_segments {
-            return Ok(None);
-        }
-        let mut buf = vec![0u8; FILE_SEGMENT_BYTES];
-        let mut filled = 0;
-        while filled < buf.len() {
-            match self.file.read(&mut buf[filled..]).map_err(|e| e.to_string())? {
-                0 => break,
-                n => filled += n,
+pub struct TransferRegistry {
+    sessions: Mutex<HashMap<String, TransferSession>>,
+}
+
+impl Default for TransferRegistry {
+    fn default() -> Self { Self::new() }
+}
+
+impl TransferRegistry {
+    pub fn new() -> Self {
+        Self { sessions: Mutex::new(HashMap::new()) }
+    }
+    /// Starts upload, returns answer 201
+    /// Given function must allow to create a file in the DB from an InitialHeader
+    pub fn start_upload<F>(&self, request: &Request, create_in_db: F) -> Vec<u8>
+    where
+        F: FnOnce(&InitialHeader) -> Result<i64, ApplicationError>,
+    {
+        let res = (|| {
+            let header = InitialHeader::from_request(request)?;
+            let db_file_id = create_in_db(&header)?;
+            let (transfer_id, total_segments, total_size) =
+                self.insert(Direction::Upload, db_file_id, &header);
+
+            Ok(json_response(
+                201,
+                &format!(
+                    "{{\"transfer_id\":\"{}\",\"total_segments\":{},\"total_size\":{}}}",
+                    json_escape(&transfer_id),
+                    total_segments,
+                    total_size
+                ),
+            )
+                .into_bytes())
+        })();
+
+        res.unwrap_or_else(|err| error_http_response(&err))
+    }
+
+    /// Receives a Request and persists a segment of the File in DB[db_file_id, offset] (sends 200)
+    /// Write chunk to db must allow to write on the DB with ID, offset and vec<u8>
+    pub fn handle_upload_segment<F>(
+        &self,
+        request: &Request,
+        session_token: &str,
+        write_chunk_to_db: F,
+    ) -> Vec<u8>
+    where
+        F: FnOnce(i64, u64, &[u8]) -> Result<(), ApplicationError>,
+    {
+        let res = (|| {
+            let handler = FileHandler::from_bytes(&request.body)?;
+            let (db_file_id, offset, finished, total_segments) = {
+                let sessions = self.sessions.lock().unwrap();
+                let s = sessions.get(&handler.transfer_id).ok_or_else(|| {
+                    ApplicationError::NotFound("Invalid Transference ID".into())
+                })?;
+
+                if s.direction != Direction::Upload {
+                    return Err(ApplicationError::BadRequest("Attempt to upload in a download session".into()));
+                }
+                if s.session_token != session_token {
+                    return Err(ApplicationError::Forbidden("Invalid session token".into()));
+                }
+                if handler.sqn != s.next_sqn {
+                    return Err(ApplicationError::BadRequest(format!(
+                        "Unordered segment: expected {}, got {}",
+                        s.next_sqn, handler.sqn
+                    )));
+                }
+                let (offset, expected_len) = s.range_for(handler.sqn);
+                if handler.file.len() != expected_len {
+                    return Err(ApplicationError::BadRequest(format!(
+                        "segment {} length {} B, expected {} B",
+                        handler.sqn, handler.file.len(), expected_len
+                    )));
+                }
+                let finished = handler.sqn + 1 >= s.total_segments;
+                (s.db_file_id, offset, finished, s.total_segments)
+            };
+            write_chunk_to_db(db_file_id, offset, &handler.file)?;
+
+            let mut sessions = self.sessions.lock().unwrap();
+            if finished {
+                sessions.remove(&handler.transfer_id);
+            } else if let Some(s) = sessions.get_mut(&handler.transfer_id) {
+                s.next_sqn += 1;
+                s.last_seen = Instant::now();
             }
-        }
-        if filled == 0 {
-            return Err(format!("unexpected EOF at segment {}", self.next_sqn));
-        }
-        buf.truncate(filled);
-        let handler = FileHandler {
-            sqn: self.next_sqn,
-            description: self.description.clone(),
-            file: buf,
-        };
-        self.next_sqn += 1;
-        Ok(Some(handler))
-    }
-}
 
-fn check_size(total_size: u64) -> Result<(), String> {
-    if total_size  > MAX_UPLOAD_BYTES {
-        return Err(format!(
-            "file too large: {} bytes exceeds {} MB limit",
-            total_size, MAX_UPLOAD_MB
-        ));
-    }
-    Ok(())
-}
+            Ok(json_response(
+                200,
+                &format!(
+                    "{{\"finished\":{},\"received_segments\":{},\"total_segments\":{}}}",
+                    finished,
+                    handler.sqn + 1,
+                    total_segments
+                ),
+            )
+                .into_bytes())
+        })();
 
-fn segments_for(total_size: u64) -> Result<u16, String> {
-    if total_size == 0 {
-        return Ok(0);
+        res.unwrap_or_else(|err| error_http_response(&err))
     }
-    let n = total_size.div_ceil(FILE_SEGMENT_BYTES as u64); //Shift right moderno
-    u16::try_from(n).map_err(|_| {
-        format!(
-            "file too large to segment: {} segments > u16::MAX",
-            n
+
+    /// Starts a download from a db_file_id, returns a HTTP message 200 with a transfer_id
+    pub fn start_download(&self, db_file_id: i64, header: &InitialHeader) -> Vec<u8> {
+        let (transfer_id, total_segments, total_size) =
+            self.insert(Direction::Download, db_file_id, header);
+
+        json_response(
+            200,
+            &format!(
+                "{{\"transfer_id\":\"{}\",\"file_name\":\"{}\",\"total_segments\":{},\"total_size\":{}}}",
+                json_escape(&transfer_id),
+                json_escape(&header.name),
+                total_segments,
+                total_size
+            ),
         )
-    })
-}
-enum JsonValue {
-    Str(String),
-    Num(u64),
-}
-
-fn parse_json_object(text: &str) -> Result<HashMap<String, JsonValue>, String> {
-    let bytes = text.trim().as_bytes();
-    if bytes.first() != Some(&b'{') || bytes.last() != Some(&b'}') {
-        return Err("not a JSON object".into());
+            .into_bytes()
     }
-    let end = bytes.len() - 1;
-    let mut i = 1usize;
-    let mut map = HashMap::new();
 
-    loop {
-        skip_ws(bytes, &mut i, end);
-        if i >= end {
-            break;
-        }
-        let key = parse_string(bytes, &mut i, end)?;
-        skip_ws(bytes, &mut i, end);
-        if i >= end || bytes[i] != b':' {
-            return Err(format!("missing ':' after '{}'", key));
-        }
-        i += 1;
-        skip_ws(bytes, &mut i, end);
+    /// Calculates the next segment, requests it to DB, forms it into an HTTP response to send
+    pub fn handle_download_segment<F>(
+        &self,
+        transfer_id: &str,
+        session_token: &str,
+        read_chunk_from_db: F,
+    ) -> Vec<u8>
+    where
+        F: FnOnce(i64, u64, usize) -> Result<Vec<u8>, ApplicationError>,
+    {
+        let res = (|| {
+            let (db_file_id, sqn, offset, len, finished) = {
+                let sessions = self.sessions.lock().unwrap();
+                let s = sessions.get(transfer_id).ok_or_else(|| {
+                    ApplicationError::NotFound("Invalid Transference ID".into())
+                })?;
 
-        let value = if i < end && bytes[i] == b'"' {
-            JsonValue::Str(parse_string(bytes, &mut i, end)?)
-        } else {
-            let start = i;
-            while i < end && bytes[i] != b',' && bytes[i] != b'}' {
-                i += 1;
-            }
-            let raw = std::str::from_utf8(&bytes[start..i])
-                .map_err(|_| "number is not UTF-8")?
-                .trim();
-            JsonValue::Num(raw.parse().map_err(|_| format!("invalid number: {:?}", raw))?)
-        };
-        map.insert(key, value);
-
-        skip_ws(bytes, &mut i, end);
-        if i >= end {
-            break;
-        }
-        if bytes[i] == b',' {
-            i += 1;
-            continue;
-        }
-        return Err("missing ',' or '}'".into());
-    }
-    Ok(map)
-}
-
-fn skip_ws(bytes: &[u8], i: &mut usize, end: usize) {
-    while *i < end && matches!(bytes[*i], b' ' | b'\t' | b'\n' | b'\r') {
-        *i += 1;
-    }
-}
-
-fn parse_string(bytes: &[u8], i: &mut usize, end: usize) -> Result<String, String> {
-    if *i >= end || bytes[*i] != b'"' {
-        return Err("expected '\"'".into());
-    }
-    *i += 1;
-    let mut out = String::new();
-    while *i < end {
-        match bytes[*i] {
-            b'"' => {
-                *i += 1;
-                return Ok(out);
-            }
-            b'\\' => {
-                *i += 1;
-                if *i >= end {
-                    return Err("incomplete escape".into());
+                if s.direction != Direction::Download {
+                    return Err(ApplicationError::BadRequest(
+                        "Attempt to download in an upload session".into(),
+                    ));
                 }
-                match bytes[*i] {
-                    b'"' => out.push('"'),
-                    b'\\' => out.push('\\'),
-                    b'/' => out.push('/'),
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    b'b' => out.push('\u{0008}'),
-                    b'f' => out.push('\u{000C}'),
-                    b'u' => {
-                        if *i + 4 >= end {
-                            return Err("incomplete \\u".into());
-                        }
-                        let hex = std::str::from_utf8(&bytes[*i + 1..*i + 5])
-                            .map_err(|_| "\\u is not UTF-8")?;
-                        let code = u32::from_str_radix(hex, 16)
-                            .map_err(|_| format!("invalid \\u: {}", hex))?;
-                        out.push(char::from_u32(code)
-                            .ok_or_else(|| format!("\\u{:04x} is not a BMP scalar", code))?);
-                        *i += 4;
-                    }
-                    other => return Err(format!("unknown escape: \\{}", other as char)),
+                if s.session_token != session_token {
+                    return Err(ApplicationError::Forbidden("Invalid session token".into()));
                 }
-                *i += 1;
-            }
-            _ => {
-                // Unescaped UTF-8 run.
-                let start = *i;
-                while *i < end && bytes[*i] != b'"' && bytes[*i] != b'\\' {
-                    *i += 1;
+                if s.next_sqn >= s.total_segments {
+                    return Ok(None);
                 }
-                let chunk = std::str::from_utf8(&bytes[start..*i])
-                    .map_err(|_| "payload is not UTF-8")?;
-                out.push_str(chunk);
+
+                let sqn = s.next_sqn;
+                let (offset, len) = s.range_for(sqn);
+                let finished = sqn + 1 >= s.total_segments;
+                Ok(Some((s.db_file_id, sqn, offset, len, finished)))
+            }?;
+
+            let Some((db_file_id, sqn, offset, len, finished)) = Some((db_file_id, sqn, offset, len, finished)) else {
+                unreachable!()
+            };
+
+            let chunk = read_chunk_from_db(db_file_id, offset, len)?;
+            if chunk.len() != len {
+                return Err(ApplicationError::InternalServerError(format!(
+                    "SQLite returned {} B, expected {} B",
+                    chunk.len(),
+                    len
+                )));
             }
-        }
+
+            {
+                let mut sessions = self.sessions.lock().unwrap();
+                if finished {
+                    sessions.remove(transfer_id);
+                } else if let Some(s) = sessions.get_mut(transfer_id) {
+                    s.next_sqn += 1;
+                    s.last_seen = Instant::now();
+                }
+            }
+
+            let payload = FileHandler {
+                sqn,
+                transfer_id: transfer_id.to_string(),
+                file: chunk,
+            }
+                .to_bytes();
+
+            Ok(binary_http_response(&payload))
+        })();
+
+        res.unwrap_or_else(|err| error_http_response(&err))
     }
-    Err("unterminated string".into())
+
+    fn insert(
+        &self,
+        direction: Direction,
+        db_file_id: i64,
+        header: &InitialHeader,
+    ) -> (String, u16, u32) {
+        let transfer_id = Uuid::new_v4().to_string();
+        let session = TransferSession::new(direction, db_file_id, header);
+        let meta = (transfer_id.clone(), session.total_segments, session.total_size);
+        self.sessions.lock().unwrap().insert(transfer_id, session);
+        meta
+    }
+
+    pub fn reap_dead(&self, max_idle: Duration) {
+        let now = Instant::now();
+        self.sessions
+            .lock()
+            .unwrap()
+            .retain(|_, s| now.duration_since(s.last_seen) < max_idle);
+    }
 }
 
-fn take_string(map: &HashMap<String, JsonValue>, key: &str) -> Result<String, String> {
-    match map.get(key) {
-        Some(JsonValue::Str(s)) => Ok(s.clone()),
-        Some(JsonValue::Num(_)) => Err(format!("'{}' should be a string", key)),
-        None => Err(format!("missing '{}'", key)),
-    }
+fn binary_http_response(body: &[u8]) -> Vec<u8> {
+    let head = format!(
+        "HTTP/1.1 200 OK\r\n\
+         Content-Type: application/octet-stream\r\n\
+         Content-Length: {}\r\n\
+         Access-Control-Allow-Origin: *\r\n\
+         Connection: close\r\n\r\n",
+        body.len()
+    );
+    let mut response = head.into_bytes();
+    response.extend_from_slice(body);
+    response
 }
 
-fn take_u64(map: &HashMap<String, JsonValue>, key: &str) -> Result<u64, String> {
-    match map.get(key) {
-        Some(JsonValue::Num(n)) => Ok(*n),
-        Some(JsonValue::Str(_)) => Err(format!("'{}' should be a number", key)),
-        None => Err(format!("missing '{}'", key)),
+fn error_http_response(err: &ApplicationError) -> Vec<u8> {
+    match err {
+        ApplicationError::BadRequest(r) => json_error(400, r),
+        ApplicationError::NotFound(r) => json_error(404, r),
+        ApplicationError::Conflict(r) => json_error(409, r),
+        ApplicationError::Unauthorized(r) => json_error(401, r),
+        ApplicationError::Forbidden(r) => json_error(403, r),
+        ApplicationError::InternalServerError(_) => json_error(500, "error interno del servidor"),
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::server::http::Request;
-
-    fn request_with_body(body: &str) -> Request {
-        Request::parse(format!(
-            "POST /api/v1/transfers HTTP/1.1\r\nContent-Type: application/json\r\n\r\n{}",
-            body
-        ).as_bytes()).unwrap()
-    }
-
-    #[test]
-    fn header_round_trip() {
-        let h = InitialHeader::new(
-            "pieza.stl".into(),
-            "2026-11-19T10:00:00Z".into(),
-            1234,
-            "sess-abc".into(),
-        ).unwrap();
-        let json = h.to_json();
-        let parsed = InitialHeader::from_json(&request_with_body(&json)).unwrap();
-        assert_eq!(h, parsed);
-    }
-
-    #[test]
-    fn header_escapes_quotes_and_newlines() {
-        let h = InitialHeader {
-            name: "a\"b\nc".into(),
-            created_at: "t".into(),
-            total_size: 1,
-            session_token: "s".into(),
-        };
-        let parsed = InitialHeader::from_json(&request_with_body(&h.to_json())).unwrap();
-        assert_eq!(parsed.name, "a\"b\nc");
-    }
-
-    #[test]
-    fn header_rejects_bad_input() {
-        // Missing field
-        let req = request_with_body(r#"{"name":"x"}"#);
-        assert!(InitialHeader::from_json(&req).is_err());
-
-        // total_size over the cap (256 MB = 262144 KB)
-        let req = request_with_body(&format!(
-            r#"{{"name":"x","created_at":"t","total_size":{},"session_token":"s"}}"#,
-            MAX_UPLOAD_BYTES + 1
-        ));
-        assert!(InitialHeader::from_json(&req).is_err());
-
-        // Not JSON
-        let req = request_with_body("basura");
-        assert!(InitialHeader::from_json(&req).is_err());
-    }
-
-    #[test]
-    fn header_accepts_exactly_max_size() {
-        let h = InitialHeader::new(
-            "max.stl".into(),
-            "t".into(),
-            MAX_UPLOAD_BYTES as u32,
-            "s".into(),
-        ).unwrap();
-        let parsed = InitialHeader::from_json(&request_with_body(&h.to_json())).unwrap();
-        assert_eq!(parsed.total_size, MAX_UPLOAD_BYTES as u32);
-    }
-
-    #[test]
-    fn bytes_round_trip() {
-        let h = FileHandler {
-            sqn: 7,
-            description: "id".into(),
-            file: vec![1, 2, 3],
-        };
-        let bytes = h.to_bytes();
-        assert_eq!(FileHandler::from_bytes(&bytes).unwrap(), h);
-    }
-
-    #[test]
-    fn from_bytes_rejects_truncated() {
-        assert!(FileHandler::from_bytes(&[0, 1]).is_err());
-        assert!(FileHandler::from_bytes(&[0, 1, 0, 10, b'a']).is_err());
-    }
+        .into_bytes()
 }

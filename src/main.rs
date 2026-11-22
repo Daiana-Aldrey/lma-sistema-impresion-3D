@@ -7,6 +7,7 @@ mod server;
 mod service;
 mod slicer;
 mod utils;
+mod protocol;
 
 use std::sync::Arc;
 
