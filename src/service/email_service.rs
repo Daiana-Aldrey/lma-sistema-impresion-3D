@@ -356,10 +356,10 @@ where
 
 fn extract_smtp_address(raw: &str) -> String {
     let trimmed = raw.trim();
-    if let (Some(start), Some(end)) = (trimmed.find('<'), trimmed.find('>')) {
-        if start < end {
-            return trimmed[start + 1..end].to_string();
-        }
+    if let (Some(start), Some(end)) = (trimmed.find('<'), trimmed.find('>'))
+        && start < end
+    {
+        return trimmed[start + 1..end].to_string();
     }
     trimmed.to_string()
 }
@@ -434,12 +434,12 @@ fn decode_quoted_printable(input: &str) -> String {
                 i += 2;
                 continue;
             }
-            if i + 2 < bytes.len() {
-                if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
-                    out.push((hi << 4) | lo);
-                    i += 3;
-                    continue;
-                }
+            if i + 2 < bytes.len()
+                && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+            {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
             }
         }
         out.push(bytes[i]);
