@@ -465,6 +465,111 @@ impl Database {
             })
             .collect())
     }
+    pub fn begin_stl_upload(
+        &self,
+        print_request_id: i64,
+        file_name: &str,
+    ) -> Result<i64, ApplicationError> {
+        let row: Option<(i64,)> = self.runtime.block_on(
+            sqlx::query_as(
+                "INSERT INTO print_files (print_request_id, file_number, file_name, stl) \
+                 SELECT ?1, COALESCE((SELECT MAX(file_number) FROM print_files WHERE print_request_id = ?1), 0) + 1, ?2, X'' \
+                 WHERE EXISTS (SELECT 1 FROM print_requests WHERE id = ?1) \
+                 RETURNING rowid",
+            )
+                .bind(print_request_id)
+                .bind(file_name)
+                .fetch_optional(&self.pool),
+        )?;
+        row.map(|(rowid,)| rowid).ok_or_else(|| {
+            ApplicationError::NotFound(format!("la solicitud {}", print_request_id))
+        })
+    }
+
+    pub fn append_stl_chunk(
+        &self,
+        db_file_id: i64,
+        offset: u64,
+        chunk: &[u8],
+    ) -> Result<(), ApplicationError> {
+        let updated = self.runtime.block_on(
+            sqlx::query("UPDATE print_files SET stl = stl || ? WHERE rowid = ? AND length(stl) = ?")
+                .bind(chunk)
+                .bind(db_file_id)
+                .bind(offset as i64)
+                .execute(&self.pool),
+        )?;
+        if updated.rows_affected() == 0 {
+            return Err(ApplicationError::NotFound(format!(
+                "el archivo {} o desfasaje de offset {}",
+                db_file_id, offset
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn finalize_stl_upload(&self, db_file_id: i64) -> Result<FileKey, ApplicationError> {
+        self.runtime.block_on(async {
+            let mut tx = self.pool.begin().await?;
+            let key_row: Option<(i64, i64)> = sqlx::query_as(
+                "SELECT print_request_id, file_number FROM print_files WHERE rowid = ?",
+            )
+                .bind(db_file_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+            let (print_request_id, file_number) = key_row
+                .ok_or_else(|| ApplicationError::NotFound(format!("el archivo {}", db_file_id)))?;
+
+            sqlx::query(
+                "INSERT INTO pieces (print_request_id, piece_number, file_number) \
+                 VALUES (?1, (SELECT COALESCE(MAX(piece_number), 0) + 1 FROM pieces \
+                              WHERE print_request_id = ?1), ?2)",
+            )
+                .bind(print_request_id)
+                .bind(file_number)
+                .execute(&mut *tx)
+                .await?;
+
+            tx.commit().await?;
+            Ok(FileKey {
+                print_request_id,
+                file_number,
+            })
+        })
+    }
+
+    pub fn get_stl_download_info(
+        &self,
+        key: FileKey,
+    ) -> Result<Option<(i64, String, i64)>, ApplicationError> {
+        let row: Option<(i64, String, i64)> = self.runtime.block_on(
+            sqlx::query_as(
+                "SELECT rowid, file_name, length(stl) FROM print_files \
+                 WHERE print_request_id = ? AND file_number = ?",
+            )
+                .bind(key.print_request_id)
+                .bind(key.file_number)
+                .fetch_optional(&self.pool),
+        )?;
+        Ok(row)
+    }
+
+    pub fn get_stl_chunk(
+        &self,
+        db_file_id: i64,
+        offset: u64,
+        len: usize,
+    ) -> Result<Vec<u8>, ApplicationError> {
+        let row: Option<(Vec<u8>,)> = self.runtime.block_on(
+            sqlx::query_as("SELECT substr(stl, ?, ?) FROM print_files WHERE rowid = ?")
+                .bind(offset as i64 + 1)
+                .bind(len as i64)
+                .bind(db_file_id)
+                .fetch_optional(&self.pool),
+        )?;
+        row.map(|(bytes,)| bytes)
+            .ok_or_else(|| ApplicationError::NotFound(format!("el archivo {}", db_file_id)))
+    }
 }
 
 #[cfg(test)]

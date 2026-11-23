@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{File, FormData, Request, RequestInit, Response};
+use web_sys::{File, Request, RequestInit, Response};
 use js_sys::{Array, Uint8Array};
 use web_sys::{Blob, HtmlAnchorElement, Url};
 

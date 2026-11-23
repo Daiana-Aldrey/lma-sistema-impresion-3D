@@ -2,7 +2,9 @@ use std::path::Path;
 use std::sync::mpsc::Sender;
 
 use super::agenda::{handle_agenda_request, is_agenda_path};
+use crate::protocol::TransferRegistry;
 use super::print_requests::{self, PRINT_REQUEST_PREFIX};
+use super::transfers::{self, TRANSFERS_PREFIX};
 use super::users::{self, OPERATORS_PREFIX};
 use crate::config::AuthConfig;
 use crate::db::Database;
@@ -21,6 +23,7 @@ pub fn handle_request(
     slicer_queue: &Sender<FileKey>,
     auth_config: &AuthConfig,
     static_dir: &Path,
+    transfers: &TransferRegistry,
 ) -> Vec<u8> {
     let request = match Request::parse(raw_request) {
         Ok(request) => request,
@@ -83,15 +86,25 @@ pub fn handle_request(
         ("PATCH", path) if path.starts_with(OPERATORS_PREFIX) => {
             users::update_operator(&request, database).map(String::into_bytes)
         }
-
-        // Las atiende agenda.rs; acá solo se controla quién puede usarlas.
+        ("POST", path) if path.starts_with(TRANSFERS_PREFIX) && path.ends_with("/upload") => {
+            transfers::start_upload(&request, database, transfers)
+        }
+        ("POST", path) if path.starts_with(TRANSFERS_PREFIX) && path.ends_with("/upload/chunk") => {
+            transfers::upload_chunk(&request, database, slicer_queue, transfers)
+        }
+        ("POST", path) if path.starts_with(TRANSFERS_PREFIX) && path.ends_with("/download") => {
+            authorize(&request, database, STAFF)
+                .and_then(|_| transfers::start_download(&request, database, transfers))
+        }
+        ("GET", path) if path.starts_with(TRANSFERS_PREFIX) && path.ends_with("/next") => {
+            authorize(&request, database, STAFF)
+                .and_then(|_| transfers::download_next(&request, database, transfers))
+        }
         (method, path) if is_agenda_path(path) => {
             authorize(&request, database, agenda_roles(method, path))
                 .and_then(|_| handle_agenda_request(&request, database))
                 .map(String::into_bytes)
         }
-
-        // Todo lo que no es de la API es la página: index.html, el .wasm, el CSS, el logo.
         ("GET", path) if !path.starts_with("/api/") => {
             return serve_static(static_dir, path);
         }
@@ -118,8 +131,6 @@ fn error_response(error: &ApplicationError) -> String {
     }
 }
 
-/// Quién puede usar cada ruta de la agenda: dar de alta o eliminar impresoras es del
-/// superadmin; ver la agenda y manejar los trabajos, de todo el personal.
 fn agenda_roles(method: &str, path: &str) -> &'static [Role] {
     let is_printer = path == "/api/v1/printers" || path.starts_with("/api/v1/printers/");
     let changes_printer_list = matches!(method, "POST" | "DELETE") && !path.ends_with("/status");
@@ -130,12 +141,11 @@ fn agenda_roles(method: &str, path: &str) -> &'static [Role] {
     }
 }
 
-/// Ayudas para los tests de la API: arman el pedido HTTP completo, con token si hace falta.
 #[cfg(test)]
 pub(super) mod test_support {
     use std::path::Path;
     use std::sync::mpsc::channel;
-
+    use crate::protocol::TransferRegistry;
     use super::handle_request;
     use crate::config::AuthConfig;
     use crate::db::Database;
@@ -161,7 +171,6 @@ pub(super) mod test_support {
         send_bytes(database, method, path, token, None, body.as_bytes())
     }
 
-    /// Como `send`, pero con un Content-Type y un cuerpo binario (para los multipart).
     pub fn send_bytes(
         database: &Database,
         method: &str,
@@ -171,6 +180,7 @@ pub(super) mod test_support {
         body: &[u8],
     ) -> Vec<u8> {
         let (slicer_queue, _receiver) = channel();
+        let transfers = TransferRegistry::new();
         let cookie = token
             .map(|token| format!("Cookie: lma_session={}\r\n", token))
             .unwrap_or_default();
@@ -193,10 +203,10 @@ pub(super) mod test_support {
             &slicer_queue,
             &auth_config(),
             Path::new("/no/existe"),
+            &transfers,
         )
     }
 
-    /// Crea un usuario con una sesión abierta sin pasar por el login (y sin el costo de argon2).
     pub fn session_for(database: &Database, role: Role, username: &str) -> String {
         let user = create_test_user(database, role, username);
         let token = format!("token-{}", username);
@@ -240,12 +250,10 @@ mod tests {
     #[test]
     fn test_non_api_paths_go_to_the_web_page() {
         let database = test_database();
-        // En los tests la carpeta de la página no existe: se recibe el aviso de compilarla.
         let page = send(&database, "GET", "/", None, "");
         assert_eq!(status(&page), 404);
         assert!(body_text(&page).contains("trunk build"));
 
-        // Una ruta de la API que no existe sigue siendo un 404 de la API, no la página.
         let api = send(&database, "GET", "/api/v1/nada", None, "");
         assert_eq!(status(&api), 404);
         assert!(body_text(&api).contains("no existe /api/v1/nada"));
