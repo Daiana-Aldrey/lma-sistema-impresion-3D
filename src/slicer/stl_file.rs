@@ -33,6 +33,7 @@ pub struct StlFile {
 }
 
 impl StlFile {
+    #[cfg(test)]
     pub fn key(&self) -> FileKey {
         FileKey {
             print_request_id: self.print_request_id,
