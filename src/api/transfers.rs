@@ -19,7 +19,8 @@ pub fn start_upload(
     let copies = parse_optional_u32_param(request, "copies")?.unwrap_or(1).max(1);
 
     Ok(transfers.start_upload(request, |header| {
-        let (rowid, _) = database.create_empty_stl_file(req_id, &header.name, copies)?;
+        let (rowid, _) =
+            database.create_empty_stl_file(req_id, &header.name, header.total_size, copies)?;
         Ok(rowid)
     }))
 }

@@ -3,7 +3,6 @@ use std::collections::HashMap;
 use sqlx::query::QueryAs;
 use sqlx::sqlite::SqliteArguments;
 use sqlx::{AssertSqlSafe, Sqlite};
-
 use super::Database;
 use crate::models::print_request::{
     NewPrintFile, NewPrintRequest, Piece, PrintParameters, PrintRequest, PrintRequestDetail,
@@ -13,6 +12,26 @@ use crate::slicer::gcode_info::estimated_minutes;
 use crate::slicer::stl_file::{FileKey, StlFile};
 use crate::utils::error::ApplicationError;
 
+use std::ffi::{c_char, c_int, c_void};
+// Externo usado para el cargado de datos eficiente
+unsafe extern "C" {
+    fn sqlite3_blob_open(
+        db: *mut c_void,
+        z_db: *const c_char,
+        z_table: *const c_char,
+        z_column: *const c_char,
+        i_row: i64,
+        flags: c_int,
+        pp_blob: *mut *mut c_void,
+    ) -> c_int;
+    fn sqlite3_blob_write(
+        blob: *mut c_void,
+        z: *const c_void,
+        n: c_int,
+        i_offset: c_int,
+    ) -> c_int;
+    fn sqlite3_blob_close(blob: *mut c_void) -> c_int;
+}
 /// Columnas que se insertan al crear una solicitud (sin id ni created_at, que los pone SQLite).
 const INSERT_COLUMNS: &str = "name, email, description, material, layer_height, \
      infill_percent, infill_pattern, supports, orientation, quality, params_unknown";
@@ -481,23 +500,27 @@ impl Database {
         Ok(row_to_print_request(row))
     }
     /// Creates a row in `print_files` for the upload
+    /// Crea la fila en `print_files` pre-alocando `total_size` bytes con `zeroblob`
+    /// y sus `copies` piezas en una transacción.
     pub fn create_empty_stl_file(
         &self,
         print_request_id: i64,
         file_name: &str,
+        total_size: u32,
         copies: u32,
     ) -> Result<(i64, FileKey), ApplicationError> {
         self.runtime.block_on(async {
             let mut tx = self.pool.begin().await?;
 
             let row: Option<(i64, i64)> = sqlx::query_as(
-                "INSERT INTO print_files (print_request_id, file_number, file_name, stl, slicing_status, slicing_error) \
-                 SELECT ?1, COALESCE((SELECT MAX(file_number) FROM print_files WHERE print_request_id = ?1), 0) + 1, ?2, X'', 'error', 'subida incompleta' \
+                "INSERT INTO print_files (print_request_id, file_number, file_name, stl) \
+                 SELECT ?1, COALESCE((SELECT MAX(file_number) FROM print_files WHERE print_request_id = ?1), 0) + 1, ?2, zeroblob(?3) \
                  WHERE EXISTS (SELECT 1 FROM print_requests WHERE id = ?1) \
                  RETURNING rowid, file_number",
             )
                 .bind(print_request_id)
                 .bind(file_name)
+                .bind(i64::from(total_size))
                 .fetch_optional(&mut *tx)
                 .await?;
 
@@ -528,30 +551,51 @@ impl Database {
         })
     }
 
+    /// Escribe `chunk` en `offset` in-place usando SQLite Incremental BLOB I/O (O(1)).
     pub fn append_stl_chunk(
         &self,
         rowid: i64,
         offset: u64,
         chunk: &[u8],
     ) -> Result<(), ApplicationError> {
-        let updated = self.runtime.block_on(
-            sqlx::query(
-                "UPDATE print_files \
-                 SET stl = unhex(hex(stl) || hex(?)) \
-                 WHERE rowid = ? AND length(stl) = ?",
-            )
-                .bind(chunk)
-                .bind(rowid)
-                .bind(offset as i64)
-                .execute(&self.pool),
-        )?;
-        if updated.rows_affected() == 0 {
-            return Err(ApplicationError::NotFound(format!(
-                "el archivo {} o desfasaje de offset {}",
-                rowid, offset
-            )));
-        }
-        Ok(())
+        let n = c_int::try_from(chunk.len())
+            .map_err(|_| ApplicationError::BadRequest("chunk demasiado grande".into()))?;
+        let off = c_int::try_from(offset)
+            .map_err(|_| ApplicationError::BadRequest("offset fuera de rango".into()))?;
+
+        self.runtime.block_on(async {
+            let mut conn = self.pool.acquire().await?;
+            let mut handle = conn.lock_handle().await?;
+            let db = handle.as_raw_handle().as_ptr().cast::<c_void>();
+
+            let mut blob: *mut c_void = std::ptr::null_mut();
+            let rc_open = unsafe {
+                sqlite3_blob_open(
+                    db,
+                    c"main".as_ptr(),
+                    c"print_files".as_ptr(),
+                    c"stl".as_ptr(),
+                    rowid,
+                    1,
+                    &mut blob,
+                )
+            };
+            if rc_open != 0 || blob.is_null() {
+                return Err(ApplicationError::NotFound(format!("el archivo {}", rowid)));
+            }
+
+            let rc_write =
+                unsafe { sqlite3_blob_write(blob, chunk.as_ptr().cast::<c_void>(), n, off) };
+            unsafe { sqlite3_blob_close(blob) };
+
+            if rc_write != 0 {
+                return Err(ApplicationError::BadRequest(format!(
+                    "error escribiendo en archivo {} offset {} (código SQLite {})",
+                    rowid, offset, rc_write
+                )));
+            }
+            Ok(())
+        })
     }
     pub fn get_transfer_download_info(
         &self,
