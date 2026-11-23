@@ -84,3 +84,37 @@ pub struct Notification {
     pub email: String,
     pub subject: String,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmailSenderMode {
+    Global,
+    Operator,
+}
+
+impl EmailSenderMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            EmailSenderMode::Global => "global",
+            EmailSenderMode::Operator => "operator",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim() {
+            "global" => Some(EmailSenderMode::Global),
+            "operator" => Some(EmailSenderMode::Operator),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingNotification {
+    pub id: i64,
+    pub print_request_id: i64,
+    pub kind: String,
+    pub sender_email: Option<String>,
+    pub email: String,
+    pub subject: String,
+    pub body: String,
+}

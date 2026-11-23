@@ -137,7 +137,7 @@ fn RequestCard(request: PrintRequest, on_change: Callback<()>) -> impl IntoView 
     };
 
     let files = if request.files.is_empty() {
-        view! { <div class="file-status file-none">"Sin archivos STL"</div> }.into_any()
+        view! { <div class="file-status file-none">"Sin modelos 3D"</div> }.into_any()
     } else {
         request
             .files
@@ -221,6 +221,7 @@ fn RequestCard(request: PrintRequest, on_change: Callback<()>) -> impl IntoView 
                     requested=requested
                     updated=updated
                     locked=locked
+                    on_saved=on_change
                 />
             </details>
         </article>
@@ -424,7 +425,7 @@ fn FileStatus(
                         disabled=move || stl_downloading.get()
                         on:click=download_stl
                     >
-                        {move || stl_progress.get().unwrap_or_else(|| "Descargar STL".to_string())}
+                        {move || stl_progress.get().unwrap_or_else(|| "Descargar Modelo".to_string())}
                     </button>
                 </div>
             </div>

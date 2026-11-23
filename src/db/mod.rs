@@ -1,7 +1,9 @@
 mod agenda;
-mod print_requests;
 pub mod database;
+mod notifications;
+mod print_requests;
 mod users;
+mod stats;
 
 pub use database::Database;
 

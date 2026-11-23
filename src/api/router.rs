@@ -5,6 +5,7 @@ use super::agenda::{handle_agenda_request, is_agenda_path};
 use crate::protocol::TransferRegistry;
 use super::print_requests::{self, PRINT_REQUEST_PREFIX};
 use super::transfers::{self, TRANSFERS_PREFIX};
+use super::stats::{self, STATS_PATH};
 use super::users::{self, OPERATORS_PREFIX};
 use crate::config::AuthConfig;
 use crate::db::Database;
@@ -13,6 +14,7 @@ use crate::server::handle_health_check_request;
 use crate::server::http::{Request, json_error};
 use crate::server::static_files::serve_static;
 use crate::service::auth_service::{STAFF, SUPERADMIN, authorize};
+use crate::service::email_service::EmailNotifier;
 use crate::slicer::stl_file::FileKey;
 use crate::utils::error::ApplicationError;
 use crate::utils::logger::log_error;
@@ -21,6 +23,7 @@ pub fn handle_request(
     raw_request: &[u8],
     database: &Database,
     slicer_queue: &Sender<FileKey>,
+    email_notifier: &EmailNotifier,
     auth_config: &AuthConfig,
     static_dir: &Path,
     transfers: &TransferRegistry,
@@ -36,7 +39,8 @@ pub fn handle_request(
             return handle_health_check_request(raw_str, || database.is_healthy()).into_bytes();
         }
         ("POST", "/api/v1/print-requests") => {
-            print_requests::create_print_request(&request, database, slicer_queue).map(String::into_bytes)
+            print_requests::create_print_request(&request, database, slicer_queue, email_notifier)
+                .map(String::into_bytes)
         }
         ("GET", "/api/v1/print-requests") => authorize(&request, database, STAFF)
             .and_then(|_| print_requests::list_print_requests(database))
@@ -54,14 +58,17 @@ pub fn handle_request(
         }
         ("POST", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/approve") => {
             authorize(&request, database, STAFF)
-                .and_then(|_| print_requests::approve_print_request(&request, database))
+                .and_then(|user| print_requests::approve_print_request(&request, database, user.id))
                 .map(String::into_bytes)
         }
         ("PATCH", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/parameters") => {
             authorize(&request, database, STAFF)
-                .and_then(|_| print_requests::update_print_parameters(&request, database))
+                .and_then(|_| print_requests::update_print_parameters(&request, database, slicer_queue))
                 .map(String::into_bytes)
         }
+        ("GET", STATS_PATH) => authorize(&request, database, STAFF)
+            .and_then(|_| stats::get_stats(&request, database))
+            .map(String::into_bytes),
         ("POST", "/api/v1/auth/login") => {
             users::handle_login(&request, database, auth_config).map(String::into_bytes)
         }
@@ -86,6 +93,14 @@ pub fn handle_request(
         ("PATCH", path) if path.starts_with(OPERATORS_PREFIX) => {
             users::update_operator(&request, database).map(String::into_bytes)
         }
+        ("GET", "/api/v1/email-settings") => {
+            users::get_email_settings(&request, database, email_notifier).map(String::into_bytes)
+        }
+        ("PATCH", "/api/v1/email-settings") => {
+            users::update_email_settings(&request, database, email_notifier).map(String::into_bytes)
+        }
+
+        // Las atiende agenda.rs; acá solo se controla quién puede usarlas.
         ("POST", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/init") => {
             print_requests::init_print_request(&request, database).map(String::into_bytes)
         }
@@ -105,7 +120,7 @@ pub fn handle_request(
         }
         (method, path) if is_agenda_path(path) => {
             authorize(&request, database, agenda_roles(method, path))
-                .and_then(|_| handle_agenda_request(&request, database))
+                .and_then(|_| handle_agenda_request(&request, database, email_notifier))
                 .map(String::into_bytes)
         }
         ("GET", path) if !path.starts_with("/api/") => {
@@ -154,6 +169,7 @@ pub(super) mod test_support {
     use crate::db::Database;
     use crate::db::test_support::create_test_user;
     use crate::models::user::Role;
+    use crate::service::email_service::EmailNotifier;
 
     pub fn auth_config() -> AuthConfig {
         AuthConfig {
@@ -204,6 +220,7 @@ pub(super) mod test_support {
             &raw,
             database,
             &slicer_queue,
+            &EmailNotifier::noop(),
             &auth_config(),
             Path::new("/no/existe"),
             &transfers,

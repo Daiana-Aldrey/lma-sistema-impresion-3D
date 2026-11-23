@@ -11,10 +11,10 @@ mod protocol;
 
 use std::sync::Arc;
 
-use config::{AuthConfig, ServerConfiguration};
+use config::{AuthConfig, EmailConfig, ServerConfiguration};
 use db::Database;
 use server::Server;
-use service::{agenda_service, auth_service};
+use service::{agenda_service, auth_service, email_service};
 use slicer::SlicerConfig;
 use utils::{log_error, log_info, ApplicationError, LogLevel, Logger};
 
@@ -46,6 +46,8 @@ fn main() -> Result<(), ApplicationError> {
 
     let slicer_config = SlicerConfig::load_from_environment_variables();
     let slicer_queue = slicer::start_worker(slicer_config, Arc::clone(&database));
+    let email_config = EmailConfig::load_from_environment_variables();
+    let email_notifier = email_service::start_worker(email_config, Arc::clone(&database));
 
     match database.pending_stl_keys() {
         Ok(files) => {
@@ -65,9 +67,10 @@ fn main() -> Result<(), ApplicationError> {
     {
         let database = Arc::clone(&database);
         let transfers = Arc::clone(&transfers);
+        let email_notifier = email_notifier.clone();
         std::thread::spawn(move || loop {
             std::thread::sleep(AUTO_START_INTERVAL);
-            if let Err(err) = agenda_service::start_due(&database) {
+            if let Err(err) = agenda_service::start_due(&database, &email_notifier) {
                 log_error(&format!("Could not start the due agenda entries: {}", err));
             }
             transfers.reap_dead(std::time::Duration::from_secs(300));
@@ -90,6 +93,7 @@ fn main() -> Result<(), ApplicationError> {
                 &request,
                 &database,
                 &slicer_queue,
+                &email_notifier,
                 &auth_config,
                 &static_dir,
                 &transfers,

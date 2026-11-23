@@ -15,11 +15,12 @@ pub fn EntryDetailModal<FClose, FAction, FMove>(
 ) -> impl IntoView
 where
     FClose: Fn() + 'static + Copy,
-    FAction: Fn(i64, &'static str) + 'static + Copy,
+    FAction: Fn(i64, &'static str, String) + 'static + Copy,
     FMove: Fn(i64, i64, String) + 'static + Copy,
 {
     let entry_id = entry.id;
     let state = entry.state();
+    let notes = RwSignal::new(String::new());
     let move_printer = RwSignal::new(entry.printer_id);
     let move_date = RwSignal::new(entry.date.iso());
     let move_time = RwSignal::new(entry.start_time_str());
@@ -46,7 +47,7 @@ where
             <button
                 type="button"
                 disabled=!enabled
-                on:click=move |_| on_action(entry_id, action)
+                on:click=move |_| on_action(entry_id, action, notes.get_untracked())
                 class=format!("px-3.5 py-2 rounded-lg text-xs font-semibold transition disabled:opacity-40 disabled:cursor-not-allowed {classes}")
             >
                 {label}
@@ -134,6 +135,20 @@ where
                         <p class="text-xs text-slate-500">
                             "Si preferís usar tu propio G-code, subilo desde la pestaña Solicitudes antes de confirmar."
                         </p>
+                    })}
+
+                    {(state == EntryState::Printing).then(|| view! {
+                        <div class="space-y-1">
+                            <label for="entry-notes" class="block text-xs font-bold text-slate-600 uppercase">"Notas (opcional)"</label>
+                            <textarea
+                                id="entry-notes"
+                                rows="2"
+                                maxlength="500"
+                                placeholder="Por ejemplo, por qué falló"
+                                class="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                                bind:value=notes
+                            ></textarea>
+                        </div>
                     })}
 
                     {movable.then(|| view! {
@@ -434,10 +449,6 @@ where
                             bind:value=cap_val
                             class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-fiuba-blue"
                         />
-                    </div>
-
-                    <div class="bg-slate-50 p-3 rounded-lg border border-slate-200 text-xs text-slate-600">
-                        "Esta acción ejecutará un " <code>"POST /api/v1/printers"</code> " con los parámetros " <code>"name"</code> " y " <code>"max_capacity_mm3"</code> "."
                     </div>
 
                     <div class="flex justify-end space-x-2 pt-2">

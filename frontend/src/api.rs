@@ -533,6 +533,216 @@ pub async fn set_operator_active(id: i64, active: bool) -> Result<StaffUser, Str
     StaffUser::from_json(&json::parse(&body)?)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmailSenderMode {
+    Global,
+    Operator,
+}
+
+impl EmailSenderMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            EmailSenderMode::Global => "global",
+            EmailSenderMode::Operator => "operator",
+        }
+    }
+
+    fn from_text(text: &str) -> Result<Self, String> {
+        match text {
+            "global" => Ok(EmailSenderMode::Global),
+            "operator" => Ok(EmailSenderMode::Operator),
+            _ => Err(format!("modo de remitente desconocido: {}", text)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EmailSettings {
+    pub sender_mode: EmailSenderMode,
+    pub global_from: String,
+}
+
+impl EmailSettings {
+    fn from_json(value: &JsonValue) -> Result<Self, String> {
+        Ok(Self {
+            sender_mode: EmailSenderMode::from_text(&text_field(value, "sender_mode")?)?,
+            global_from: text_field(value, "global_from")?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StatsReport {
+    pub from: String,
+    pub to: String,
+    pub requests: RequestCounts,
+    pub prints: PrintSummary,
+    pub material: MaterialSummary,
+    pub printers: Vec<PrinterStats>,
+    pub by_user_type: Vec<(String, i64)>,
+    pub by_material: Vec<(String, i64)>,
+    pub per_period: Vec<(String, i64)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RequestCounts {
+    pub received: i64,
+    pub pieces: i64,
+    pub finished: i64,
+    pub cancelled: i64,
+    pub pending: i64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrintSummary {
+    pub total: i64,
+    pub successes: i64,
+    pub failures: i64,
+    pub success_rate: Option<f64>,
+    pub reprints: i64,
+    pub total_hours: f64,
+    pub failed_hours: f64,
+    pub average_minutes: Option<f64>,
+    pub average_wait_minutes: Option<f64>,
+    pub average_deviation_minutes: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MaterialSummary {
+    pub filament_grams: f64,
+    pub produced_grams: f64,
+    pub wasted_grams: f64,
+    pub prints_without_data: i64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrinterStats {
+    pub name: String,
+    pub prints: i64,
+    pub failures: i64,
+    pub used_hours: f64,
+    pub available_hours: f64,
+    pub occupancy: Option<f64>,
+    pub filament_grams: f64,
+}
+
+fn section<'a>(value: &'a JsonValue, key: &str) -> Result<&'a JsonValue, String> {
+    value
+        .get(key)
+        .ok_or(format!("falta el campo '{}' en la respuesta", key))
+}
+
+fn number_field(value: &JsonValue, key: &str) -> Result<f64, String> {
+    section(value, key)?
+        .as_f64()
+        .ok_or(format!("el campo '{}' no es un número", key))
+}
+
+fn integer_field(value: &JsonValue, key: &str) -> Result<i64, String> {
+    number_field(value, key).map(|number| number as i64)
+}
+
+fn optional_number(value: &JsonValue, key: &str) -> Option<f64> {
+    value.get(key).and_then(JsonValue::as_f64)
+}
+
+fn counts_field(
+    value: &JsonValue,
+    key: &str,
+    label: &str,
+) -> Result<Vec<(String, i64)>, String> {
+    section(value, key)?
+        .as_array()
+        .ok_or(format!("el campo '{}' no es una lista", key))?
+        .iter()
+        .map(|item| Ok((text_field(item, label)?, integer_field(item, "jobs")?)))
+        .collect()
+}
+
+impl PrinterStats {
+    fn from_json(value: &JsonValue) -> Result<Self, String> {
+        Ok(Self {
+            name: text_field(value, "name")?,
+            prints: integer_field(value, "prints")?,
+            failures: integer_field(value, "failures")?,
+            used_hours: number_field(value, "used_hours")?,
+            available_hours: number_field(value, "available_hours")?,
+            occupancy: optional_number(value, "occupancy"),
+            filament_grams: number_field(value, "filament_grams")?,
+        })
+    }
+}
+
+pub async fn get_email_settings() -> Result<EmailSettings, String> {
+    let (status, body) = send("GET", &format!("{}/email-settings", API_BASE), None).await?;
+    if status != 200 {
+        return Err(error_message(status, &body));
+    }
+    EmailSettings::from_json(&json::parse(&body)?)
+}
+
+pub async fn update_email_settings(mode: EmailSenderMode) -> Result<EmailSettings, String> {
+    let (status, body) = send(
+        "PATCH",
+        &format!("{}/email-settings", API_BASE),
+        Some(form_body(format!("sender_mode={}", mode.as_str()))),
+    )
+    .await?;
+    if status != 200 {
+        return Err(error_message(status, &body));
+    }
+    EmailSettings::from_json(&json::parse(&body)?)
+}
+
+impl StatsReport {
+    fn from_json(value: &JsonValue) -> Result<Self, String> {
+        let requests = section(value, "requests")?;
+        let prints = section(value, "prints")?;
+        let material = section(value, "material")?;
+        Ok(Self {
+            from: text_field(value, "from")?,
+            to: text_field(value, "to")?,
+            requests: RequestCounts {
+                received: integer_field(requests, "received")?,
+                pieces: integer_field(requests, "pieces")?,
+                finished: integer_field(requests, "finished")?,
+                cancelled: integer_field(requests, "cancelled")?,
+                pending: integer_field(requests, "pending")?,
+            },
+            prints: PrintSummary {
+                total: integer_field(prints, "total")?,
+                successes: integer_field(prints, "successes")?,
+                failures: integer_field(prints, "failures")?,
+                success_rate: optional_number(prints, "success_rate"),
+                reprints: integer_field(prints, "reprints")?,
+                total_hours: number_field(prints, "total_hours")?,
+                failed_hours: number_field(prints, "failed_hours")?,
+                average_minutes: optional_number(prints, "average_minutes"),
+                average_wait_minutes: optional_number(prints, "average_wait_minutes"),
+                average_deviation_minutes: optional_number(prints, "average_deviation_minutes"),
+            },
+            material: MaterialSummary {
+                filament_grams: number_field(material, "filament_grams")?,
+                produced_grams: number_field(material, "produced_grams")?,
+                wasted_grams: number_field(material, "wasted_grams")?,
+                prints_without_data: integer_field(material, "prints_without_data")?,
+            },
+            printers: list_field(value, "printers", PrinterStats::from_json)?,
+            by_user_type: counts_field(value, "by_user_type", "type")?,
+            by_material: counts_field(value, "by_material", "material")?,
+            per_period: counts_field(value, "per_period", "label")?,
+        })
+    }
+}
+
+pub async fn fetch_stats(query: &str) -> Result<StatsReport, String> {
+    let (status, body) = send("GET", &format!("{}/stats?{}", API_BASE, query), None).await?;
+    if status != 200 {
+        return Err(error_message(status, &body));
+    }
+    StatsReport::from_json(&json::parse(&body)?)
+}
+
 /// Si hay una sesión abierta en esta página. El token está en una cookie que el código no
 /// puede leer (HttpOnly), así que esto es lo único que se sabe acá: sirve para distinguir
 /// "se venció la sesión" de "todavía no se inició" cuando llega un 401.
@@ -878,6 +1088,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_stats_report_from_json() {
+        let value = json::parse(
+            r#"{"from":"2026-11-01","to":"2026-11-30","group":"week","requests":{"received":5,"pieces":7,"finished":4,"cancelled":1,"pending":2},"prints":{"total":3,"successes":2,"failures":1,"success_rate":0.6666666666666666,"reprints":1,"total_hours":2.5,"failed_hours":0.5,"average_minutes":60,"average_wait_minutes":null,"average_deviation_minutes":-5,"overruns":0},"material":{"filament_mm":335000,"filament_grams":999.2,"produced_grams":800,"wasted_grams":199.2,"prints_without_data":1},"printers":[{"id":1,"name":"Impresora 1","prints":3,"successes":2,"failures":1,"used_hours":2.5,"available_hours":10,"occupancy":0.25,"filament_mm":335000,"filament_grams":999.2,"produced_grams":800,"prints_without_data":1}],"by_user_type":[{"type":"fiuba","jobs":2}],"by_material":[{"material":"PLA","jobs":2}],"per_period":[{"label":"2026-W47","jobs":2}]}"#,
+        )
+        .unwrap();
+
+        let report = StatsReport::from_json(&value).unwrap();
+
+        assert_eq!((report.from.as_str(), report.to.as_str()), ("2026-11-01", "2026-11-30"));
+        assert_eq!(report.requests.pending, 2);
+        assert_eq!((report.prints.total, report.prints.failures), (3, 1));
+        assert_eq!(report.prints.average_wait_minutes, None);
+        assert_eq!(report.prints.average_deviation_minutes, Some(-5.0));
+        assert_eq!(report.material.prints_without_data, 1);
+        assert_eq!(report.printers[0].occupancy, Some(0.25));
+        assert_eq!(report.by_user_type, vec![("fiuba".to_string(), 2)]);
+        assert_eq!(report.per_period, vec![("2026-W47".to_string(), 2)]);
+    }
+
+    #[test]
     fn test_staff_user_from_json() {
         let value = json::parse(
             r#"{"id":2,"username":"jperez","email":"jperez@fi.uba.ar","first_name":"Juan","last_name":"Pérez","role":"operador","active":true,"created_at":"2026-10-31 12:00:00"}"#,
@@ -1042,5 +1272,18 @@ mod tests {
             error_message(500, "basura"),
             "error del servidor (código 500)"
         );
+    }
+
+    #[test]
+    fn test_email_settings_from_json() {
+        let value =
+            json::parse(r#"{"sender_mode":"operator","global_from":"lma@fi.uba.ar"}"#).unwrap();
+        let settings = EmailSettings::from_json(&value).unwrap();
+        assert_eq!(settings.sender_mode, EmailSenderMode::Operator);
+        assert_eq!(settings.global_from, "lma@fi.uba.ar");
+
+        let invalid =
+            json::parse(r#"{"sender_mode":"otro","global_from":"lma@fi.uba.ar"}"#).unwrap();
+        assert!(EmailSettings::from_json(&invalid).is_err());
     }
 }

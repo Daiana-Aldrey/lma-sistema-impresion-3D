@@ -11,6 +11,7 @@ use crate::models::lma::PrinterStatus;
 use crate::models::scheduler::agenda_json::{parse_agenda_date_time, printers_json};
 use crate::server::http::{Request, json_response, parse_form};
 use crate::service::agenda_service;
+use crate::service::email_service::EmailNotifier;
 use crate::utils::error::ApplicationError;
 
 const API_PREFIX: &str = "/api/v1/";
@@ -20,7 +21,11 @@ pub fn is_agenda_path(path: &str) -> bool {
     path.starts_with("/api/v1/printers") || path.starts_with("/api/v1/agenda")
 }
 
-pub fn handle_agenda_request(request: &Request, database: &Database) -> Result<String, ApplicationError> {
+pub fn handle_agenda_request(
+    request: &Request,
+    database: &Database,
+    email_notifier: &EmailNotifier,
+) -> Result<String, ApplicationError> {
     let route = request
         .path
         .trim_start_matches(API_PREFIX)
@@ -45,7 +50,7 @@ pub fn handle_agenda_request(request: &Request, database: &Database) -> Result<S
         // GET /api/v1/agenda?from=AAAA-MM-DD&to=AAAA-MM-DD (los dos días incluidos)
         ("GET", ["agenda"]) => {
             let (from, to) = date_range(&parse_form(&request.query))?;
-            let entries = agenda_service::agenda(database, &from, &to)?;
+            let entries = agenda_service::agenda(database, &from, &to, email_notifier)?;
             Ok(json_response(200, &list_to_json(&entries, AgendaEntry::to_json)))
         }
         ("PATCH", ["agenda", id]) => {
@@ -66,10 +71,10 @@ pub fn handle_agenda_request(request: &Request, database: &Database) -> Result<S
             let id = parse_id(id)?;
             match *action {
                 "confirm" => agenda_service::confirm(database, id)?,
-                "start" => agenda_service::start(database, id)?,
-                "finish" => agenda_service::finish(database, id, true)?,
-                "fail" => agenda_service::finish(database, id, false)?,
-                "cancel" => agenda_service::cancel(database, id)?,
+                "start" => agenda_service::start(database, id, email_notifier)?,
+                "finish" => agenda_service::finish(database, id, true, form.get("notes").map(String::as_str), email_notifier)?,
+                "fail" => agenda_service::finish(database, id, false, form.get("notes").map(String::as_str), email_notifier)?,
+                "cancel" => agenda_service::cancel(database, id, email_notifier)?,
                 _ => return Err(ApplicationError::NotFound(request.path.clone())),
             }
             entry_response(database, id)
@@ -169,7 +174,7 @@ mod tests {
     fn send(database: &Database, method: &str, path: &str, body: &str) -> String {
         let raw = format!("{method} {path} HTTP/1.1\r\nHost: test\r\n\r\n{body}");
         let request = Request::parse(raw.as_bytes()).unwrap();
-        match handle_agenda_request(&request, database) {
+        match handle_agenda_request(&request, database, &EmailNotifier::noop()) {
             Ok(response) => response,
             Err(error) => format!("{error}"),
         }
@@ -234,7 +239,7 @@ mod tests {
         agenda_service::refresh_suggestions(&database).unwrap();
         assert!(agenda_ids(&database).is_empty());
 
-        agenda_service::approve_request(&database, id).unwrap();
+        agenda_service::approve_request(&database, id, None).unwrap();
         let entries = database.list_agenda("2000-01-01T00:00", "2100-01-01T00:00").unwrap();
         assert_eq!(entries.len(), 2);
         assert!(entries.iter().all(|entry| !entry.confirmed && entry.result.is_none()));
@@ -243,7 +248,7 @@ mod tests {
         assert!(entries[0].code.ends_with("-01"));
 
         assert!(matches!(
-            agenda_service::approve_request(&database, id),
+            agenda_service::approve_request(&database, id, None),
             Err(ApplicationError::Conflict(_))
         ));
     }
@@ -252,7 +257,7 @@ mod tests {
     fn full_piece_lifecycle_with_failure_and_emails() {
         let database = test_database();
         let id = create_request(&database, 1);
-        agenda_service::approve_request(&database, id).unwrap();
+        agenda_service::approve_request(&database, id, None).unwrap();
         let first = agenda_ids(&database)[0];
 
         // Mientras no hay ningún G-code (el automático se está generando) no se puede confirmar.
@@ -262,7 +267,7 @@ mod tests {
         // Con el automático alcanza: el operador no está obligado a subir el suyo.
         let file = FileKey { print_request_id: id, file_number: 1 };
         database.save_gcode(file, ";TIME:3600\nG28\n").unwrap();
-        let entry = agenda_service::agenda(&database, "2000-01-01T00:00", "2100-01-01T00:00").unwrap()[0].id;
+        let entry = agenda_service::agenda(&database, "2000-01-01T00:00", "2100-01-01T00:00", &EmailNotifier::noop()).unwrap()[0].id;
         let confirmed = send(&database, "POST", &format!("/api/v1/agenda/{entry}/confirm"), "");
         assert!(confirmed.contains("\"confirmed\":true"), "{confirmed}");
         assert!(confirmed.contains("\"gcode_source\":\"auto\""), "{confirmed}");
@@ -270,7 +275,7 @@ mod tests {
 
         send(&database, "POST", &format!("/api/v1/agenda/{entry}/start"), "");
         assert_eq!(request_status(&database, id), "en_ejecucion");
-        assert_eq!(notifications(&database, id), vec!["inicio"]);
+        assert_eq!(notifications(&database, id), vec!["recibida", "inicio"]);
         assert!(send(&database, "GET", "/api/v1/printers", "").contains("\"status\":\"busy\""));
 
         // Falla: el intento queda registrado y la pieza vuelve a la agenda.
@@ -291,21 +296,21 @@ mod tests {
         assert!(finished.contains("\"piece_status\":\"finalizada\""), "{finished}");
         assert_eq!(request_status(&database, id), "finalizada");
         // El mail de inicio no se repitió por la reimpresión.
-        assert_eq!(notifications(&database, id), vec!["inicio", "listo"]);
+        assert_eq!(notifications(&database, id), vec!["recibida", "inicio", "listo"]);
     }
 
     #[test]
     fn suggestions_use_the_slicer_estimate_when_it_arrives() {
         let database = test_database();
         let id = create_request(&database, 1);
-        agenda_service::approve_request(&database, id).unwrap();
+        agenda_service::approve_request(&database, id, None).unwrap();
         let all = |database: &Database| database.list_agenda("2000-01-01T00:00", "2100-01-01T00:00").unwrap();
         // Sin estimación: 60 minutos supuestos + 60 de margen.
         assert_eq!(all(&database)[0].duration_minutes(), 120);
 
         let file = FileKey { print_request_id: id, file_number: 1 };
         database.save_gcode(file, ";TIME:1800\nG28\n").unwrap();
-        let entries = agenda_service::agenda(&database, "2000-01-01T00:00", "2100-01-01T00:00").unwrap();
+        let entries = agenda_service::agenda(&database, "2000-01-01T00:00", "2100-01-01T00:00", &EmailNotifier::noop()).unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].duration_minutes(), 90);
     }
@@ -315,7 +320,7 @@ mod tests {
         let database = test_database();
         let id = create_request(&database, 2);
         database.save_gcode(FileKey { print_request_id: id, file_number: 1 }, ";TIME:3600\n").unwrap();
-        agenda_service::approve_request(&database, id).unwrap();
+        agenda_service::approve_request(&database, id, None).unwrap();
         let entries = database.list_agenda("2000-01-01T00:00", "2100-01-01T00:00").unwrap();
         let (first, second) = (entries[0].id, entries[1].id);
 
@@ -346,14 +351,14 @@ mod tests {
         send(&database, "POST", &format!("/api/v1/agenda/{first}/finish"), "");
         assert!(database.start_due_entries(late).unwrap().is_empty()); // sin mail nuevo
         assert_eq!(piece_status(second), "en_ejecucion");
-        assert_eq!(notifications(&database, id), vec!["inicio"]);
+        assert_eq!(notifications(&database, id), vec!["recibida", "inicio"]);
     }
 
     #[test]
     fn invalid_transitions_are_rejected() {
         let database = test_database();
         let id = create_request(&database, 1);
-        agenda_service::approve_request(&database, id).unwrap();
+        agenda_service::approve_request(&database, id, None).unwrap();
         let entry = agenda_ids(&database)[0];
 
         let start = send(&database, "POST", &format!("/api/v1/agenda/{entry}/start"), "");
@@ -373,7 +378,7 @@ mod tests {
     fn entries_can_be_moved_but_not_overlapped() {
         let database = test_database();
         let id = create_request(&database, 2);
-        agenda_service::approve_request(&database, id).unwrap();
+        agenda_service::approve_request(&database, id, None).unwrap();
         let entries = database.list_agenda("2000-01-01T00:00", "2100-01-01T00:00").unwrap();
         let (first, second) = (&entries[0], &entries[1]);
 
@@ -411,7 +416,7 @@ mod tests {
     fn printers_in_maintenance_release_their_suggestions() {
         let database = test_database();
         let id = create_request(&database, 1);
-        agenda_service::approve_request(&database, id).unwrap();
+        agenda_service::approve_request(&database, id, None).unwrap();
         let before = database.list_agenda("2000-01-01T00:00", "2100-01-01T00:00").unwrap();
         let printer = before[0].printer_id;
 

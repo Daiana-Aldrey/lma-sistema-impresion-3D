@@ -2,13 +2,16 @@ use std::collections::HashMap;
 
 use sqlx::query::QueryAs;
 use sqlx::sqlite::SqliteArguments;
-use sqlx::{AssertSqlSafe, Sqlite};
+use sqlx::{AssertSqlSafe, Sqlite, SqliteConnection};
+
 use super::Database;
+use super::notifications::insert_notification;
 use crate::models::print_request::{
     NewPrintFile, NewPrintRequest, Piece, PrintParameters, PrintRequest, PrintRequestDetail,
-    UpdatedParameters,
+    UpdatedParameters, ticket_code,
 };
-use crate::slicer::gcode_info::estimated_minutes;
+use crate::slicer::gcode_info::{estimated_minutes, filament_mm};
+use crate::slicer::slicer::SlicingParameters;
 use crate::slicer::stl_file::{FileKey, StlFile};
 use crate::utils::error::ApplicationError;
 
@@ -167,6 +170,8 @@ const PIECE_COLUMNS: &str = "print_request_id, piece_number, file_number, status
 
 type PieceRow = (i64, i64, i64, String);
 
+type SlicingParametersRow = (Option<f64>, Option<i64>, Option<String>, Option<bool>);
+
 fn row_to_piece((_, piece_number, file_number, status): PieceRow) -> Piece {
     Piece {
         piece_number,
@@ -247,6 +252,27 @@ impl Database {
                 }
             }
 
+            let ticket = ticket_code(request_id, &request_row.created_at);
+            let subject = format!("Recibimos tu solicitud {}", ticket);
+            let body = format!(
+                "Hola {}: recibimos tu solicitud de impresión {} ({} archivo/s, {} pieza/s). \
+                 Cuando empecemos a imprimirla y cuando esté lista para retirar te vamos a avisar por este medio.",
+                new_request.name,
+                ticket,
+                file_rows.len(),
+                piece_rows.len(),
+            );
+            insert_notification(
+                &mut transaction,
+                request_id,
+                "recibida",
+                None,
+                &new_request.email,
+                &subject,
+                &body,
+            )
+            .await?;
+
             transaction.commit().await?;
             Ok::<_, sqlx::Error>((request_row, file_rows, piece_rows))
         })?;
@@ -301,22 +327,18 @@ impl Database {
 
     /// Guarda los ajustes del laboratorio y pisa los anteriores (un campo en `None` queda
     /// sin ajuste). Los del solicitante no se tocan. Se puede hasta que alguna pieza
-    /// empieza a imprimirse.
+    /// empieza a imprimirse. Devuelve los archivos que hay que volver a laminar.
     pub fn update_print_parameters(
         &self,
         print_request_id: i64,
         updated: &UpdatedParameters,
-    ) -> Result<(), ApplicationError> {
+    ) -> Result<Vec<FileKey>, ApplicationError> {
         self.runtime.block_on(async {
             let mut transaction = self.pool.begin().await?;
 
-            let exists: Option<(i64,)> = sqlx::query_as("SELECT id FROM print_requests WHERE id = ?")
-                .bind(print_request_id)
-                .fetch_optional(&mut *transaction)
-                .await?;
-            if exists.is_none() {
-                return Err(ApplicationError::NotFound(format!("la solicitud {}", print_request_id)));
-            }
+            let before = slicing_parameters(&mut transaction, print_request_id)
+                .await?
+                .ok_or_else(|| ApplicationError::NotFound(format!("la solicitud {}", print_request_id)))?;
 
             let (started,): (i64,) = sqlx::query_as(
                 "SELECT COUNT(*) FROM pieces \
@@ -348,8 +370,36 @@ impl Database {
             .execute(&mut *transaction)
             .await?;
 
+            // Si cambió algo que usa el slicer, los G-code automáticos quedan viejos: vuelven
+            // a 'pending' (si el servidor se reinicia, se retoman) y se devuelven para laminar.
+            let mut to_slice = Vec::new();
+            if slicing_parameters(&mut transaction, print_request_id).await?.as_ref() != Some(&before) {
+                let files: Vec<(i64,)> = sqlx::query_as(
+                    "UPDATE print_files SET slicing_status = 'pending', slicing_error = NULL \
+                     WHERE print_request_id = ? AND gcode_origin = 'auto' RETURNING file_number",
+                )
+                .bind(print_request_id)
+                .fetch_all(&mut *transaction)
+                .await?;
+                to_slice = files
+                    .into_iter()
+                    .map(|(file_number,)| FileKey { print_request_id, file_number })
+                    .collect();
+            }
+
             transaction.commit().await?;
-            Ok(())
+            Ok(to_slice)
+        })
+    }
+
+    /// Los parámetros con los que se lamina la solicitud, o `None` si no existe.
+    pub fn get_slicing_parameters(
+        &self,
+        print_request_id: i64,
+    ) -> Result<Option<SlicingParameters>, ApplicationError> {
+        self.runtime.block_on(async {
+            let mut connection = self.pool.acquire().await?;
+            Ok(slicing_parameters(&mut connection, print_request_id).await?)
         })
     }
 
@@ -426,11 +476,12 @@ impl Database {
             let mut transaction = self.pool.begin().await?;
             let updated = sqlx::query(
                 "UPDATE print_files \
-                    SET gcode = ?, estimated_minutes = ?, slicing_status = 'done', slicing_error = NULL \
+                    SET gcode = ?, estimated_minutes = ?, filament_mm = ?, slicing_status = 'done', slicing_error = NULL \
                     WHERE print_request_id = ? AND file_number = ? AND gcode_origin = 'auto'",
             )
             .bind(gcode)
             .bind(estimated_minutes(gcode))
+            .bind(filament_mm(gcode))
             .bind(key.print_request_id)
             .bind(key.file_number)
             .execute(&mut *transaction)
@@ -662,6 +713,29 @@ impl Database {
     }
 }
 
+/// Los parámetros vigentes para el slicer: el ajuste del operador o, si no hay, el del solicitante.
+async fn slicing_parameters(
+    connection: &mut SqliteConnection,
+    print_request_id: i64,
+) -> Result<Option<SlicingParameters>, sqlx::Error> {
+    let row: Option<SlicingParametersRow> = sqlx::query_as(
+        "SELECT COALESCE(layer_height_updated, layer_height), \
+                COALESCE(infill_percent_updated, infill_percent), \
+                COALESCE(infill_pattern_updated, infill_pattern), \
+                COALESCE(supports_updated, supports) \
+         FROM print_requests WHERE id = ?",
+    )
+    .bind(print_request_id)
+    .fetch_optional(connection)
+    .await?;
+    Ok(row.map(|(layer_height, infill_percent, infill_pattern, supports)| SlicingParameters {
+        layer_height,
+        infill_percent,
+        infill_pattern,
+        supports,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -804,6 +878,59 @@ mod tests {
             database.update_print_parameters(request.id, &UpdatedParameters::default()),
             Err(ApplicationError::Conflict(_))
         ));
+    }
+
+    #[test]
+    fn test_update_print_parameters_returns_the_files_to_slice_again() {
+        let database = test_database();
+        let mut requested = new_request();
+        requested.parameters.infill_percent = Some(20);
+        requested.parameters.supports = Some(true);
+        let (request, files, _) = database
+            .create_print_request_with_files(
+                &requested,
+                &[new_file("a.stl", b"solid a", 1), new_file("b.stl", b"solid b", 1)],
+            )
+            .unwrap();
+        let (auto, operator) = (files[0].key(), files[1].key());
+        database.save_gcode(auto, "G1 slicer").unwrap();
+        database
+            .runtime
+            .block_on(
+                sqlx::query(
+                    "UPDATE print_files SET slicing_status = 'done', gcode_origin = 'operador' \
+                     WHERE print_request_id = ? AND file_number = ?",
+                )
+                .bind(operator.print_request_id)
+                .bind(operator.file_number)
+                .execute(&database.pool),
+            )
+            .unwrap();
+
+        // Sin ajuste, se lamina con lo que pidió el solicitante.
+        let parameters = database.get_slicing_parameters(request.id).unwrap().unwrap();
+        assert_eq!((parameters.infill_percent, parameters.supports), (Some(20), Some(true)));
+        assert_eq!(database.get_slicing_parameters(999).unwrap(), None);
+
+        // El slicer no usa la orientación ni el material: no hay nada que volver a laminar.
+        // Tampoco si el ajuste repite lo que ya pidió el solicitante.
+        let not_for_slicer = UpdatedParameters {
+            material: Some("PLA".to_string()),
+            orientation: Some("acostada".to_string()),
+            infill_percent: Some(20),
+            ..UpdatedParameters::default()
+        };
+        assert!(database.update_print_parameters(request.id, &not_for_slicer).unwrap().is_empty());
+        assert_eq!(slicing_status(&database, auto).0, "done");
+
+        // Cambia el relleno: solo el G-code automático se vuelve a generar, con el ajuste.
+        let more_infill = UpdatedParameters { infill_percent: Some(40), ..UpdatedParameters::default() };
+        assert_eq!(database.update_print_parameters(request.id, &more_infill).unwrap(), vec![auto]);
+        assert_eq!(slicing_status(&database, auto).0, "pending");
+        assert_eq!(slicing_status(&database, operator).0, "done");
+        assert_eq!(database.pending_stl_keys().unwrap(), vec![auto]);
+        let parameters = database.get_slicing_parameters(request.id).unwrap().unwrap();
+        assert_eq!((parameters.infill_percent, parameters.supports), (Some(40), Some(true)));
     }
 
     #[test]

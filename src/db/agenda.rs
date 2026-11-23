@@ -6,14 +6,17 @@ use chrono::{DateTime, NaiveDateTime, Utc};
 use sqlx::SqliteConnection;
 
 use super::Database;
+use super::notifications::{insert_notification, resolve_operator_sender_email};
 use crate::constants::model_constants::TOTAL_MARGIN_MINUTES;
 use crate::models::agenda::{AgendaEntry, Notification};
+use crate::models::print_run::validate_notes;
 use crate::models::lma::{Printer, PrinterStatus, Ticket};
 use crate::models::scheduler::agenda_json::{format_agenda_date_time as format_time, parse_agenda_date_time};
 use crate::models::scheduler::{
     JobRequest, JobStatus, LabHours, Priority, ScheduledJob, Scheduler, SchedulerError, TimeRange, slot_bounds,
 };
 use crate::models::print_request::{piece_code, ticket_code};
+use crate::slicer::gcode_info::filament_mm;
 use crate::slicer::stl_file::FileKey;
 use crate::utils::error::ApplicationError;
 
@@ -240,8 +243,25 @@ async fn printer_is_printing(connection: &mut SqliteConnection, printer_id: i64)
 async fn start_printing(
     connection: &mut SqliteConnection,
     state: &EntryState,
+    entry_id: i64,
+    now: DateTime<Utc>,
 ) -> Result<Option<Notification>, ApplicationError> {
     set_piece_status(connection, state, "en_ejecucion").await?;
+    // Cuándo empezó de verdad, y cuánto filamento dice el G-code con el que se imprime
+    // (copiado ahora: si después se cambia el G-code, este intento conserva el suyo).
+    sqlx::query(
+        "UPDATE agenda_entries SET started_at = ?, filament_mm = \
+             (SELECT f.filament_mm FROM print_files f \
+              JOIN pieces p ON p.print_request_id = f.print_request_id AND p.file_number = f.file_number \
+              WHERE p.print_request_id = ?2 AND p.piece_number = ?3) \
+         WHERE id = ?4",
+    )
+    .bind(format_time(now))
+    .bind(state.print_request_id)
+    .bind(state.piece_number)
+    .bind(entry_id)
+    .execute(&mut *connection)
+    .await?;
     refresh_request_status(connection, state.print_request_id).await
 }
 
@@ -289,11 +309,18 @@ async fn refresh_request_status(
     connection: &mut SqliteConnection,
     print_request_id: i64,
 ) -> Result<Option<Notification>, ApplicationError> {
-    let (status, name, email, created_at): (String, String, String, String) =
-        sqlx::query_as("SELECT status, name, email, created_at FROM print_requests WHERE id = ?")
-            .bind(print_request_id)
-            .fetch_one(&mut *connection)
-            .await?;
+    let (status, name, email, created_at, approved_by_user_id): (
+        String,
+        String,
+        String,
+        String,
+        Option<i64>,
+    ) = sqlx::query_as(
+        "SELECT status, name, email, created_at, approved_by_user_id FROM print_requests WHERE id = ?",
+    )
+    .bind(print_request_id)
+    .fetch_one(&mut *connection)
+    .await?;
     if status == "pendiente" {
         return Ok(None);
     }
@@ -346,16 +373,16 @@ async fn refresh_request_status(
         ),
         _ => return Ok(None),
     };
-    sqlx::query(
-        "INSERT OR IGNORE INTO notifications (print_request_id, kind, email, subject, body) \
-         VALUES (?, ?, ?, ?, ?)",
+    let sender_email = resolve_operator_sender_email(connection, approved_by_user_id).await?;
+    insert_notification(
+        connection,
+        print_request_id,
+        kind,
+        sender_email.as_deref(),
+        &email,
+        &subject,
+        &body,
     )
-    .bind(print_request_id)
-    .bind(kind)
-    .bind(&email)
-    .bind(&subject)
-    .bind(&body)
-    .execute(&mut *connection)
     .await?;
 
     Ok(Some(Notification { email, subject }))
@@ -394,17 +421,6 @@ async fn release_printer(connection: &mut SqliteConnection, printer_id: i64) -> 
 }
 
 impl Database {
-    /// Solo para los tests: los mails registrados para una solicitud, en orden.
-    #[cfg(test)]
-    pub fn notification_kinds(&self, print_request_id: i64) -> Result<Vec<String>, ApplicationError> {
-        let rows: Vec<(String,)> = self.runtime.block_on(
-            sqlx::query_as("SELECT kind FROM notifications WHERE print_request_id = ? ORDER BY id")
-                .bind(print_request_id)
-                .fetch_all(&self.pool),
-        )?;
-        Ok(rows.into_iter().map(|(kind,)| kind).collect())
-    }
-
     pub fn list_printers(&self) -> Result<Vec<Printer>, ApplicationError> {
         self.runtime.block_on(async {
             let mut connection = self.pool.acquire().await?;
@@ -460,8 +476,13 @@ impl Database {
         })
     }
 
-    /// Aprueba una solicitud pendiente. A partir de ahí sus piezas entran en la agenda.
-    pub fn approve_request(&self, print_request_id: i64) -> Result<(), ApplicationError> {
+    /// Aprueba una solicitud pendiente y registra qué operador/superadmin la aprobó.
+    /// A partir de ahí sus piezas entran en la agenda.
+    pub fn approve_request(
+        &self,
+        print_request_id: i64,
+        approved_by_user_id: Option<i64>,
+    ) -> Result<(), ApplicationError> {
         self.runtime.block_on(async {
             let mut transaction = self.pool.begin().await?;
             let status: Option<(String,)> =
@@ -473,10 +494,14 @@ impl Database {
                 None => Err(ApplicationError::NotFound(format!("la solicitud {}", print_request_id))),
                 Some((status,)) if status != "pendiente" => Err(conflict("la solicitud ya estaba aprobada")),
                 Some(_) => {
-                    sqlx::query("UPDATE print_requests SET status = 'aprobada' WHERE id = ?")
-                        .bind(print_request_id)
-                        .execute(&mut *transaction)
-                        .await?;
+                    sqlx::query(
+                        "UPDATE print_requests SET status = 'aprobada', approved_by_user_id = ? \
+                         WHERE id = ?",
+                    )
+                    .bind(approved_by_user_id)
+                    .bind(print_request_id)
+                    .execute(&mut *transaction)
+                    .await?;
                     transaction.commit().await?;
                     Ok(())
                 }
@@ -518,12 +543,13 @@ impl Database {
 
             sqlx::query(
                 "UPDATE print_files SET gcode = ?, gcode_origin = 'operador', \
-                        estimated_minutes = COALESCE(?, estimated_minutes), \
+                        estimated_minutes = COALESCE(?, estimated_minutes), filament_mm = ?, \
                         slicing_status = 'done', slicing_error = NULL \
                  WHERE print_request_id = ? AND file_number = ?",
             )
             .bind(gcode)
             .bind(estimated_minutes)
+            .bind(filament_mm(gcode))
             .bind(key.print_request_id)
             .bind(key.file_number)
             .execute(&mut *transaction)
@@ -648,7 +674,7 @@ impl Database {
     }
 
     /// Arranca a mano la impresión de una pieza confirmada (por ejemplo, antes de su hora).
-    pub fn start_entry(&self, id: i64) -> Result<Option<Notification>, ApplicationError> {
+    pub fn start_entry(&self, id: i64, now: DateTime<Utc>) -> Result<Option<Notification>, ApplicationError> {
         self.runtime.block_on(async {
             let mut transaction = self.pool.begin().await?;
             let state = entry_state(&mut transaction, id).await?;
@@ -661,7 +687,7 @@ impl Database {
                     "la impresora todavía está imprimiendo otra pieza: primero marcala como finalizada o fallida",
                 ));
             }
-            let notification = start_printing(&mut transaction, &state).await?;
+            let notification = start_printing(&mut transaction, &state, id, now).await?;
             transaction.commit().await?;
             Ok(notification)
         })
@@ -692,7 +718,7 @@ impl Database {
                 if printer_is_printing(&mut transaction, state.printer_id).await? {
                     continue;
                 }
-                notifications.extend(start_printing(&mut transaction, &state).await?);
+                notifications.extend(start_printing(&mut transaction, &state, id, now).await?);
             }
             transaction.commit().await?;
             Ok(notifications)
@@ -700,8 +726,16 @@ impl Database {
     }
 
     /// Termina la impresión de una pieza: bien (queda finalizada) o mal (el intento queda
-    /// como fallido y la pieza vuelve a esperar turno).
-    pub fn finish_entry(&self, id: i64, succeeded: bool) -> Result<Option<Notification>, ApplicationError> {
+    /// como fallido y la pieza vuelve a esperar turno). Guarda cuándo terminó (`now`) y, si
+    /// el operador las indicó, las notas.
+    pub fn finish_entry(
+        &self,
+        id: i64,
+        succeeded: bool,
+        notes: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Notification>, ApplicationError> {
+        validate_notes(notes)?;
         self.runtime.block_on(async {
             let mut transaction = self.pool.begin().await?;
             let state = entry_state(&mut transaction, id).await?;
@@ -714,7 +748,17 @@ impl Database {
             } else {
                 ("fallida", "pendiente")
             };
-            set_entry_result(&mut transaction, id, result).await?;
+            // Nunca termina antes de haber empezado, aunque el reloj se haya movido.
+            sqlx::query(
+                "UPDATE agenda_entries SET result = ?, finished_at = MAX(?2, COALESCE(started_at, ?2)), \
+                     notes = ?3 WHERE id = ?4",
+            )
+            .bind(result)
+            .bind(format_time(now))
+            .bind(notes.map(str::trim).filter(|notes| !notes.is_empty()))
+            .bind(id)
+            .execute(&mut *transaction)
+            .await?;
             set_piece_status(&mut transaction, &state, piece_status).await?;
             let notification = refresh_request_status(&mut transaction, state.print_request_id).await?;
             transaction.commit().await?;
@@ -828,7 +872,7 @@ mod tests {
             .unwrap();
         let file = FileKey { print_request_id: request.id, file_number: 1 };
         database.save_gcode(file, &format!(";TIME:{}\n", minutes * 60)).unwrap();
-        database.approve_request(request.id).unwrap();
+        database.approve_request(request.id, None).unwrap();
         request.id
     }
 
@@ -899,7 +943,7 @@ mod tests {
         assert_eq!(database.start_due_entries(monday(13, 0)).unwrap().len(), 1);
         assert_eq!(printer_status(&database, entry.printer_id), PrinterStatus::Busy);
 
-        database.finish_entry(entry.id, true).unwrap();
+        database.finish_entry(entry.id, true, None, monday(15, 0)).unwrap();
         assert_eq!(printer_status(&database, entry.printer_id), PrinterStatus::Available);
         let finished = database.get_agenda_entry(entry.id).unwrap();
         assert_eq!(finished.result.as_deref(), Some("finalizada"));
@@ -1000,8 +1044,8 @@ mod tests {
 
         database.cancel_entry(cancelled).unwrap();
         database.confirm_entry(completed).unwrap();
-        database.start_entry(completed).unwrap();
-        database.finish_entry(completed, true).unwrap();
+        database.start_entry(completed, monday(13, 0)).unwrap();
+        database.finish_entry(completed, true, None, monday(14, 0)).unwrap();
 
         assert!(active_entries(&database).is_empty());
         assert!(database
