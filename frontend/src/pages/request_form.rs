@@ -21,7 +21,7 @@ pub fn RequestPage() -> impl IntoView {
                 <h1>"Solicitud de impresión 3D"</h1>
                 <p>
                     "Completá tus datos, contanos qué pieza necesitás y adjuntá el modelo en "
-                    "formato STL. El laboratorio te va a contactar por email."
+                    "formato STL u OBJ. El laboratorio te va a contactar por email."
                 </p>
             </section>
 
@@ -84,7 +84,7 @@ fn NewRequestForm() -> impl IntoView {
             .map(|chosen| (chosen.file, chosen.copies))
             .collect();
         if files.is_empty() {
-            error.set(Some("Agregá al menos un archivo STL.".to_string()));
+            error.set(Some("Agregá al menos un modelo 3D.".to_string()));
             return;
         }
 
@@ -265,12 +265,12 @@ fn NewRequestForm() -> impl IntoView {
                     <input
                         id="stl"
                         type="file"
-                        accept=".stl"
+                        accept=".stl,.obj"
                         multiple
                         node_ref=stl_input
                         on:change=on_file_change
                     />
-                    <span class="dropzone-title">"Elegí o arrastrá tus archivos .stl"</span>
+                    <span class="dropzone-title">"Elegí o arrastrá tus archivos .stl u .obj"</span>
                     <span class="dropzone-hint">
                         {format!(
                             "Podés subir varios (uno por parte). Hasta {} MB cada uno.",

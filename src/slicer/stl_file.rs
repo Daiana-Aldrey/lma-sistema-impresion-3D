@@ -1,6 +1,6 @@
 use crate::utils::ApplicationError;
 use crate::server::http::json_escape;
-use crate::slicer::stl_validation::validate_stl as deep_validate_stl;
+use crate::slicer::stl_validation::{ModelFormat, validate_stl as deep_validate_stl};
 
 const MAX_STL_BYTES: usize = 50 * 1024 * 1024;
 
@@ -62,7 +62,6 @@ impl StlFile {
     }
 }
 
-/// Esto solo revisa el nombre, la extensión y que no esté vacío.
 pub fn validate_stl(file_name: &str, bytes: &[u8]) -> Result<(), ApplicationError> {
     deep_validate_stl(file_name, bytes, MAX_STL_BYTES)
         .map(|_| ())
@@ -73,16 +72,20 @@ pub fn gcode_file_name(stl_file_name: &str) -> String {
     download_file_name(stl_file_name, "gcode")
 }
 
-pub fn stl_download_name(stl_file_name: &str) -> String {
-    download_file_name(stl_file_name, "stl")
+pub fn model_format(file_name: &str) -> ModelFormat {
+    ModelFormat::from_file_name(file_name).unwrap_or(ModelFormat::Stl)
 }
 
-/// El nombre con el que se descarga un archivo de la solicitud: el del STL sin su extensión,
-/// solo con caracteres seguros para el header Content-Disposition, y con la extensión pedida.
-fn download_file_name(stl_file_name: &str, extension: &str) -> String {
-    let base = match stl_file_name.rsplit_once('.') {
-        Some((base, extension)) if extension.eq_ignore_ascii_case("stl") => base,
-        _ => stl_file_name,
+pub fn model_download_name(file_name: &str) -> String {
+    download_file_name(file_name, model_format(file_name).extension())
+}
+
+/// El nombre original sin su extensión de modelo, solo con caracteres seguros para el header
+/// Content-Disposition, y con la extensión pedida.
+fn download_file_name(file_name: &str, extension: &str) -> String {
+    let base = match ModelFormat::from_file_name(file_name) {
+        Some(format) => &file_name[..file_name.len() - format.extension().len() - 1],
+        None => file_name,
     };
     let safe: String = base
         .chars()
@@ -141,6 +144,8 @@ mod tests {
 
         assert!(validate_stl("pieza.stl", valid_stl).is_ok());
         assert!(validate_stl("PIEZA.STL", valid_stl).is_ok());
+        assert!(validate_stl("pieza.obj", b"v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nf 1 2 3\nf 1 2 4\n").is_ok());
+        assert!(validate_stl("pieza.obj", valid_stl).is_err());
         assert!(validate_stl("pieza.txt", valid_stl).is_err());
         assert!(validate_stl("pieza.stl", b"").is_err());
         assert!(validate_stl("", valid_stl).is_err());
@@ -153,14 +158,16 @@ mod tests {
         assert_eq!(gcode_file_name("pie\"za/rara.stl"), "pie_za_rara.gcode");
         assert_eq!(gcode_file_name("ñandú.stl"), "_and_.gcode");
         assert_eq!(gcode_file_name(".stl"), "pieza.gcode");
+        assert_eq!(gcode_file_name("Avion.OBJ"), "Avion.gcode");
     }
 
     #[test]
-    fn test_stl_download_name() {
-        assert_eq!(stl_download_name("beagle.stl"), "beagle.stl");
-        assert_eq!(stl_download_name("Beagle.STL"), "Beagle.stl");
-        assert_eq!(stl_download_name("pie\"za/rara.stl"), "pie_za_rara.stl");
-        assert_eq!(stl_download_name(".stl"), "pieza.stl");
+    fn test_model_download_name() {
+        assert_eq!(model_download_name("beagle.stl"), "beagle.stl");
+        assert_eq!(model_download_name("Beagle.STL"), "Beagle.stl");
+        assert_eq!(model_download_name("pie\"za/rara.stl"), "pie_za_rara.stl");
+        assert_eq!(model_download_name(".stl"), "pieza.stl");
+        assert_eq!(model_download_name("Avion.OBJ"), "Avion.obj");
     }
 
     #[test]

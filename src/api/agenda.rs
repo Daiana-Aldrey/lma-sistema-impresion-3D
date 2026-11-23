@@ -72,8 +72,8 @@ pub fn handle_agenda_request(
             match *action {
                 "confirm" => agenda_service::confirm(database, id)?,
                 "start" => agenda_service::start(database, id, email_notifier)?,
-                "finish" => agenda_service::finish(database, id, true, email_notifier)?,
-                "fail" => agenda_service::finish(database, id, false, email_notifier)?,
+                "finish" => agenda_service::finish(database, id, true, form.get("notes").map(String::as_str), email_notifier)?,
+                "fail" => agenda_service::finish(database, id, false, form.get("notes").map(String::as_str), email_notifier)?,
                 "cancel" => agenda_service::cancel(database, id, email_notifier)?,
                 _ => return Err(ApplicationError::NotFound(request.path.clone())),
             }

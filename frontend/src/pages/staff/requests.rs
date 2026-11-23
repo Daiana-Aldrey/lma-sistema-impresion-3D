@@ -137,7 +137,7 @@ fn RequestCard(request: PrintRequest, on_change: Callback<()>) -> impl IntoView 
     };
 
     let files = if request.files.is_empty() {
-        view! { <div class="file-status file-none">"Sin archivos STL"</div> }.into_any()
+        view! { <div class="file-status file-none">"Sin modelos 3D"</div> }.into_any()
     } else {
         request
             .files
@@ -347,7 +347,7 @@ fn FileStatus(
                     <span class="file-name">{file.file_name}</span>
                     <span>{format::megabytes(file.size_bytes)}</span>
                     <a class="download download-stl" href=api::stl_url(print_request_id, file_number) download>
-                        "Descargar STL"
+                        "Descargar modelo"
                     </a>
                 </div>
             </div>

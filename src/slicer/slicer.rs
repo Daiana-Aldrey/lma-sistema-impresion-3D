@@ -7,7 +7,8 @@ use std::sync::mpsc::{self, Sender};
 use std::thread;
 
 use crate::db::Database;
-use crate::slicer::stl_file::FileKey;
+use crate::slicer::stl_file::{FileKey, model_format};
+use crate::slicer::stl_validation::ModelFormat;
 use crate::utils::{log_error, log_info};
 
 pub struct SlicerConfig {
@@ -73,12 +74,13 @@ fn prusa_fill_pattern(pattern: &str) -> Option<&'static str> {
 pub fn slice(
     config: &SlicerConfig,
     file: FileKey,
-    stl: &[u8],
+    model: &[u8],
+    format: ModelFormat,
     parameters: &SlicingParameters,
 ) -> Result<String, String> {
     let work_dir = env::temp_dir().join(format!("lma-slicer-{}", file));
 
-    let result = slice_in_dir(config, &work_dir, stl, parameters);
+    let result = slice_in_dir(config, &work_dir, model, format, parameters);
 
     let _ = fs::remove_dir_all(&work_dir);
 
@@ -88,17 +90,18 @@ pub fn slice(
 fn slice_in_dir(
     config: &SlicerConfig,
     work_dir: &Path,
-    stl: &[u8],
+    model: &[u8],
+    format: ModelFormat,
     parameters: &SlicingParameters,
 ) -> Result<String, String> {
     fs::create_dir_all(work_dir)
         .map_err(|err| format!("no se pudo crear la carpeta temporal: {}", err))?;
 
-    let stl_path = work_dir.join("model.stl");
+    let model_path = work_dir.join(format!("model.{}", format.extension()));
     let gcode_path = work_dir.join("model.gcode");
 
-    fs::write(&stl_path, stl)
-        .map_err(|err| format!("no se pudo escribir el STL temporal: {}", err))?;
+    fs::write(&model_path, model)
+        .map_err(|err| format!("no se pudo escribir el modelo temporal: {}", err))?;
 
     let output = Command::new(&config.program)
         .arg("--export-gcode")
@@ -107,7 +110,7 @@ fn slice_in_dir(
         .args(parameters.arguments())
         .arg("--output")
         .arg(&gcode_path)
-        .arg(&stl_path)
+        .arg(&model_path)
         .output()
         .map_err(|err| format!("no se pudo ejecutar '{}': {}", config.program, err))?;
 
@@ -140,10 +143,14 @@ pub fn start_worker(config: SlicerConfig, database: Arc<Database>) -> Sender<Fil
 /// Lamina con los parámetros vigentes al momento de procesar el archivo: si el operador
 /// los cambió mientras esperaba en la cola, ya se usan los nuevos.
 pub fn process_file(config: &SlicerConfig, database: &Database, file: FileKey) {
-    let stl_and_parameters = database
-        .get_stl(file)
-        .and_then(|stl| Ok(stl.zip(database.get_slicing_parameters(file.print_request_id)?)));
-    let (stl, parameters) = match stl_and_parameters {
+    let model_format_and_parameters = database.get_stl(file).and_then(|model| {
+        let format = database
+            .get_file(file)?
+            .map(|info| model_format(&info.file_name));
+        let parameters = database.get_slicing_parameters(file.print_request_id)?;
+        Ok(model.zip(format).zip(parameters))
+    });
+    let ((model, format), parameters) = match model_format_and_parameters {
         Ok(Some(found)) => found,
         Ok(None) => {
             log_error(&format!(
@@ -160,7 +167,7 @@ pub fn process_file(config: &SlicerConfig, database: &Database, file: FileKey) {
 
     log_info(&format!("Slicing file {}...", file));
 
-    let saved = match slice(config, file, &stl, &parameters) {
+    let saved = match slice(config, file, &model, format, &parameters) {
         Ok(gcode) => {
             log_info(&format!("File {} sliced", file));
             database.save_gcode(file, &gcode)
@@ -239,14 +246,22 @@ endsolid tetra
             program: "programa-que-no-existe".to_string(),
             ..test_config()
         };
-        let error = slice(&config, test_file(9001), TETRAHEDRON_STL.as_bytes(), &SlicingParameters::default()).unwrap_err();
+        let error = slice(&config, test_file(9001), TETRAHEDRON_STL.as_bytes(), ModelFormat::Stl, &SlicingParameters::default()).unwrap_err();
         assert!(error.contains("no se pudo ejecutar"));
     }
 
     #[test]
     #[ignore]
     fn test_slice_generates_gcode() {
-        let gcode = slice(&test_config(), test_file(9002), TETRAHEDRON_STL.as_bytes(), &SlicingParameters::default()).unwrap();
+        let gcode = slice(&test_config(), test_file(9002), TETRAHEDRON_STL.as_bytes(), ModelFormat::Stl, &SlicingParameters::default()).unwrap();
+        assert!(gcode.contains("estimated printing time"));
+    }
+
+    #[test]
+    #[ignore]
+    fn test_slice_generates_gcode_from_obj() {
+        let obj = b"v 0 0 0\nv 20 0 0\nv 0 20 0\nv 0 0 20\nf 1 3 2\nf 1 2 4\nf 1 4 3\nf 2 3 4\n";
+        let gcode = slice(&test_config(), test_file(9004), obj, ModelFormat::Obj, &SlicingParameters::default()).unwrap();
         assert!(gcode.contains("estimated printing time"));
     }
 
@@ -289,7 +304,7 @@ endsolid tetra
             infill_pattern: Some("giroide".to_string()),
             ..SlicingParameters::default()
         };
-        let gcode = slice(&test_config(), test_file(9004), TETRAHEDRON_STL.as_bytes(), &parameters).unwrap();
+        let gcode = slice(&test_config(), test_file(9005), TETRAHEDRON_STL.as_bytes(), ModelFormat::Stl, &parameters).unwrap();
         assert!(gcode.contains("; fill_density = 35%"));
         assert!(gcode.contains("; fill_pattern = gyroid"));
     }
@@ -297,7 +312,7 @@ endsolid tetra
     #[test]
     #[ignore]
     fn test_slice_rejects_invalid_stl() {
-        let error = slice(&test_config(), test_file(9003), b"esto no es un stl", &SlicingParameters::default()).unwrap_err();
+        let error = slice(&test_config(), test_file(9003), b"esto no es un stl", ModelFormat::Stl, &SlicingParameters::default()).unwrap_err();
         assert!(error.contains("el slicer falló"));
     }
 }

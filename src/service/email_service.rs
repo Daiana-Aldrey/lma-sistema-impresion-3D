@@ -342,8 +342,8 @@ mod tests {
             .unwrap()[0]
             .id;
         database.confirm_entry(entry_id).unwrap();
-        database.start_entry(entry_id).unwrap();
-        database.finish_entry(entry_id, true).unwrap();
+        database.start_entry(entry_id, chrono::Utc::now()).unwrap();
+        database.finish_entry(entry_id, true, None, chrono::Utc::now()).unwrap();
 
         let mut remaining_kinds = Vec::new();
         process_pending(&database, |item| {

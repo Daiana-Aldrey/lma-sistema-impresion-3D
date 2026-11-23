@@ -637,8 +637,8 @@ mod tests {
             .unwrap()
             .id;
         database.confirm_entry(entry_global).unwrap();
-        database.start_entry(entry_global).unwrap();
-        database.finish_entry(entry_global, true).unwrap();
+        database.start_entry(entry_global, chrono::Utc::now()).unwrap();
+        database.finish_entry(entry_global, true, None, chrono::Utc::now()).unwrap();
 
         let pending_global: Vec<_> = database
             .pending_notifications()
@@ -693,8 +693,8 @@ mod tests {
                 .unwrap()
                 .id;
             database.confirm_entry(entry_id).unwrap();
-            database.start_entry(entry_id).unwrap();
-            database.finish_entry(entry_id, true).unwrap();
+            database.start_entry(entry_id, chrono::Utc::now()).unwrap();
+            database.finish_entry(entry_id, true, None, chrono::Utc::now()).unwrap();
         }
 
         let senders_for = |req_id: i64| -> Vec<(String, Option<String>)> {

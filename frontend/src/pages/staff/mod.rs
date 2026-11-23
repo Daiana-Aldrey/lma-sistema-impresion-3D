@@ -1,6 +1,7 @@
 mod operators;
 mod params_editor;
 mod requests;
+mod stats;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -10,11 +11,13 @@ use crate::api::{self, Role, StaffUser};
 use crate::components::agenda::PrinterAgenda;
 use operators::{AccountPanel, OperatorsPanel};
 use requests::RequestList;
+use stats::StatsPanel;
 
 #[derive(Clone, Copy, PartialEq)]
 enum StaffTab {
     Agenda,
     Requests,
+    Stats,
     Operators,
     Account,
 }
@@ -90,12 +93,14 @@ fn StaffArea(
         <nav class="tabs">
             {tab_button(StaffTab::Agenda, "Agenda de impresoras")}
             {tab_button(StaffTab::Requests, "Solicitudes")}
+            {tab_button(StaffTab::Stats, "Estadísticas")}
             {is_superadmin.then(|| tab_button(StaffTab::Operators, "Operadores"))}
             {tab_button(StaffTab::Account, "Mi cuenta")}
         </nav>
         {move || match tab.get() {
             StaffTab::Agenda => view! { <PrinterAgenda /> }.into_any(),
             StaffTab::Operators if is_superadmin => view! { <OperatorsPanel /> }.into_any(),
+            StaffTab::Stats => view! { <StatsPanel /> }.into_any(),
             StaffTab::Account => view! { <AccountPanel user=user.clone() /> }.into_any(),
             StaffTab::Requests | StaffTab::Operators => view! { <RequestList /> }.into_any(),
         }}

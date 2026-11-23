@@ -6,7 +6,7 @@ use crate::server::http::{Request, file_response, json_response, parse_form};
 use crate::server::multipart::parse_multipart;
 use crate::service::agenda_service;
 use crate::service::email_service::EmailNotifier;
-use crate::slicer::stl_file::{FileKey, StlFile, gcode_file_name, stl_download_name};
+use crate::slicer::stl_file::{FileKey, StlFile, gcode_file_name, model_download_name, model_format};
 use crate::utils::error::ApplicationError;
 use crate::utils::logger::{log_error, log_info};
 
@@ -92,8 +92,8 @@ pub(super) fn download_stl(request: &Request, database: &Database) -> Result<Vec
     })?;
 
     Ok(file_response(
-        "model/stl",
-        &stl_download_name(&file.file_name),
+        model_format(&file.file_name).content_type(),
+        &model_download_name(&file.file_name),
         &stl,
     ))
 }
@@ -377,6 +377,31 @@ endsolid t
         assert_eq!(file.file_name, "Pieza.STL");
         assert_eq!(file.size_bytes, TETRAHEDRON.len() as i64);
         assert_eq!(database.notification_kinds(requests[0].id).unwrap(), vec!["recibida"]);
+    }
+
+    #[test]
+    fn test_create_print_request_accepts_obj_and_downloads_it_as_obj() {
+        let database = test_database();
+        let obj: &[u8] = b"v 0 0 0\nv 10 0 0\nv 0 10 0\nv 0 0 10\nf 1 3 2\nf 1 2 4\nf 1 4 3\nf 2 3 4\n";
+        let response = create_with_stl(&database, &REQUEST_FIELDS, &[("Avion.OBJ", obj)]);
+        assert_eq!(status(&response), 201);
+
+        let id = database.list_print_requests().unwrap()[0].id;
+        let token = session_for(&database, Role::Operador, "jperez");
+        let download = get(&database, &file_path(id, 1, "stl"), &token);
+        let head = String::from_utf8_lossy(&download[..download.len() - obj.len()]);
+        assert!(head.contains("Content-Type: model/obj\r\n"));
+        assert!(head.contains("filename=\"Avion.obj\""));
+        assert!(download.ends_with(obj));
+    }
+
+    #[test]
+    fn test_create_print_request_rejects_invalid_obj() {
+        let database = test_database();
+        let response = create_with_stl(&database, &REQUEST_FIELDS, &[("roto.obj", b"v 0 0 0\nf 1 2 3\n")]);
+        assert_eq!(status(&response), 400);
+        assert!(body_text(&response).contains("roto.obj"));
+        assert!(database.list_print_requests().unwrap().is_empty());
     }
 
     #[test]
