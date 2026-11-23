@@ -1030,9 +1030,40 @@ where
     let transfer_id = text_field(&parsed, "transfer_id")?;
     let mut file_name = text_field(&parsed, "file_name")
         .or_else(|_| text_field(&parsed, "name"))?;
-    if kind == "gcode" && !file_name.ends_with(".gcode") {
-        let base = file_name.rsplit_once('.').map_or(file_name.as_str(), |(s, _)| s);
-        file_name = format!("{}.gcode", base);
+    if kind == "gcode" {
+        let (status, bytes) = send_bytes(
+            "GET",
+            &gcode_url(print_request_id, file_number),
+            None,
+            None,
+        )
+            .await?;
+        if status != 200 {
+            let text = String::from_utf8_lossy(&bytes);
+            return Err(error_message(status, &text));
+        }
+        on_progress(1, 1);
+
+        let parts = Array::new();
+        parts.push(&Uint8Array::from(bytes.as_slice()));
+        let blob = Blob::new_with_u8_array_sequence(&parts).map_err(js_error)?;
+        let object_url = Url::create_object_url_with_blob(&blob).map_err(js_error)?;
+
+        let file_name = format!("solicitud_{}_archivo_{}.gcode", print_request_id, file_number);
+        let document = web_sys::window()
+            .and_then(|w| w.document())
+            .ok_or("no hay document")?;
+        let anchor: HtmlAnchorElement = document
+            .create_element("a")
+            .map_err(js_error)?
+            .dyn_into()
+            .map_err(|_| "no se pudo crear el enlace de descarga".to_string())?;
+        anchor.set_href(&object_url);
+        anchor.set_download(&file_name);
+        anchor.click();
+        let _ = Url::revoke_object_url(&object_url);
+
+        return Ok(file_name);
     }
     let total_segments = parsed
         .get("total_segments")
