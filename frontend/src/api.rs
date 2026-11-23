@@ -3,8 +3,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{File, FormData, Request, RequestInit, Response};
+use js_sys::{Array, Uint8Array};
+use web_sys::{Blob, HtmlAnchorElement, Url};
 
 use crate::json::{self, JsonValue};
+const CHUNK_SIZE: usize = 64 * 1024; // 64 KB, igual que FILE_SEGMENT_BYTES en el back
 
 const API_BASE: &str = "/api/v1";
 /// Marca que deja una sesión vencida para avisarlo en el login después de recargar.
@@ -343,36 +346,36 @@ pub async fn create_print_request(
     email: &str,
     description: &str,
     parameters: &PrintParamsForm,
-    files: &[(File, u32)],
+    uploaded_transfers: &[(String, u32)],
 ) -> Result<PrintRequest, String> {
-    let form = FormData::new().map_err(js_error)?;
-    form.append_with_str("name", name).map_err(js_error)?;
-    form.append_with_str("email", email).map_err(js_error)?;
-    form.append_with_str("description", description)
-        .map_err(js_error)?;
+    let mut pairs = vec![
+        format!("name={}", url_encode(name)),
+        format!("email={}", url_encode(email)),
+        format!("description={}", url_encode(description)),
+        format!(
+            "params_unknown={}",
+            if parameters.params_unknown { "true" } else { "false" }
+        ),
+    ];
 
     for (field, value) in parameters.fields() {
         if !value.is_empty() {
-            form.append_with_str(field, value).map_err(js_error)?;
+            pairs.push(format!("{}={}", field, url_encode(value)));
         }
     }
-    form.append_with_str("params_unknown", if parameters.params_unknown { "true" } else { "false" })
-        .map_err(js_error)?;
 
-    for (index, (file, copies)) in files.iter().enumerate() {
+    for (index, (transfer_id, copies)) in uploaded_transfers.iter().enumerate() {
         let number = index + 1;
-        form.append_with_blob_and_filename(&format!("stl_{}", number), file, &file.name())
-            .map_err(js_error)?;
-        form.append_with_str(&format!("quantity_{}", number), &copies.to_string())
-            .map_err(js_error)?;
+        pairs.push(format!("transfer_{}={}", number, url_encode(transfer_id)));
+        pairs.push(format!("quantity_{}={}", number, copies));
     }
 
-    // Sin Content-Type: con un FormData lo pone el navegador, junto con el separador.
-    let body = Body {
-        content: form.into(),
-        content_type: None,
-    };
-    let (status, body) = send("POST", &format!("{}/print-requests", API_BASE), Some(body)).await?;
+    let (status, body) = send(
+        "POST",
+        &format!("{}/print-requests", API_BASE),
+        Some(form_body(pairs.join("&"))),
+    )
+        .await?;
     if status != 201 {
         return Err(error_message(status, &body));
     }
@@ -412,21 +415,18 @@ pub async fn approve_request(print_request_id: i64) -> Result<(), String> {
 }
 
 /// Sube el G-code del operador para un archivo; reemplaza al automático.
-pub async fn upload_gcode(print_request_id: i64, file_number: i64, file: &File) -> Result<(), String> {
-    let form = FormData::new().map_err(js_error)?;
-    form.append_with_blob_and_filename("gcode", file, &file.name())
-        .map_err(js_error)?;
-    let body = Body {
-        content: form.into(),
-        content_type: None,
-    };
+pub async fn attach_operator_gcode(
+    print_request_id: i64,
+    file_number: i64,
+    transfer_id: &str,
+) -> Result<(), String> {
+    let body = form_body(format!("transfer_id={}", url_encode(transfer_id)));
     let (status, body) = send("POST", &gcode_url(print_request_id, file_number), Some(body)).await?;
     if status != 200 {
         return Err(error_message(status, &body));
     }
     Ok(())
 }
-
 /// Entra con username o email. El token no pasa por acá: el backend lo pone en una cookie
 /// que el navegador guarda y manda solo en cada pedido (también en los enlaces de descarga).
 pub async fn login(login: &str, password: &str) -> Result<StaffUser, String> {
@@ -660,6 +660,196 @@ pub fn url_encode(text: &str) -> String {
         }
     }
     encoded
+}
+
+/// Empaqueta `[sqn: u16][len_id: u16][transfer_id][bytes]` igual que `FileHandler::to_bytes`.
+fn pack_file_handler(sqn: u16, transfer_id: &str, chunk: &[u8]) -> Vec<u8> {
+    let id_bytes = transfer_id.as_bytes();
+    let id_len = id_bytes.len() as u16;
+    let mut out = Vec::with_capacity(4 + id_bytes.len() + chunk.len());
+    out.extend_from_slice(&sqn.to_be_bytes());
+    out.extend_from_slice(&id_len.to_be_bytes());
+    out.extend_from_slice(id_bytes);
+    out.extend_from_slice(chunk);
+    out
+}
+
+/// Desempaqueta la respuesta binaria del backend `FileHandler::from_bytes`.
+fn unpack_file_handler(data: &[u8]) -> Result<(u16, String, Vec<u8>), String> {
+    if data.len() < 4 {
+        return Err("segmento binario demasiado corto".to_string());
+    }
+    let sqn = u16::from_be_bytes([data[0], data[1]]);
+    let id_len = u16::from_be_bytes([data[2], data[3]]) as usize;
+    if data.len() < 4 + id_len {
+        return Err("transfer_id truncado en respuesta".to_string());
+    }
+    let transfer_id = std::str::from_utf8(&data[4..4 + id_len])
+        .map_err(|_| "transfer_id no es UTF-8".to_string())?
+        .to_string();
+    let file_bytes = data[4 + id_len..].to_vec();
+    Ok((sqn, transfer_id, file_bytes))
+}
+
+/// Variante binaria de `send()` que devuelve los bytes crudos (`ArrayBuffer` -> `Vec<u8>`).
+async fn send_bytes(
+    method: &str,
+    url: &str,
+    body: Option<&[u8]>,
+    content_type: Option<&str>,
+) -> Result<(u16, Vec<u8>), String> {
+    let window = web_sys::window().ok_or("no hay ventana del navegador")?;
+    let init = RequestInit::new();
+    init.set_method(method);
+
+    if let Some(bytes) = body {
+        let array = Uint8Array::from(bytes);
+        init.set_body(&array.into());
+    }
+
+    let request = Request::new_with_str_and_init(url, &init).map_err(js_error)?;
+    if let Some(ct) = content_type {
+        request.headers().set("Content-Type", ct).map_err(js_error)?;
+    }
+
+    let response: Response = JsFuture::from(window.fetch_with_request(&request))
+        .await
+        .map_err(|_| "no se pudo conectar con el servidor".to_string())?
+        .dyn_into()
+        .map_err(js_error)?;
+
+    if response.status() == 401 && LOGGED_IN.load(Ordering::Relaxed) {
+        expire_session();
+        return Err("la sesión venció".to_string());
+    }
+
+    let buf = JsFuture::from(response.array_buffer().map_err(js_error)?)
+        .await
+        .map_err(js_error)?;
+    let bytes = Uint8Array::new(&buf).to_vec();
+    Ok((response.status(), bytes))
+}
+
+/// UPLOAD EN SEGUNDO PLANO:
+pub async fn upload_file_chunked<F>(file: &File, mut on_progress: F) -> Result<String, String>
+where
+    F: FnMut(u16, u16),
+{
+    let total_size = file.size() as u64;
+    let init_form = format!(
+        "name={}&total_size={}",
+        url_encode(&file.name()),
+        total_size
+    );
+
+    let (status, body) = send(
+        "POST",
+        &format!("{}/transfers/upload", API_BASE),
+        Some(form_body(init_form)),
+    )
+        .await?;
+    if status != 201 {
+        return Err(error_message(status, &body));
+    }
+
+    let parsed = json::parse(&body)?;
+    let transfer_id = text_field(&parsed, "transfer_id")?;
+    let total_segments = parsed
+        .get("total_segments")
+        .and_then(JsonValue::as_i64)
+        .ok_or("falta total_segments")? as u16;
+
+    for sqn in 0..total_segments {
+        let start = (sqn as u64) * (CHUNK_SIZE as u64);
+        let end = (start + CHUNK_SIZE as u64).min(total_size);
+
+        let blob = file
+            .slice_with_f64_and_f64(start as f64, end as f64)
+            .map_err(js_error)?;
+        let ab = JsFuture::from(blob.array_buffer()).await.map_err(js_error)?;
+        let chunk = Uint8Array::new(&ab).to_vec();
+
+        let packet = pack_file_handler(sqn, &transfer_id, &chunk);
+        let (seg_status, seg_body) = send_bytes(
+            "PUT",
+            &format!("{}/transfers/upload/chunk", API_BASE),
+            Some(&packet),
+            Some("application/octet-stream"),
+        )
+            .await?;
+
+        if seg_status != 200 {
+            let text = String::from_utf8_lossy(&seg_body);
+            return Err(error_message(seg_status, &text));
+        }
+
+        on_progress(sqn + 1, total_segments);
+    }
+
+    Ok(transfer_id)
+}
+
+/// DOWNLOAD EN SEGUNDO PLANO:
+pub async fn download_file_chunked<F>(start_url: &str, mut on_progress: F) -> Result<String, String>
+where
+    F: FnMut(u16, u16),
+{
+    let (status, body) = send("POST", start_url, None).await?;
+    if status != 200 {
+        return Err(error_message(status, &body));
+    }
+
+    let parsed = json::parse(&body)?;
+    let transfer_id = text_field(&parsed, "transfer_id")?;
+    let file_name = text_field(&parsed, "file_name")?;
+    let total_segments = parsed
+        .get("total_segments")
+        .and_then(JsonValue::as_i64)
+        .ok_or("falta total_segments")? as u16;
+
+    let parts = Array::new();
+    for step in 0..total_segments {
+        let (seg_status, seg_bytes) = send_bytes(
+            "GET",
+            &format!("{}/transfers/{}/next", API_BASE, transfer_id),
+            None,
+            None,
+        )
+            .await?;
+
+        if seg_status != 200 {
+            let text = String::from_utf8_lossy(&seg_bytes);
+            return Err(error_message(seg_status, &text));
+        }
+
+        let (sqn, _id, chunk) = unpack_file_handler(&seg_bytes)?;
+        if sqn != step {
+            return Err(format!("segmento desordenado: esperado {}, recibido {}", step, sqn));
+        }
+
+        let uint8 = Uint8Array::from(chunk.as_slice());
+        parts.push(&uint8);
+        on_progress(step + 1, total_segments);
+    }
+
+    // Arma el archivo completo en memoria del navegador y dispara la descarga
+    let blob = Blob::new_with_u8_array_sequence(&parts).map_err(js_error)?;
+    let object_url = Url::create_object_url_with_blob(&blob).map_err(js_error)?;
+
+    let document = web_sys::window()
+        .and_then(|w| w.document())
+        .ok_or("no hay document")?;
+    let anchor: HtmlAnchorElement = document
+        .create_element("a")
+        .map_err(js_error)?
+        .dyn_into()
+        .map_err(|_| "no se pudo crear el enlace de descarga".to_string())?;
+    anchor.set_href(&object_url);
+    anchor.set_download(&file_name);
+    anchor.click();
+    let _ = Url::revoke_object_url(&object_url);
+
+    Ok(file_name)
 }
 
 #[cfg(test)]

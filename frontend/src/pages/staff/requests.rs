@@ -235,8 +235,15 @@ fn FileStatus(
     on_change: Callback<()>,
     error: RwSignal<Option<String>>,
 ) -> impl IntoView {
+    let transfer_notice = use_context::<RwSignal<Option<String>>>();
     let file_number = file.file_number;
-    let uploading = RwSignal::new(false);
+
+    // Señales separadas para G-code y STL
+    let gcode_busy = RwSignal::new(false);
+    let gcode_progress = RwSignal::new(None::<String>);
+    let stl_downloading = RwSignal::new(false);
+    let stl_progress = RwSignal::new(None::<String>);
+
     let gcode_input = NodeRef::<html::Input>::new();
 
     let on_gcode_chosen = move |_| {
@@ -247,14 +254,82 @@ fn FileStatus(
             return;
         };
         input.set_value("");
-        uploading.set(true);
+        gcode_busy.set(true);
         error.set(None);
+
         spawn_local(async move {
-            match api::upload_gcode(print_request_id, file_number, &chosen).await {
-                Ok(()) => on_change.run(()),
+            let file_name = chosen.name();
+            let res = api::upload_file_chunked(&chosen, |done, total| {
+                gcode_progress.set(Some(format!("Subiendo G-code ({}/{})...", done, total)));
+            })
+                .await;
+
+            match res {
+                Ok(transfer_id) => {
+                    match api::attach_operator_gcode(print_request_id, file_number, &transfer_id).await {
+                        Ok(()) => {
+                            if let Some(notice) = transfer_notice {
+                                notice.set(Some(format!("G-code subido: {}", file_name)));
+                            }
+                            on_change.run(());
+                        }
+                        Err(msg) => error.set(Some(format!("Error al asociar G-code: {}", msg))),
+                    }
+                }
                 Err(message) => error.set(Some(format!("No se pudo subir el G-code: {}", message))),
             }
-            uploading.set(false);
+            gcode_progress.set(None);
+            gcode_busy.set(false);
+        });
+    };
+
+    let download_gcode = move |_| {
+        let url = format!("{}/download", api::gcode_url(print_request_id, file_number));
+        gcode_busy.set(true);
+        error.set(None);
+        gcode_progress.set(Some("Iniciando descarga...".to_string()));
+
+        spawn_local(async move {
+            let res = api::download_file_chunked(&url, |done, total| {
+                gcode_progress.set(Some(format!("Descargando ({}/{})...", done, total)));
+            })
+                .await;
+
+            match res {
+                Ok(file_name) => {
+                    if let Some(notice) = transfer_notice {
+                        notice.set(Some(format!("Descarga finalizada: {}", file_name)));
+                    }
+                }
+                Err(msg) => error.set(Some(format!("Error al descargar G-code: {}", msg))),
+            }
+            gcode_progress.set(None);
+            gcode_busy.set(false);
+        });
+    };
+
+    let download_stl = move |_| {
+        let url = format!("{}/download", api::stl_url(print_request_id, file_number));
+        stl_downloading.set(true);
+        error.set(None);
+        stl_progress.set(Some("Iniciando descarga...".to_string()));
+
+        spawn_local(async move {
+            let res = api::download_file_chunked(&url, |done, total| {
+                stl_progress.set(Some(format!("Descargando ({}/{})...", done, total)));
+            })
+                .await;
+
+            match res {
+                Ok(file_name) => {
+                    if let Some(notice) = transfer_notice {
+                        notice.set(Some(format!("Descarga finalizada: {}", file_name)));
+                    }
+                }
+                Err(msg) => error.set(Some(format!("Error al descargar STL: {}", msg))),
+            }
+            stl_progress.set(None);
+            stl_downloading.set(false);
         });
     };
 
@@ -262,18 +337,22 @@ fn FileStatus(
         .estimated_minutes
         .map(|minutes| format!(" · {}", calendar::format_duration(minutes.max(0) as u32)))
         .unwrap_or_default();
-    // El G-code vigente: el del operador si lo subió; si no, el automático, que solo
-    // sirve para estimar el tiempo (y que puede estar generándose o haber fallado).
+
     let gcode = if file.operator_gcode {
         view! {
             <div class="file-status file-done">
                 <span class="file-name">{format!("G-code del operador{}", estimate)}</span>
-                <a class="download" href=api::gcode_url(print_request_id, file_number) download>
-                    "Descargar G-code"
-                </a>
+                <button
+                    type="button"
+                    class="download"
+                    disabled=move || gcode_busy.get()
+                    on:click=download_gcode
+                >
+                    {move || gcode_progress.get().unwrap_or_else(|| "Descargar G-code".to_string())}
+                </button>
             </div>
         }
-        .into_any()
+            .into_any()
     } else {
         match file.slicing_status {
             SlicingStatus::Pending => view! {
@@ -281,17 +360,22 @@ fn FileStatus(
                     <span>"Generando G-code automático…"</span>
                 </div>
             }
-            .into_any(),
+                .into_any(),
             SlicingStatus::Done => view! {
                 <div class="file-status file-auto">
                     <span class="file-name">{format!("G-code automático{}", estimate)}</span>
                     <span>"Se puede imprimir con este o reemplazarlo por el del operador."</span>
-                    <a class="download" href=api::gcode_url(print_request_id, file_number) download>
-                        "Descargar"
-                    </a>
+                    <button
+                        type="button"
+                        class="download"
+                        disabled=move || gcode_busy.get()
+                        on:click=download_gcode
+                    >
+                        {move || gcode_progress.get().unwrap_or_else(|| "Descargar".to_string())}
+                    </button>
                 </div>
             }
-            .into_any(),
+                .into_any(),
             SlicingStatus::Error => {
                 let message = file
                     .slicing_error
@@ -302,7 +386,7 @@ fn FileStatus(
                         {message.map(|message| view! { <pre class="slicing-error">{message}</pre> })}
                     </div>
                 }
-                .into_any()
+                    .into_any()
             }
         }
     };
@@ -326,28 +410,34 @@ fn FileStatus(
             </div>
             <div class="file-boxes">
                 {gcode}
-                <label class="upload-gcode" class:busy=move || uploading.get()>
+                <label class="upload-gcode" class:busy=move || gcode_busy.get()>
                     <input
                         type="file"
                         accept=".gcode,.gco"
                         node_ref=gcode_input
                         on:change=on_gcode_chosen
-                        disabled=move || uploading.get()
+                        disabled=move || gcode_busy.get()
                     />
                     {move || {
-                        if uploading.get() {
-                            "Subiendo G-code…"
+                        if gcode_busy.get() {
+                            gcode_progress.get().unwrap_or_else(|| "Procesando G-code…".to_string())
                         } else {
-                            "Reemplazar G-code"
+                            "Reemplazar G-code".to_string()
                         }
                     }}
                 </label>
+
                 <div class="file-status file-stl">
                     <span class="file-name">{file.file_name}</span>
                     <span>{format::megabytes(file.size_bytes)}</span>
-                    <a class="download download-stl" href=api::stl_url(print_request_id, file_number) download>
-                        "Descargar STL"
-                    </a>
+                    <button
+                        type="button"
+                        class="download download-stl"
+                        disabled=move || stl_downloading.get()
+                        on:click=download_stl
+                    >
+                        {move || stl_progress.get().unwrap_or_else(|| "Descargar STL".to_string())}
+                    </button>
                 </div>
             </div>
         </section>

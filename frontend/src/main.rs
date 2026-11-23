@@ -35,7 +35,8 @@ fn App() -> impl IntoView {
         page.set(current_page());
         window().scroll_to_with_x_and_y(0.0, 0.0);
     });
-
+    let transfer_notice = RwSignal::new(None::<String>);
+    provide_context(transfer_notice);
     view! {
         <header class="topbar">
             <div class="topbar-inner">
@@ -70,6 +71,12 @@ fn App() -> impl IntoView {
             .into_any(),
             Page::Guide => view! { <GuidePage /> }.into_any(),
         }}
+        {move || transfer_notice.get().map(|msg| view! {
+            <div class="toast-notice" role="status">
+                <span>{msg}</span>
+                <button type="button" on:click=move |_| transfer_notice.set(None)>"×"</button>
+            </div>
+            })}
 
         <footer>
             "Facultad de Ingeniería · Universidad de Buenos Aires"

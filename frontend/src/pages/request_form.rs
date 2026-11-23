@@ -12,6 +12,12 @@ use crate::params::{ChoiceOptions, MATERIAL_OPTIONS, PATTERN_OPTIONS, QUALITY_OP
 const MAX_STL_MB: u32 = 50;
 const MAX_COPIES_PER_FILE: u32 = 20;
 
+#[derive(Clone)]
+struct ChosenFile {
+    file: File,
+    copies: u32,
+}
+
 #[component]
 pub fn RequestPage() -> impl IntoView {
     view! {
@@ -54,11 +60,8 @@ fn NewRequestForm() -> impl IntoView {
     let email = RwSignal::new(String::new());
     let description = RwSignal::new(String::new());
     let stl_input = NodeRef::<html::Input>::new();
-    // Los archivos elegidos, cada uno con su cantidad de copias. `File` es un objeto del
-    // navegador y no se puede compartir entre hilos, por eso la señal es local.
     let chosen = RwSignal::new_local(Vec::<ChosenFile>::new());
 
-    // Parámetros de impresión. Cada uno es texto; el vacío significa "no lo completó".
     let material = RwSignal::new(String::new());
     let layer_height = RwSignal::new(String::new());
     let infill_percent = RwSignal::new(String::new());
@@ -68,6 +71,8 @@ fn NewRequestForm() -> impl IntoView {
     let quality = RwSignal::new(String::new());
     let params_unknown = RwSignal::new(false);
 
+    let transfer_notice = use_context::<RwSignal<Option<String>>>();
+    let upload_status = RwSignal::new(None::<String>);
     let sending = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
     let success = RwSignal::new(None::<String>);
@@ -81,7 +86,7 @@ fn NewRequestForm() -> impl IntoView {
         let files: Vec<(File, u32)> = chosen
             .get_untracked()
             .into_iter()
-            .map(|chosen| (chosen.file, chosen.copies))
+            .map(|item| (item.file, item.copies))
             .collect();
         if files.is_empty() {
             error.set(Some("Agregá al menos un archivo STL.".to_string()));
@@ -102,16 +107,47 @@ fn NewRequestForm() -> impl IntoView {
         };
 
         spawn_local(async move {
+            let mut uploaded_transfers = Vec::with_capacity(files.len());
+
+            for (idx, (file, copies)) in files.iter().enumerate() {
+                let file_name = file.name();
+                let res = api::upload_file_chunked(file, |done, total| {
+                    upload_status.set(Some(format!(
+                        "Subiendo {} ({}/{}) — bloque {}/{}...",
+                        file_name,
+                        idx + 1,
+                        files.len(),
+                        done,
+                        total
+                    )));
+                })
+                    .await;
+
+                match res {
+                    Ok(transfer_id) => uploaded_transfers.push((transfer_id, *copies)),
+                    Err(msg) => {
+                        error.set(Some(format!("Error subiendo {}: {}", file_name, msg)));
+                        upload_status.set(None);
+                        sending.set(false);
+                        return;
+                    }
+                }
+            }
+
+            upload_status.set(None);
+            if let Some(notice) = transfer_notice {
+                notice.set(Some("Todos los archivos STL se subieron correctamente.".to_string()));
+            }
+
             let result = api::create_print_request(
                 &name.get_untracked(),
                 &email.get_untracked(),
                 &description.get_untracked(),
                 &parameters,
-                &files,
+                &uploaded_transfers,
             )
-            .await;
+                .await;
 
-            // Si falla no se creó nada: se dejan los datos cargados para corregir y reenviar.
             match result {
                 Ok(created) => {
                     success.set(Some(format!(
@@ -141,22 +177,30 @@ fn NewRequestForm() -> impl IntoView {
         });
     };
 
-    // Los archivos nuevos se suman a los que ya estaban, con 1 copia cada uno. Después se
-    // vacía el input para poder volver a elegir el mismo archivo si se quitó por error.
     let on_file_change = move |_| {
         let Some(input) = stl_input.get_untracked() else {
             return;
         };
         if let Some(list) = input.files() {
-            chosen.update(|chosen| {
+            chosen.update(|list_chosen| {
                 for index in 0..list.length() {
                     if let Some(file) = list.get(index) {
-                        chosen.push(ChosenFile { file, copies: 1 });
+                        list_chosen.push(ChosenFile { file, copies: 1 });
                     }
                 }
             });
         }
         input.set_value("");
+    };
+
+    let button_label = move || {
+        upload_status.get().unwrap_or_else(|| {
+            if sending.get() {
+                "Enviando...".to_string()
+            } else {
+                "Enviar solicitud".to_string()
+            }
+        })
     };
 
     view! {
@@ -207,8 +251,6 @@ fn NewRequestForm() -> impl IntoView {
                 <div class="row">
                     <div class="field">
                         <label for="layer_height">"Altura de capa (mm)"</label>
-                        // Texto y no "number": un campo numérico informa vacío mientras el número
-                        // está a medio escribir ("0,") y la señal borraba la coma o el punto.
                         <input
                             id="layer_height"
                             type="text"
@@ -285,32 +327,26 @@ fn NewRequestForm() -> impl IntoView {
             {move || success.get().map(|message| view! { <p class="message success">{message}</p> })}
 
             <button class="button" type="submit" disabled=move || sending.get()>
-                {move || if sending.get() { "Enviando..." } else { "Enviar solicitud" }}
+                {button_label}
             </button>
         </form>
     }
 }
 
-#[derive(Clone)]
-struct ChosenFile {
-    file: File,
-    copies: u32,
-}
-
 #[component]
 fn ChosenFileList(chosen: RwSignal<Vec<ChosenFile>, LocalStorage>) -> impl IntoView {
     let change_copies = move |index: usize, delta: i32| {
-        chosen.update(|chosen| {
-            if let Some(item) = chosen.get_mut(index) {
+        chosen.update(|list_chosen| {
+            if let Some(item) = list_chosen.get_mut(index) {
                 let copies = item.copies as i32 + delta;
                 item.copies = copies.clamp(1, MAX_COPIES_PER_FILE as i32) as u32;
             }
         });
     };
     let remove = move |index: usize| {
-        chosen.update(|chosen| {
-            if index < chosen.len() {
-                chosen.remove(index);
+        chosen.update(|list_chosen| {
+            if index < list_chosen.len() {
+                list_chosen.remove(index);
             }
         });
     };
