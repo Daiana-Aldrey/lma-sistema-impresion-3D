@@ -126,16 +126,21 @@ fn NewRequestForm() -> impl IntoView {
 
             // 2. Subir todos los STL en trozos de 64 KB asociados a `created.id`
             let total_pieces: u32 = files.iter().map(|(_, copies)| *copies).sum();
+
             for (idx, (file, copies)) in files.iter().enumerate() {
                 let file_name = file.name();
                 let res = api::upload_file_chunked(created.id, *copies, file, |done, total| {
+                    let percent = if total > 0 {
+                        (done as u64 * 100) / total as u64
+                    } else {
+                        100
+                    };
                     upload_status.set(Some(format!(
-                        "Subiendo {} ({}/{}) — bloque {}/{}...",
+                        "Subiendo {} ({}/{}) — progreso {}%...",
                         file_name,
                         idx + 1,
                         files.len(),
-                        done,
-                        total
+                        percent
                     )));
                 })
                     .await;

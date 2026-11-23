@@ -303,7 +303,8 @@ fn FileStatus(
 
         spawn_local(async move {
             let res = api::download_file_chunked(print_request_id, file_number, "stl", |done, total| {
-                stl_progress.set(Some(format!("Descargando ({}/{})...", done, total)));
+                let percent = if total > 0 { (done as u64 * 100) / total as u64 } else { 100 };
+                stl_progress.set(Some(format!("Descargando ({}%)...", percent)));
             })
                 .await;
 
