@@ -491,8 +491,8 @@ impl Database {
             let mut tx = self.pool.begin().await?;
 
             let row: Option<(i64, i64)> = sqlx::query_as(
-                "INSERT INTO print_files (print_request_id, file_number, file_name, stl) \
-                 SELECT ?1, COALESCE((SELECT MAX(file_number) FROM print_files WHERE print_request_id = ?1), 0) + 1, ?2, X'' \
+                "INSERT INTO print_files (print_request_id, file_number, file_name, stl, slicing_status, slicing_error) \
+                 SELECT ?1, COALESCE((SELECT MAX(file_number) FROM print_files WHERE print_request_id = ?1), 0) + 1, ?2, X'', 'error', 'subida incompleta' \
                  WHERE EXISTS (SELECT 1 FROM print_requests WHERE id = ?1) \
                  RETURNING rowid, file_number",
             )
@@ -599,10 +599,14 @@ impl Database {
         row.map(|(bytes,)| bytes)
             .ok_or_else(|| ApplicationError::NotFound(format!("el archivo {}", rowid)))
     }
-    pub fn file_key_by_rowid(&self, rowid: i64) -> Result<Option<FileKey>, ApplicationError> {
+    ///Indicates the state of the file for the slicer
+    pub fn mark_stl_ready(&self, rowid: i64) -> Result<Option<FileKey>, ApplicationError> {
         let row: Option<(i64, i64)> = self.runtime.block_on(
             sqlx::query_as(
-                "SELECT print_request_id, file_number FROM print_files WHERE rowid = ?",
+                "UPDATE print_files \
+                 SET slicing_status = 'pending', slicing_error = NULL \
+                 WHERE rowid = ? \
+                 RETURNING print_request_id, file_number",
             )
                 .bind(rowid)
                 .fetch_optional(&self.pool),

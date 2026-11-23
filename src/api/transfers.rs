@@ -43,7 +43,7 @@ pub fn upload_chunk(
         && std::str::from_utf8(&response)
         .unwrap_or("")
         .contains("\"finished\":true")
-        && let Some(key) = database.file_key_by_rowid(rowid)?
+        && let Some(key) = database.mark_stl_ready(rowid)?
     {
         let _ = slicer_queue.send(key);
     }
