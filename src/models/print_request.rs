@@ -205,7 +205,6 @@ impl Piece {
 
 /// Un STL que llega con una solicitud nueva, con la cantidad de copias pedidas.
 /// Se guarda una vez y se crea una pieza por cada copia.
-
 #[cfg(test)]
 #[derive(Debug, PartialEq)]
 pub struct NewPrintFile {

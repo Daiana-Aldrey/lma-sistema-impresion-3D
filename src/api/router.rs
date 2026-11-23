@@ -126,10 +126,7 @@ pub fn handle_request(
         _ => Err(ApplicationError::NotFound(request.path.clone())),
     };
 
-    match result {
-        Ok(response) => response,
-        Err(err) => error_response(&err).into_bytes(),
-    }
+    result.unwrap_or_else(|err| error_response(&err).into_bytes())
 }
 
 fn error_response(error: &ApplicationError) -> String {
@@ -208,7 +205,7 @@ pub(super) mod test_support {
             &transfers,
         )
     }
-
+    #[allow(clippy::too_many_arguments)]
     pub fn send_bytes_with_state(
         database: &Database,
         method: &str,
