@@ -96,13 +96,13 @@ pub fn confirm(database: &Database, id: i64) -> Result<(), ApplicationError> {
 }
 
 pub fn start(database: &Database, id: i64) -> Result<(), ApplicationError> {
-    locked(|| database.start_entry(id).map(notify))
+    locked(|| database.start_entry(id, lab_now()).map(notify))
 }
 
 /// Si la impresión falló, la pieza vuelve a la agenda con una sugerencia nueva.
-pub fn finish(database: &Database, id: i64, succeeded: bool) -> Result<(), ApplicationError> {
+pub fn finish(database: &Database, id: i64, succeeded: bool, notes: Option<&str>) -> Result<(), ApplicationError> {
     locked(|| {
-        notify(database.finish_entry(id, succeeded)?);
+        notify(database.finish_entry(id, succeeded, notes, lab_now())?);
         if succeeded { Ok(()) } else { replan(database) }
     })
 }

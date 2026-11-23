@@ -144,8 +144,12 @@ fn parse_entry(item: &JsonValue) -> Result<AgendaEntry, String> {
 }
 
 /// Las acciones sobre un turno: "confirm", "start", "finish", "fail" o "cancel".
-pub async fn send_entry_action(entry_id: i64, action: &str) -> Result<(), String> {
-    let (status, resp) = send("POST", &format!("/api/v1/agenda/{entry_id}/{action}"), None).await?;
+pub async fn send_entry_action(entry_id: i64, action: &str, notes: &str) -> Result<(), String> {
+    let body = (!notes.trim().is_empty()).then(|| Body {
+        content: JsValue::from_str(&format!("notes={}", url_encode(notes))),
+        content_type: "application/x-www-form-urlencoded",
+    });
+    let (status, resp) = send("POST", &format!("/api/v1/agenda/{entry_id}/{action}"), body).await?;
     if status == 200 {
         Ok(())
     } else {

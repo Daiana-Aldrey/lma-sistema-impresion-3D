@@ -67,8 +67,8 @@ pub fn handle_agenda_request(request: &Request, database: &Database) -> Result<S
             match *action {
                 "confirm" => agenda_service::confirm(database, id)?,
                 "start" => agenda_service::start(database, id)?,
-                "finish" => agenda_service::finish(database, id, true)?,
-                "fail" => agenda_service::finish(database, id, false)?,
+                "finish" => agenda_service::finish(database, id, true, form.get("notes").map(String::as_str))?,
+                "fail" => agenda_service::finish(database, id, false, form.get("notes").map(String::as_str))?,
                 "cancel" => agenda_service::cancel(database, id)?,
                 _ => return Err(ApplicationError::NotFound(request.path.clone())),
             }

@@ -18,9 +18,71 @@ pub fn shorten(text: &str, max_chars: usize) -> String {
     format!("{}…", cut.trim_end())
 }
 
+pub fn percent(ratio: f64) -> String {
+    format!("{:.0} %", ratio * 100.0)
+}
+
+pub fn hours(hours: f64) -> String {
+    format!("{:.1} h", hours)
+}
+
+pub fn grams(grams: f64) -> String {
+    if grams >= 1000.0 {
+        format!("{:.2} kg", grams / 1000.0)
+    } else {
+        format!("{:.0} g", grams)
+    }
+}
+
+pub fn duration(minutes: f64) -> String {
+    let total = minutes.round() as i64;
+    let sign = if total < 0 { "-" } else { "" };
+    let (hours, rest) = (total.abs() / 60, total.abs() % 60);
+    match (hours, rest) {
+        (0, minutes) => format!("{sign}{minutes} min"),
+        (hours, 0) => format!("{sign}{hours} h"),
+        (hours, minutes) => format!("{sign}{hours} h {minutes} min"),
+    }
+}
+
+pub fn period_label(label: &str) -> String {
+    let parts: Vec<&str> = label.split('-').collect();
+    match parts.as_slice() {
+        [year, week] if week.starts_with('W') => format!("Semana {} de {}", week.trim_start_matches('W'), year),
+        [year, month] => format!("{}/{}", month, year),
+        [year, month, day] => format!("{}/{}/{}", day, month, year),
+        _ => label.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_stats_numbers() {
+        assert_eq!(percent(0.756), "76 %");
+        assert_eq!(hours(2.5), "2.5 h");
+        assert_eq!(grams(999.2), "999 g");
+        assert_eq!(grams(1250.0), "1.25 kg");
+    }
+
+    #[test]
+    fn test_duration() {
+        assert_eq!(duration(45.4), "45 min");
+        assert_eq!(duration(120.0), "2 h");
+        assert_eq!(duration(85.0), "1 h 25 min");
+        assert_eq!(duration(-10.0), "-10 min");
+        assert_eq!(duration(-90.0), "-1 h 30 min");
+    }
+
+    #[test]
+    fn test_period_label() {
+        assert_eq!(period_label("2026-11-16"), "16/11/2026");
+        assert_eq!(period_label("2026-W47"), "Semana 47 de 2026");
+        assert_eq!(period_label("2026-11"), "11/2026");
+        assert_eq!(period_label("2026"), "2026");
+    }
 
     #[test]
     fn test_megabytes() {

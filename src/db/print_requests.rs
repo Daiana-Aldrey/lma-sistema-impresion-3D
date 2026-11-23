@@ -9,7 +9,7 @@ use crate::models::print_request::{
     NewPrintFile, NewPrintRequest, Piece, PrintParameters, PrintRequest, PrintRequestDetail,
     UpdatedParameters,
 };
-use crate::slicer::gcode_info::estimated_minutes;
+use crate::slicer::gcode_info::{estimated_minutes, filament_mm};
 use crate::slicer::stl_file::{FileKey, StlFile};
 use crate::utils::error::ApplicationError;
 
@@ -408,11 +408,12 @@ impl Database {
             let mut transaction = self.pool.begin().await?;
             let updated = sqlx::query(
                 "UPDATE print_files \
-                    SET gcode = ?, estimated_minutes = ?, slicing_status = 'done', slicing_error = NULL \
+                    SET gcode = ?, estimated_minutes = ?, filament_mm = ?, slicing_status = 'done', slicing_error = NULL \
                     WHERE print_request_id = ? AND file_number = ? AND gcode_origin = 'auto'",
             )
             .bind(gcode)
             .bind(estimated_minutes(gcode))
+            .bind(filament_mm(gcode))
             .bind(key.print_request_id)
             .bind(key.file_number)
             .execute(&mut *transaction)

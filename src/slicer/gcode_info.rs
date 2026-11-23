@@ -20,6 +20,35 @@ pub fn estimated_minutes(gcode: &str) -> Option<f64> {
     })
 }
 
+/// Los mm de filamento que gasta la impresión, si el G-code lo trae. Con varios extrusores
+/// se suman los valores.
+///
+/// - PrusaSlicer / OrcaSlicer: `; filament used [mm] = 3456.78`
+/// - Cura: `;Filament used: 3.45678m` (en metros)
+///
+/// Se leen los mm y no los gramos porque los gramos dependen de la densidad del perfil
+/// (`filament_density` en `slicer/config.ini`, hoy 0, y entonces PrusaSlicer escribe 0 g).
+pub fn filament_mm(gcode: &str) -> Option<f64> {
+    // los comentarios están al final (Prusa) o al principio (Cura): se mira todo el archivo
+    gcode.lines().find_map(|line| {
+        let comment = line.trim().strip_prefix(';')?.trim();
+        let (key, value) = comment.split_once(['=', ':'])?;
+        let to_mm = match key.trim().to_lowercase().as_str() {
+            "filament used [mm]" => 1.0,
+            "filament used" => 1000.0, // Cura escribe metros
+            _ => return None,
+        };
+        let mut total = 0.0;
+        for part in value.split(',') {
+            let part = part.trim();
+            let number = part.strip_suffix('m').unwrap_or(part);
+            total += number.trim().parse::<f64>().ok()?;
+        }
+        let millimeters = total * to_mm;
+        (millimeters.is_finite() && millimeters > 0.0).then_some(millimeters)
+    })
+}
+
 /// Lee duraciones como "1d 2h 3m 4s" o "45m 10s" y las pasa a minutos.
 fn parse_duration(text: &str) -> Option<f64> {
     let mut minutes = 0.0;
@@ -58,6 +87,33 @@ mod tests {
     #[test]
     fn test_cura_estimate() {
         assert_eq!(estimated_minutes(";FLAVOR:Marlin\n;TIME:5400\nG28\n"), Some(90.0));
+    }
+
+    #[test]
+    fn test_prusaslicer_filament() {
+        let gcode = "G1 X10\n; filament used [mm] = 3456.78\n; filament used [cm3] = 8.31\n\
+                     ; filament used [g] = 0.00\n; filament_density = 0\n";
+        assert_eq!(filament_mm(gcode), Some(3456.78));
+        assert_eq!(filament_mm("; filament used [mm] = 100.5, 200.25\n"), Some(300.75));
+        assert_eq!(filament_mm("  ;   filament used [mm]  =  12.5  \r\n"), Some(12.5));
+    }
+
+    #[test]
+    fn test_cura_filament_is_in_meters() {
+        assert_eq!(filament_mm(";Filament used: 3.5m\n"), Some(3500.0));
+    }
+
+    #[test]
+    fn test_without_filament() {
+        assert_eq!(filament_mm(""), None);
+        assert_eq!(filament_mm("G1 X10 E0.5\nM84\n"), None);
+        // otros comentarios parecidos no cuentan
+        assert_eq!(filament_mm("; filament used [cm3] = 8.31\n"), None);
+        assert_eq!(filament_mm("; filament_diameter = 1.75\n"), None);
+        assert_eq!(filament_mm("filament used [mm] = 99\n"), None);
+        for invalid in ["0.00", "-5", "abc", "10, abc", "NaN", "inf", ""] {
+            assert_eq!(filament_mm(&format!("; filament used [mm] = {invalid}\n")), None, "{invalid}");
+        }
     }
 
     #[test]
