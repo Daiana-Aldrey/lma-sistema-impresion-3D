@@ -6,6 +6,7 @@ mod stats;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
+use super::BackLink;
 use crate::api::{self, Role, StaffUser};
 use crate::components::agenda::PrinterAgenda;
 use operators::{AccountPanel, OperatorsPanel};
@@ -35,7 +36,7 @@ pub fn StaffPage(
                 class:narrow=move || session.get().is_none()
                 class:wide=move || session.get().is_some() && wide.get()
             >
-                <a class="back" href="#">"← Volver"</a>
+                <BackLink />
                 {move || {
                     if checking_session.get() {
                         return view! { <p class="empty">"Cargando..."</p> }.into_any();

@@ -90,7 +90,7 @@ mod tests {
             .unwrap();
         let gcode = format!(";TIME:{}\n; filament used [mm] = {filament_mm}\n", minutes * 60);
         database.save_gcode(FileKey { print_request_id: request.id, file_number: 1 }, &gcode).unwrap();
-        database.approve_request(request.id).unwrap();
+        database.approve_request(request.id, None).unwrap();
         request.id
     }
 

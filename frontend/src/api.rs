@@ -540,6 +540,44 @@ pub async fn set_operator_active(id: i64, active: bool) -> Result<StaffUser, Str
     StaffUser::from_json(&json::parse(&body)?)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmailSenderMode {
+    Global,
+    Operator,
+}
+
+impl EmailSenderMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            EmailSenderMode::Global => "global",
+            EmailSenderMode::Operator => "operator",
+        }
+    }
+
+    fn from_text(text: &str) -> Result<Self, String> {
+        match text {
+            "global" => Ok(EmailSenderMode::Global),
+            "operator" => Ok(EmailSenderMode::Operator),
+            _ => Err(format!("modo de remitente desconocido: {}", text)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EmailSettings {
+    pub sender_mode: EmailSenderMode,
+    pub global_from: String,
+}
+
+impl EmailSettings {
+    fn from_json(value: &JsonValue) -> Result<Self, String> {
+        Ok(Self {
+            sender_mode: EmailSenderMode::from_text(&text_field(value, "sender_mode")?)?,
+            global_from: text_field(value, "global_from")?,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct StatsReport {
     pub from: String,
@@ -640,6 +678,27 @@ impl PrinterStats {
             filament_grams: number_field(value, "filament_grams")?,
         })
     }
+}
+
+pub async fn get_email_settings() -> Result<EmailSettings, String> {
+    let (status, body) = send("GET", &format!("{}/email-settings", API_BASE), None).await?;
+    if status != 200 {
+        return Err(error_message(status, &body));
+    }
+    EmailSettings::from_json(&json::parse(&body)?)
+}
+
+pub async fn update_email_settings(mode: EmailSenderMode) -> Result<EmailSettings, String> {
+    let (status, body) = send(
+        "PATCH",
+        &format!("{}/email-settings", API_BASE),
+        Some(form_body(format!("sender_mode={}", mode.as_str()))),
+    )
+    .await?;
+    if status != 200 {
+        return Err(error_message(status, &body));
+    }
+    EmailSettings::from_json(&json::parse(&body)?)
 }
 
 impl StatsReport {
@@ -1007,5 +1066,18 @@ mod tests {
             error_message(500, "basura"),
             "error del servidor (código 500)"
         );
+    }
+
+    #[test]
+    fn test_email_settings_from_json() {
+        let value =
+            json::parse(r#"{"sender_mode":"operator","global_from":"lma@fi.uba.ar"}"#).unwrap();
+        let settings = EmailSettings::from_json(&value).unwrap();
+        assert_eq!(settings.sender_mode, EmailSenderMode::Operator);
+        assert_eq!(settings.global_from, "lma@fi.uba.ar");
+
+        let invalid =
+            json::parse(r#"{"sender_mode":"otro","global_from":"lma@fi.uba.ar"}"#).unwrap();
+        assert!(EmailSettings::from_json(&invalid).is_err());
     }
 }

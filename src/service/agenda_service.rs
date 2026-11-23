@@ -11,6 +11,7 @@ use chrono::{DateTime, Local, Utc};
 use crate::db::Database;
 use crate::models::agenda::{AgendaEntry, Notification};
 use crate::models::scheduler::LabHours;
+use crate::service::email_service::EmailNotifier;
 use crate::slicer::gcode_info::estimated_minutes;
 use crate::slicer::stl_file::FileKey;
 use crate::utils::error::ApplicationError;
@@ -39,13 +40,15 @@ fn replan(database: &Database) -> Result<(), ApplicationError> {
     Ok(())
 }
 
-/// Por ahora los mails quedan registrados en la tabla `notifications`; acá se avisa en el log.
-fn notify(notification: Option<Notification>) {
+/// Los mails quedan registrados en la tabla `notifications`; acá se avisa en el log
+/// y se despierta al worker de envío.
+fn notify(notification: Option<Notification>, email_notifier: &EmailNotifier) {
     if let Some(notification) = notification {
         log_info(&format!(
             "Email queued for {}: {}",
             notification.email, notification.subject
         ));
+        email_notifier.wake();
     }
 }
 
@@ -56,30 +59,45 @@ pub fn refresh_suggestions(database: &Database) -> Result<(), ApplicationError> 
 
 /// Los turnos del período, con las sugerencias al día y los que ya tenían que empezar
 /// arrancados.
-pub fn agenda(database: &Database, from: &str, to: &str) -> Result<Vec<AgendaEntry>, ApplicationError> {
-    locked(|| {
-        start_due_entries(database)?;
+pub fn agenda(
+    database: &Database,
+    from: &str,
+    to: &str,
+    email_notifier: &EmailNotifier,
+) -> Result<Vec<AgendaEntry>, ApplicationError> {
+    let (notifications, entries) = locked(|| {
+        let notifications = start_due_entries(database)?;
         replan(database)?;
-        database.list_agenda(from, to)
-    })
+        let entries = database.list_agenda(from, to)?;
+        Ok((notifications, entries))
+    })?;
+    for notification in notifications {
+        notify(Some(notification), email_notifier);
+    }
+    Ok(entries)
 }
 
 /// Arranca los turnos confirmados cuya hora llegó. El servidor lo llama cada tanto
 /// (ver main.rs) para que la pieza pase a imprimiéndose aunque nadie mire la agenda.
-pub fn start_due(database: &Database) -> Result<(), ApplicationError> {
-    locked(|| start_due_entries(database))
-}
-
-fn start_due_entries(database: &Database) -> Result<(), ApplicationError> {
-    for notification in database.start_due_entries(lab_now())? {
-        notify(Some(notification));
+pub fn start_due(database: &Database, email_notifier: &EmailNotifier) -> Result<(), ApplicationError> {
+    let notifications = locked(|| start_due_entries(database))?;
+    for notification in notifications {
+        notify(Some(notification), email_notifier);
     }
     Ok(())
 }
 
-pub fn approve_request(database: &Database, print_request_id: i64) -> Result<(), ApplicationError> {
+fn start_due_entries(database: &Database) -> Result<Vec<Notification>, ApplicationError> {
+    database.start_due_entries(lab_now())
+}
+
+pub fn approve_request(
+    database: &Database,
+    print_request_id: i64,
+    approved_by_user_id: Option<i64>,
+) -> Result<(), ApplicationError> {
     locked(|| {
-        database.approve_request(print_request_id)?;
+        database.approve_request(print_request_id, approved_by_user_id)?;
         replan(database)
     })
 }
@@ -95,20 +113,43 @@ pub fn confirm(database: &Database, id: i64) -> Result<(), ApplicationError> {
     locked(|| database.confirm_entry(id))
 }
 
-pub fn start(database: &Database, id: i64) -> Result<(), ApplicationError> {
-    locked(|| database.start_entry(id, lab_now()).map(notify))
+pub fn start(
+    database: &Database,
+    id: i64,
+    email_notifier: &EmailNotifier,
+) -> Result<(), ApplicationError> {
+    let notification = locked(|| database.start_entry(id, lab_now()))?;
+    notify(notification, email_notifier);
+    Ok(())
 }
 
 /// Si la impresión falló, la pieza vuelve a la agenda con una sugerencia nueva.
-pub fn finish(database: &Database, id: i64, succeeded: bool, notes: Option<&str>) -> Result<(), ApplicationError> {
-    locked(|| {
-        notify(database.finish_entry(id, succeeded, notes, lab_now())?);
-        if succeeded { Ok(()) } else { replan(database) }
-    })
+pub fn finish(
+    database: &Database,
+    id: i64,
+    succeeded: bool,
+    notes: Option<&str>,
+    email_notifier: &EmailNotifier,
+) -> Result<(), ApplicationError> {
+    let notification = locked(|| {
+        let notification = database.finish_entry(id, succeeded, notes, lab_now())?;
+        if !succeeded {
+            replan(database)?;
+        }
+        Ok(notification)
+    })?;
+    notify(notification, email_notifier);
+    Ok(())
 }
 
-pub fn cancel(database: &Database, id: i64) -> Result<(), ApplicationError> {
-    locked(|| database.cancel_entry(id).map(notify))
+pub fn cancel(
+    database: &Database,
+    id: i64,
+    email_notifier: &EmailNotifier,
+) -> Result<(), ApplicationError> {
+    let notification = locked(|| database.cancel_entry(id))?;
+    notify(notification, email_notifier);
+    Ok(())
 }
 
 /// El mensaje con el que se rechaza mover un turno fuera del horario. El frontend lo

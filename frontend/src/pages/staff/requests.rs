@@ -221,6 +221,7 @@ fn RequestCard(request: PrintRequest, on_change: Callback<()>) -> impl IntoView 
                     requested=requested
                     updated=updated
                     locked=locked
+                    on_saved=on_change
                 />
             </details>
         </article>

@@ -27,7 +27,9 @@ body {
 .topbar {
   position: sticky;
   top: 0;
-  z-index: 100;
+  /* Por encima de lo sticky de la agenda (hasta z-30) y por debajo de la consola (z-40)
+     y los modales y avisos (z-50 y más). */
+  z-index: 35;
   background: rgba(255, 255, 255, 0.92);
   backdrop-filter: blur(8px);
   border-bottom: 4px solid var(--fiuba-blue);
@@ -206,12 +208,15 @@ main {
 }
 
 .back {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
   margin-bottom: 1rem;
   color: var(--fiuba-blue-dark);
   font-weight: 600;
   text-decoration: none;
 }
+.back svg { flex-shrink: 0; }
 .back:hover { text-decoration: underline; }
 
 .intro h1 { font-size: 1.75rem; margin: 0 0 0.4rem; }
@@ -544,6 +549,25 @@ footer {
 .operator-form h3 { margin: 0 0 1rem; font-size: 1.05rem; }
 .form-actions { display: flex; align-items: center; gap: 1.25rem; }
 .form-actions .button { width: auto; margin-top: 0; }
+.email-settings { margin-top: 1.25rem; }
+.email-settings h2 { margin: 0 0 0.35rem; font-size: 1.15rem; }
+.radio-list { display: flex; flex-direction: column; gap: 0.65rem; margin-bottom: 1rem; }
+.radio-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.65rem;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fbfcfd;
+  font-weight: 500;
+  margin-bottom: 0;
+  cursor: pointer;
+}
+.radio-option:hover { border-color: var(--fiuba-blue); background: var(--fiuba-blue-soft); }
+.radio-option input { width: auto; margin-top: 0.2rem; accent-color: var(--fiuba-blue); }
+.radio-option strong { display: block; font-size: 0.95rem; }
+.radio-option small { display: block; color: var(--muted); font-weight: 400; font-size: 0.85rem; }
 
 /* Mi cuenta */
 .account { margin-bottom: 1rem; }

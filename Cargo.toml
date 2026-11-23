@@ -16,6 +16,8 @@ sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio",
 tokio = { version = "1", features = ["rt-multi-thread"] }
 
 stl_io = "0.10"
+# Envío de correos por SMTP (cliente síncrono sin runtime async propio).
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "rustls-tls", "hostname"] }
 # Hash de contraseñas (algoritmo Argon2). Es lo único de criptografía que no hacemos a mano:
 # implementarlo nosotros sería inseguro. Solo activamos lo necesario:
 # - password-hash: generar y verificar hashes en formato texto ("$argon2id$...")

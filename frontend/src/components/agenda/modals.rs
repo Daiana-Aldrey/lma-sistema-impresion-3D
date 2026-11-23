@@ -451,10 +451,6 @@ where
                         />
                     </div>
 
-                    <div class="bg-slate-50 p-3 rounded-lg border border-slate-200 text-xs text-slate-600">
-                        "Esta acción ejecutará un " <code>"POST /api/v1/printers"</code> " con los parámetros " <code>"name"</code> " y " <code>"max_capacity_mm3"</code> "."
-                    </div>
-
                     <div class="flex justify-end space-x-2 pt-2">
                         <button
                             type="button"

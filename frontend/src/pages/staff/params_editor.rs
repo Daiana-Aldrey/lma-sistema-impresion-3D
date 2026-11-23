@@ -111,6 +111,9 @@ pub fn ParamsEditor(
     requested: api::PrintParams,
     updated: RwSignal<api::PrintParams>,
     locked: bool,
+    /// Se llama después de guardar: si el cambio afecta al slicer, el backend vuelve a
+    /// generar los G-code y la lista tiene que recargarse para mostrarlo.
+    on_saved: Callback<()>,
 ) -> impl IntoView {
     let editing = RwSignal::new(false);
     let saving = RwSignal::new(false);
@@ -149,6 +152,7 @@ pub fn ParamsEditor(
                     updated.set(new_values);
                     editing.set(false);
                     saved.set(true);
+                    on_saved.run(());
                 }
                 Err(message) => error.set(Some(format!("No se guardaron los cambios: {}", message))),
             }
