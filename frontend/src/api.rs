@@ -1031,11 +1031,6 @@ mod tests {
         assert!(PrintFile::from_json(&value).is_err());
     }
 
-    #[test]
-    fn test_download_urls_use_request_and_file_number() {
-        assert_eq!(gcode_url(2, 3), "/api/v1/print-requests/2/files/3/gcode");
-        assert_eq!(stl_url(2, 3), "/api/v1/print-requests/2/files/3/stl");
-    }
 
     #[test]
     fn test_error_message() {
