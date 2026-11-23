@@ -107,11 +107,28 @@ fn NewRequestForm() -> impl IntoView {
         };
 
         spawn_local(async move {
-            let mut uploaded_transfers = Vec::with_capacity(files.len());
+            // 1. Inicializar la solicitud y obtener su ID
+            let created = match api::init_print_request(
+                &name.get_untracked(),
+                &email.get_untracked(),
+                &description.get_untracked(),
+                &parameters,
+            )
+                .await
+            {
+                Ok(req) => req,
+                Err(message) => {
+                    error.set(Some(format!("No se envió la solicitud: {}", message)));
+                    sending.set(false);
+                    return;
+                }
+            };
 
+            // 2. Subir todos los STL en trozos de 64 KB asociados a `created.id`
+            let total_pieces: u32 = files.iter().map(|(_, copies)| *copies).sum();
             for (idx, (file, copies)) in files.iter().enumerate() {
                 let file_name = file.name();
-                let res = api::upload_file_chunked(file, |done, total| {
+                let res = api::upload_file_chunked(created.id, *copies, file, |done, total| {
                     upload_status.set(Some(format!(
                         "Subiendo {} ({}/{}) — bloque {}/{}...",
                         file_name,
@@ -123,14 +140,11 @@ fn NewRequestForm() -> impl IntoView {
                 })
                     .await;
 
-                match res {
-                    Ok(transfer_id) => uploaded_transfers.push((transfer_id, *copies)),
-                    Err(msg) => {
-                        error.set(Some(format!("Error subiendo {}: {}", file_name, msg)));
-                        upload_status.set(None);
-                        sending.set(false);
-                        return;
-                    }
+                if let Err(msg) = res {
+                    error.set(Some(format!("Error subiendo {}: {}", file_name, msg)));
+                    upload_status.set(None);
+                    sending.set(false);
+                    return;
                 }
             }
 
@@ -139,40 +153,27 @@ fn NewRequestForm() -> impl IntoView {
                 notice.set(Some("Todos los archivos STL se subieron correctamente.".to_string()));
             }
 
-            let result = api::create_print_request(
-                &name.get_untracked(),
-                &email.get_untracked(),
-                &description.get_untracked(),
-                &parameters,
-                &uploaded_transfers,
-            )
-                .await;
+            success.set(Some(format!(
+                "Solicitud {} creada: {} {} y {} {} para imprimir.",
+                created.ticket,
+                files.len(),
+                if files.len() == 1 { "archivo" } else { "archivos" },
+                total_pieces,
+                if total_pieces == 1 { "pieza" } else { "piezas" },
+            )));
 
-            match result {
-                Ok(created) => {
-                    success.set(Some(format!(
-                        "Solicitud {} creada: {} {} y {} {} para imprimir.",
-                        created.ticket,
-                        created.files.len(),
-                        if created.files.len() == 1 { "archivo" } else { "archivos" },
-                        created.pieces.len(),
-                        if created.pieces.len() == 1 { "pieza" } else { "piezas" },
-                    )));
-                    name.set(String::new());
-                    email.set(String::new());
-                    description.set(String::new());
-                    material.set(String::new());
-                    layer_height.set(String::new());
-                    infill_percent.set(String::new());
-                    infill_pattern.set(String::new());
-                    supports.set(String::new());
-                    orientation.set(String::new());
-                    quality.set(String::new());
-                    params_unknown.set(false);
-                    chosen.set(Vec::new());
-                }
-                Err(message) => error.set(Some(format!("No se envió la solicitud: {}", message))),
-            }
+            name.set(String::new());
+            email.set(String::new());
+            description.set(String::new());
+            material.set(String::new());
+            layer_height.set(String::new());
+            infill_percent.set(String::new());
+            infill_pattern.set(String::new());
+            supports.set(String::new());
+            orientation.set(String::new());
+            quality.set(String::new());
+            params_unknown.set(false);
+            chosen.set(Vec::new());
             sending.set(false);
         });
     };

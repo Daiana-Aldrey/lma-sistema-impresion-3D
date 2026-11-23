@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{File, Request, RequestInit, Response};
+use web_sys::{File, FormData, Request, RequestInit, Response};
 use js_sys::{Array, Uint8Array};
 use web_sys::{Blob, HtmlAnchorElement, Url};
 
@@ -296,9 +296,7 @@ pub fn gcode_url(print_request_id: i64, file_number: i64) -> String {
     format!("{}/print-requests/{}/files/{}/gcode", API_BASE, print_request_id, file_number)
 }
 
-pub fn stl_url(print_request_id: i64, file_number: i64) -> String {
-    format!("{}/print-requests/{}/files/{}/stl", API_BASE, print_request_id, file_number)
-}
+
 
 pub async fn list_print_requests() -> Result<Vec<PrintRequest>, String> {
     let (status, body) = send("GET", &format!("{}/print-requests", API_BASE), None).await?;
@@ -341,12 +339,11 @@ impl PrintParamsForm {
 /// Manda los datos y los STL juntos, como `multipart/form-data`: cada archivo va como
 /// "stl_1", "stl_2", … con su cantidad de copias en "quantity_1", … El backend guarda
 /// todo o nada, así que nunca queda una solicitud a medias.
-pub async fn create_print_request(
+pub async fn init_print_request(
     name: &str,
     email: &str,
     description: &str,
     parameters: &PrintParamsForm,
-    uploaded_transfers: &[(String, u32)],
 ) -> Result<PrintRequest, String> {
     let mut pairs = vec![
         format!("name={}", url_encode(name)),
@@ -364,15 +361,9 @@ pub async fn create_print_request(
         }
     }
 
-    for (index, (transfer_id, copies)) in uploaded_transfers.iter().enumerate() {
-        let number = index + 1;
-        pairs.push(format!("transfer_{}={}", number, url_encode(transfer_id)));
-        pairs.push(format!("quantity_{}={}", number, copies));
-    }
-
     let (status, body) = send(
         "POST",
-        &format!("{}/print-requests", API_BASE),
+        &format!("{}/print-requests/init", API_BASE),
         Some(form_body(pairs.join("&"))),
     )
         .await?;
@@ -415,12 +406,14 @@ pub async fn approve_request(print_request_id: i64) -> Result<(), String> {
 }
 
 /// Sube el G-code del operador para un archivo; reemplaza al automático.
-pub async fn attach_operator_gcode(
-    print_request_id: i64,
-    file_number: i64,
-    transfer_id: &str,
-) -> Result<(), String> {
-    let body = form_body(format!("transfer_id={}", url_encode(transfer_id)));
+pub async fn upload_gcode(print_request_id: i64, file_number: i64, file: &File) -> Result<(), String> {
+    let form = FormData::new().map_err(js_error)?;
+    form.append_with_blob_and_filename("gcode", file, &file.name())
+        .map_err(js_error)?;
+    let body = Body {
+        content: form.into(),
+        content_type: None,
+    };
     let (status, body) = send("POST", &gcode_url(print_request_id, file_number), Some(body)).await?;
     if status != 200 {
         return Err(error_message(status, &body));
@@ -731,15 +724,22 @@ async fn send_bytes(
 }
 
 /// UPLOAD EN SEGUNDO PLANO:
-pub async fn upload_file_chunked<F>(file: &File, mut on_progress: F) -> Result<String, String>
+pub async fn upload_file_chunked<F>(
+    print_request_id: i64,
+    copies: u32,
+    file: &File,
+    mut on_progress: F,
+) -> Result<String, String>
 where
     F: FnMut(u16, u16),
 {
     let total_size = file.size() as u64;
     let init_form = format!(
-        "name={}&total_size={}",
+        "print_request_id={}&name={}&total_size={}&copies={}",
+        print_request_id,
         url_encode(&file.name()),
-        total_size
+        total_size,
+        copies
     );
 
     let (status, body) = send(
@@ -748,7 +748,7 @@ where
         Some(form_body(init_form)),
     )
         .await?;
-    if status != 201 {
+    if status != 201 && status != 200 {
         return Err(error_message(status, &body));
     }
 
@@ -771,7 +771,7 @@ where
 
         let packet = pack_file_handler(sqn, &transfer_id, &chunk);
         let (seg_status, seg_body) = send_bytes(
-            "PUT",
+            "POST",
             &format!("{}/transfers/upload/chunk", API_BASE),
             Some(&packet),
             Some("application/octet-stream"),
@@ -790,18 +790,36 @@ where
 }
 
 /// DOWNLOAD EN SEGUNDO PLANO:
-pub async fn download_file_chunked<F>(start_url: &str, mut on_progress: F) -> Result<String, String>
+pub async fn download_file_chunked<F>(
+    print_request_id: i64,
+    file_number: i64,
+    kind: &str,
+    mut on_progress: F,
+) -> Result<String, String>
 where
     F: FnMut(u16, u16),
 {
-    let (status, body) = send("POST", start_url, None).await?;
+    let init_form = format!(
+        "print_request_id={}&file_number={}&kind={}",
+        print_request_id,
+        file_number,
+        url_encode(kind)
+    );
+
+    let (status, body) = send(
+        "POST",
+        &format!("{}/transfers/download", API_BASE),
+        Some(form_body(init_form)),
+    )
+        .await?;
     if status != 200 {
         return Err(error_message(status, &body));
     }
 
     let parsed = json::parse(&body)?;
     let transfer_id = text_field(&parsed, "transfer_id")?;
-    let file_name = text_field(&parsed, "file_name")?;
+    let file_name = text_field(&parsed, "file_name")
+        .or_else(|_| text_field(&parsed, "name"))?;
     let total_segments = parsed
         .get("total_segments")
         .and_then(JsonValue::as_i64)
@@ -811,7 +829,11 @@ where
     for step in 0..total_segments {
         let (seg_status, seg_bytes) = send_bytes(
             "GET",
-            &format!("{}/transfers/{}/next", API_BASE, transfer_id),
+            &format!(
+                "{}/transfers/download/next?transfer_id={}",
+                API_BASE,
+                url_encode(&transfer_id)
+            ),
             None,
             None,
         )
@@ -832,7 +854,6 @@ where
         on_progress(step + 1, total_segments);
     }
 
-    // Arma el archivo completo en memoria del navegador y dispara la descarga
     let blob = Blob::new_with_u8_array_sequence(&parts).map_err(js_error)?;
     let object_url = Url::create_object_url_with_blob(&blob).map_err(js_error)?;
 

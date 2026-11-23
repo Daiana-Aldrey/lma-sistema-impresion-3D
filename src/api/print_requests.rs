@@ -43,7 +43,18 @@ pub(super) fn create_print_request(
     // Las piezas entran en la agenda recién cuando un operador aprueba la solicitud.
     Ok(json_response(201, &created.to_json_with_files(&files, &pieces)))
 }
-
+/// Crea la solicitud sin archivos para obtener su `id` antes de subir los STL por chunks.
+pub(super) fn init_print_request(
+    request: &Request,
+    database: &Database,
+) -> Result<String, ApplicationError> {
+    let text = std::str::from_utf8(&request.body)
+        .map_err(|_| ApplicationError::BadRequest("el cuerpo no es UTF-8".into()))?;
+    let form = parse_form(text);
+    let new_request = NewPrintRequest::from_form(&form)?;
+    let created = database.create_empty_print_request(&new_request)?;
+    Ok(json_response(201, &created.to_json_with_files(&[], &[])))
+}
 pub(super) fn list_print_requests(database: &Database) -> Result<String, ApplicationError> {
     let items = database.list_print_requests_with_files()?;
     Ok(json_response(200, &print_requests_to_json(&items)))

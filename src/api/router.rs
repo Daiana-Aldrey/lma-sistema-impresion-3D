@@ -86,6 +86,9 @@ pub fn handle_request(
         ("PATCH", path) if path.starts_with(OPERATORS_PREFIX) => {
             users::update_operator(&request, database).map(String::into_bytes)
         }
+        ("POST", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/init") => {
+            print_requests::init_print_request(&request, database).map(String::into_bytes)
+        }
         ("POST", path) if path.starts_with(TRANSFERS_PREFIX) && path.ends_with("/upload") => {
             transfers::start_upload(&request, database, transfers)
         }

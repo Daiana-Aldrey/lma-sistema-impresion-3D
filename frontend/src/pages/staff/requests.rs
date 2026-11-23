@@ -259,38 +259,26 @@ fn FileStatus(
 
         spawn_local(async move {
             let file_name = chosen.name();
-            let res = api::upload_file_chunked(&chosen, |done, total| {
-                gcode_progress.set(Some(format!("Subiendo G-code ({}/{})...", done, total)));
-            })
-                .await;
-
-            match res {
-                Ok(transfer_id) => {
-                    match api::attach_operator_gcode(print_request_id, file_number, &transfer_id).await {
-                        Ok(()) => {
-                            if let Some(notice) = transfer_notice {
-                                notice.set(Some(format!("G-code subido: {}", file_name)));
-                            }
-                            on_change.run(());
-                        }
-                        Err(msg) => error.set(Some(format!("Error al asociar G-code: {}", msg))),
+            match api::upload_gcode(print_request_id, file_number, &chosen).await {
+                Ok(()) => {
+                    if let Some(notice) = transfer_notice {
+                        notice.set(Some(format!("G-code subido: {}", file_name)));
                     }
+                    on_change.run(());
                 }
                 Err(message) => error.set(Some(format!("No se pudo subir el G-code: {}", message))),
             }
-            gcode_progress.set(None);
             gcode_busy.set(false);
         });
     };
 
     let download_gcode = move |_| {
-        let url = format!("{}/download", api::gcode_url(print_request_id, file_number));
         gcode_busy.set(true);
         error.set(None);
         gcode_progress.set(Some("Iniciando descarga...".to_string()));
 
         spawn_local(async move {
-            let res = api::download_file_chunked(&url, |done, total| {
+            let res = api::download_file_chunked(print_request_id, file_number, "gcode", |done, total| {
                 gcode_progress.set(Some(format!("Descargando ({}/{})...", done, total)));
             })
                 .await;
@@ -309,13 +297,12 @@ fn FileStatus(
     };
 
     let download_stl = move |_| {
-        let url = format!("{}/download", api::stl_url(print_request_id, file_number));
         stl_downloading.set(true);
         error.set(None);
         stl_progress.set(Some("Iniciando descarga...".to_string()));
 
         spawn_local(async move {
-            let res = api::download_file_chunked(&url, |done, total| {
+            let res = api::download_file_chunked(print_request_id, file_number, "stl", |done, total| {
                 stl_progress.set(Some(format!("Descargando ({}/{})...", done, total)));
             })
                 .await;
