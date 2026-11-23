@@ -535,7 +535,11 @@ impl Database {
         chunk: &[u8],
     ) -> Result<(), ApplicationError> {
         let updated = self.runtime.block_on(
-            sqlx::query("UPDATE print_files SET stl = stl || ? WHERE rowid = ? AND length(stl) = ?")
+            sqlx::query(
+                "UPDATE print_files \
+                 SET stl = unhex(hex(stl) || hex(?)) \
+                 WHERE rowid = ? AND length(stl) = ?",
+            )
                 .bind(chunk)
                 .bind(rowid)
                 .bind(offset as i64)
@@ -549,7 +553,6 @@ impl Database {
         }
         Ok(())
     }
-
     pub fn get_transfer_download_info(
         &self,
         key: FileKey,
