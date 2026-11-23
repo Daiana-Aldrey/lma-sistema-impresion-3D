@@ -363,7 +363,7 @@ pub async fn init_print_request(
 
     let (status, body) = send(
         "POST",
-        &format!("{}/print-requests/init", API_BASE),
+        &format!("{}/print-requests", API_BASE),
         Some(form_body(pairs.join("&"))),
     )
         .await?;
@@ -1028,8 +1028,12 @@ where
 
     let parsed = json::parse(&body)?;
     let transfer_id = text_field(&parsed, "transfer_id")?;
-    let file_name = text_field(&parsed, "file_name")
+    let mut file_name = text_field(&parsed, "file_name")
         .or_else(|_| text_field(&parsed, "name"))?;
+    if kind == "gcode" && !file_name.ends_with(".gcode") {
+        let base = file_name.rsplit_once('.').map_or(file_name.as_str(), |(s, _)| s);
+        file_name = format!("{}.gcode", base);
+    }
     let total_segments = parsed
         .get("total_segments")
         .and_then(JsonValue::as_i64)

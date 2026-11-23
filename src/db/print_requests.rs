@@ -6,13 +6,13 @@ use sqlx::{AssertSqlSafe, Sqlite, SqliteConnection};
 
 use super::Database;
 use super::notifications::insert_notification;
-use crate::models::print_request::{
-    NewPrintFile, NewPrintRequest, Piece, PrintParameters, PrintRequest, PrintRequestDetail,
-    UpdatedParameters, ticket_code,
-};
+use crate::slicer::stl_file::{ FileKey, StlFile};
+use crate::models::print_request::{ticket_code, NewPrintRequest, Piece, PrintParameters, PrintRequest, PrintRequestDetail, UpdatedParameters};
+
+#[cfg(test)]
+use crate::models::print_request::{NewPrintFile};
 use crate::slicer::gcode_info::{estimated_minutes, filament_mm};
 use crate::slicer::slicer::SlicingParameters;
-use crate::slicer::stl_file::{FileKey, StlFile};
 use crate::utils::error::ApplicationError;
 
 use std::ffi::{c_char, c_int, c_void};
@@ -181,107 +181,6 @@ fn row_to_piece((_, piece_number, file_number, status): PieceRow) -> Piece {
 }
 
 impl Database {
-    /// Solo para los tests: en la aplicación una solicitud siempre se crea con su STL
-    /// (ver `create_print_request_with_stl`).
-    #[cfg(test)]
-    pub fn create_print_request(
-        &self,
-        new_request: &NewPrintRequest,
-    ) -> Result<PrintRequest, ApplicationError> {
-        let query = format!(
-            "INSERT INTO print_requests ({INSERT_COLUMNS}) VALUES ({INSERT_PLACEHOLDERS}) \
-             RETURNING {REQUEST_COLUMNS}"
-        );
-        let row: PrintRequestRow = self.runtime.block_on(
-            bind_new_request(sqlx::query_as(AssertSqlSafe(query)), new_request).fetch_one(&self.pool),
-        )?;
-        Ok(row_to_print_request(row))
-    }
-    /// Guarda la solicitud, sus archivos y una pieza por cada copia pedida, todo en una
-    /// transacción: si algo falla no queda nada guardado. Los archivos se numeran 1, 2, …
-    /// en el orden en que llegaron, y las piezas también, siguiendo ese mismo orden.
-    pub fn create_print_request_with_files(
-        &self,
-        new_request: &NewPrintRequest,
-        files: &[NewPrintFile],
-    ) -> Result<PrintRequestDetail, ApplicationError> {
-        let (request_row, file_rows, piece_rows) = self.runtime.block_on(async {
-            let mut transaction = self.pool.begin().await?;
-
-            let insert_request = format!(
-                "INSERT INTO print_requests ({INSERT_COLUMNS}) VALUES ({INSERT_PLACEHOLDERS}) \
-                 RETURNING {REQUEST_COLUMNS}"
-            );
-            let request_row: PrintRequestRow =
-                bind_new_request(sqlx::query_as(AssertSqlSafe(insert_request)), new_request)
-                    .fetch_one(&mut *transaction)
-                    .await?;
-            let request_id = request_row.id;
-
-            let insert_file = format!(
-                "INSERT INTO print_files (print_request_id, file_number, file_name, stl) \
-                 VALUES (?, ?, ?, ?) RETURNING {FILE_COLUMNS}"
-            );
-            let insert_piece = format!(
-                "INSERT INTO pieces (print_request_id, piece_number, file_number) \
-                 VALUES (?, ?, ?) RETURNING {PIECE_COLUMNS}"
-            );
-            let mut file_rows: Vec<StlFileRow> = Vec::with_capacity(files.len());
-            let mut piece_rows: Vec<PieceRow> = Vec::new();
-            for (index, file) in files.iter().enumerate() {
-                let file_number = index as i64 + 1;
-                file_rows.push(
-                    sqlx::query_as(AssertSqlSafe(insert_file.as_str()))
-                        .bind(request_id)
-                        .bind(file_number)
-                        .bind(&file.file_name)
-                        .bind(&file.bytes)
-                        .fetch_one(&mut *transaction)
-                        .await?,
-                );
-                for _ in 0..file.copies {
-                    let piece_number = piece_rows.len() as i64 + 1;
-                    piece_rows.push(
-                        sqlx::query_as(AssertSqlSafe(insert_piece.as_str()))
-                            .bind(request_id)
-                            .bind(piece_number)
-                            .bind(file_number)
-                            .fetch_one(&mut *transaction)
-                            .await?,
-                    );
-                }
-            }
-
-            let ticket = ticket_code(request_id, &request_row.created_at);
-            let subject = format!("Recibimos tu solicitud {}", ticket);
-            let body = format!(
-                "Hola {}: recibimos tu solicitud de impresión {} ({} archivo/s, {} pieza/s). \
-                 Cuando empecemos a imprimirla y cuando esté lista para retirar te vamos a avisar por este medio.",
-                new_request.name,
-                ticket,
-                file_rows.len(),
-                piece_rows.len(),
-            );
-            insert_notification(
-                &mut transaction,
-                request_id,
-                "recibida",
-                None,
-                &new_request.email,
-                &subject,
-                &body,
-            )
-            .await?;
-
-            transaction.commit().await?;
-            Ok::<_, sqlx::Error>((request_row, file_rows, piece_rows))
-        })?;
-        Ok((
-            row_to_print_request(request_row),
-            file_rows.into_iter().map(row_to_stl_file).collect(),
-            piece_rows.into_iter().map(row_to_piece).collect(),
-        ))
-    }
 
     pub fn list_print_requests(&self) -> Result<Vec<PrintRequest>, ApplicationError> {
         let list_query =
@@ -540,16 +439,43 @@ impl Database {
         &self,
         new_request: &NewPrintRequest,
     ) -> Result<PrintRequest, ApplicationError> {
-        let query = format!(
-            "INSERT INTO print_requests ({INSERT_COLUMNS}) VALUES ({INSERT_PLACEHOLDERS}) \
-             RETURNING {REQUEST_COLUMNS}"
-        );
-        let row: PrintRequestRow = self.runtime.block_on(
-            bind_new_request(sqlx::query_as(AssertSqlSafe(query)), new_request)
-                .fetch_one(&self.pool),
-        )?;
-        Ok(row_to_print_request(row))
+        let request_row: PrintRequestRow = self.runtime.block_on(async {
+            let mut transaction = self.pool.begin().await?;
+
+            let query = format!(
+                "INSERT INTO print_requests ({INSERT_COLUMNS}) VALUES ({INSERT_PLACEHOLDERS}) \
+                 RETURNING {REQUEST_COLUMNS}"
+            );
+            let row: PrintRequestRow =
+                bind_new_request(sqlx::query_as(AssertSqlSafe(query)), new_request)
+                    .fetch_one(&mut *transaction)
+                    .await?;
+
+            let ticket = ticket_code(row.id, &row.created_at);
+            let subject = format!("Recibimos tu solicitud {}", ticket);
+            let body = format!(
+                "Hola {}: recibimos tu solicitud de impresión {}. \
+                 Cuando empecemos a imprimirla y cuando esté lista para retirar te vamos a avisar por este medio.",
+                new_request.name,
+                ticket,
+            );
+            insert_notification(
+                &mut transaction,
+                row.id,
+                "recibida",
+                None,
+                &new_request.email,
+                &subject,
+                &body,
+            )
+                .await?;
+
+            transaction.commit().await?;
+            Ok::<_, sqlx::Error>(row)
+        })?;
+        Ok(row_to_print_request(request_row))
     }
+
     /// Creates a row in `print_files` for the upload
     /// Crea la fila en `print_files` pre-alocando `total_size` bytes con `zeroblob`
     /// y sus `copies` piezas en una transacción.
@@ -710,6 +636,112 @@ impl Database {
             print_request_id,
             file_number,
         }))
+    }
+    #[cfg(test)]
+    pub fn create_print_request(
+        &self,
+        new_request: &NewPrintRequest,
+    ) -> Result<PrintRequest, ApplicationError> {
+        let query = format!(
+            "INSERT INTO print_requests ({INSERT_COLUMNS}) VALUES ({INSERT_PLACEHOLDERS}) \
+             RETURNING {REQUEST_COLUMNS}"
+        );
+        let row: PrintRequestRow = self.runtime.block_on(
+            bind_new_request(sqlx::query_as(AssertSqlSafe(query)), new_request).fetch_one(&self.pool),
+        )?;
+        Ok(row_to_print_request(row))
+    }
+    #[cfg(test)]
+    pub fn create_print_request_with_files(
+        &self,
+        new_request: &NewPrintRequest,
+        files: &[NewPrintFile],
+    ) -> Result<PrintRequestDetail, ApplicationError> {
+        let (request_row, file_rows, piece_rows) = self.runtime.block_on(async {
+            let mut transaction = self.pool.begin().await?;
+
+            let insert_request = format!(
+                "INSERT INTO print_requests ({INSERT_COLUMNS}) VALUES ({INSERT_PLACEHOLDERS}) \
+                 RETURNING {REQUEST_COLUMNS}"
+            );
+            let request_row: PrintRequestRow =
+                bind_new_request(sqlx::query_as(AssertSqlSafe(insert_request)), new_request)
+                    .fetch_one(&mut *transaction)
+                    .await?;
+            let request_id = request_row.id;
+
+            let insert_file = format!(
+                "INSERT INTO print_files (print_request_id, file_number, file_name, stl) \
+                 VALUES (?, ?, ?, ?) RETURNING {FILE_COLUMNS}"
+            );
+            let insert_piece = format!(
+                "INSERT INTO pieces (print_request_id, piece_number, file_number) \
+                 VALUES (?, ?, ?) RETURNING {PIECE_COLUMNS}"
+            );
+            let mut file_rows: Vec<StlFileRow> = Vec::with_capacity(files.len());
+            let mut piece_rows: Vec<PieceRow> = Vec::new();
+            for (index, file) in files.iter().enumerate() {
+                let file_number = index as i64 + 1;
+                file_rows.push(
+                    sqlx::query_as(AssertSqlSafe(insert_file.as_str()))
+                        .bind(request_id)
+                        .bind(file_number)
+                        .bind(&file.file_name)
+                        .bind(&file.bytes)
+                        .fetch_one(&mut *transaction)
+                        .await?,
+                );
+                for _ in 0..file.copies {
+                    let piece_number = piece_rows.len() as i64 + 1;
+                    piece_rows.push(
+                        sqlx::query_as(AssertSqlSafe(insert_piece.as_str()))
+                            .bind(request_id)
+                            .bind(piece_number)
+                            .bind(file_number)
+                            .fetch_one(&mut *transaction)
+                            .await?,
+                    );
+                }
+            }
+
+            let ticket = ticket_code(request_id, &request_row.created_at);
+            let subject = format!("Recibimos tu solicitud {}", ticket);
+            let body = format!(
+                "Hola {}: recibimos tu solicitud de impresión {} ({} archivo/s, {} pieza/s). \
+                 Cuando empecemos a imprimirla y cuando esté lista para retirar te vamos a avisar por este medio.",
+                new_request.name,
+                ticket,
+                file_rows.len(),
+                piece_rows.len(),
+            );
+            insert_notification(
+                &mut transaction,
+                request_id,
+                "recibida",
+                None,
+                &new_request.email,
+                &subject,
+                &body,
+            )
+                .await?;
+
+            transaction.commit().await?;
+            Ok::<_, sqlx::Error>((request_row, file_rows, piece_rows))
+        })?;
+        Ok((
+            row_to_print_request(request_row),
+            file_rows.into_iter().map(row_to_stl_file).collect(),
+            piece_rows.into_iter().map(row_to_piece).collect(),
+        ))
+    }
+    pub fn delete_pieces_for_file(&self, key: FileKey) -> Result<(), ApplicationError> {
+        self.runtime.block_on(
+            sqlx::query("DELETE FROM pieces WHERE print_request_id = ? AND file_number = ?")
+                .bind(key.print_request_id)
+                .bind(key.file_number)
+                .execute(&self.pool),
+        )?;
+        Ok(())
     }
 }
 
@@ -1071,6 +1103,73 @@ mod tests {
         assert_eq!(
             database.get_gcode(saved.key()).unwrap(),
             Some("G1 X10".to_string())
+        );
+    }
+    #[test]
+    fn test_create_empty_print_request_queues_recibida_notification() {
+        let database = test_database();
+        let created = database.create_empty_print_request(&new_request()).unwrap();
+
+        assert_eq!(created.status, "pendiente");
+        assert_eq!(
+            database.notification_kinds(created.id).unwrap(),
+            vec!["recibida"]
+        );
+        assert_eq!(
+            database.list_print_requests_with_files().unwrap(),
+            vec![(created, vec![], vec![])]
+        );
+    }
+
+    #[test]
+    fn test_incremental_blob_write_and_chunk_reads() {
+        let database = test_database();
+        let request = database.create_empty_print_request(&new_request()).unwrap();
+
+        let mut original = vec![0x00; 80];
+        original.extend((0..140_000u32).map(|i| (i % 251) as u8));
+        let total_size = original.len() as u32;
+
+        let (rowid, file_key) = database
+            .create_empty_stl_file(request.id, "pieza.stl", total_size, 2)
+            .unwrap();
+        assert_eq!(file_key, key(request.id, 1));
+
+        let c0 = &original[..65_536];
+        let c1 = &original[65_536..131_072];
+        let c2 = &original[131_072..];
+        database.append_stl_chunk(rowid, 0, c0).unwrap();
+        database.append_stl_chunk(rowid, 65_536, c1).unwrap();
+        database.append_stl_chunk(rowid, 131_072, c2).unwrap();
+
+        assert!(database.append_stl_chunk(rowid, total_size as u64, b"x").is_err());
+        assert!(database.append_stl_chunk(999_999, 0, b"x").is_err());
+
+        assert_eq!(database.mark_stl_ready(rowid).unwrap(), Some(file_key));
+        assert_eq!(database.get_stl(file_key).unwrap().unwrap(), original);
+
+        let (_, files, pieces) = &database.list_print_requests_with_files().unwrap()[0];
+        assert_eq!(files.len(), 1);
+        assert_eq!(pieces.len(), 2);
+
+        let (dl_rowid, dl_name, dl_size) = database
+            .get_transfer_download_info(file_key, false)
+            .unwrap()
+            .unwrap();
+        assert_eq!((dl_rowid, dl_name.as_str(), dl_size), (rowid, "pieza.stl", total_size as i64));
+        assert_eq!(
+            database.get_transfer_chunk(dl_rowid, false, 65_536, c1.len()).unwrap(),
+            c1
+        );
+
+        database.save_gcode(file_key, "G28\nG1 X10\n").unwrap();
+        let (g_rowid, _, g_size) = database
+            .get_transfer_download_info(file_key, true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            database.get_transfer_chunk(g_rowid, true, 0, g_size as usize).unwrap(),
+            b"G28\nG1 X10\n"
         );
     }
 }

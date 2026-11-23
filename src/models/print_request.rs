@@ -1,9 +1,7 @@
 use std::collections::HashMap;
 
-use crate::constants::model_constants::{MAX_COPIES_PER_FILE, MAX_FILES_PER_REQUEST};
 use crate::server::http::json_escape;
-use crate::server::multipart::UploadedFile;
-use crate::slicer::stl_file::{StlFile, validate_stl};
+use crate::slicer::stl_file::{StlFile};
 use crate::utils::error::ApplicationError;
 
 const MAX_NAME: usize = 100;
@@ -207,13 +205,22 @@ impl Piece {
 
 /// Un STL que llega con una solicitud nueva, con la cantidad de copias pedidas.
 /// Se guarda una vez y se crea una pieza por cada copia.
+
+#[cfg(test)]
 #[derive(Debug, PartialEq)]
 pub struct NewPrintFile {
     pub file_name: String,
     pub bytes: Vec<u8>,
     pub copies: u32,
 }
+#[cfg(test)]
+use crate::constants::model_constants::{MAX_COPIES_PER_FILE, MAX_FILES_PER_REQUEST};
+#[cfg(test)]
+use crate::server::multipart::UploadedFile;
+#[cfg(test)]
+use crate::slicer::stl_file::{validate_stl};
 
+#[cfg(test)]
 impl NewPrintFile {
     /// Toma los archivos del formulario: "stl_1", "stl_2", … cada uno con su cantidad
     /// en "quantity_1", "quantity_2", … (si falta, es 1). Valida cada STL.
@@ -255,7 +262,7 @@ impl NewPrintFile {
         Ok(result)
     }
 }
-
+#[cfg(test)]
 fn copies_field(fields: &HashMap<String, String>, number: usize) -> Result<u32, ApplicationError> {
     let Some(text) = fields.get(&format!("quantity_{}", number)) else {
         return Ok(1);

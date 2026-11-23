@@ -1,7 +1,7 @@
 use std::sync::mpsc::Sender;
 
 use crate::db::Database;
-use crate::models::print_request::{NewPrintFile, NewPrintRequest, UpdatedParameters, print_requests_to_json};
+use crate::models::print_request::{ NewPrintRequest, UpdatedParameters, print_requests_to_json};
 use crate::server::http::{Request, file_response, json_response, parse_form};
 use crate::server::multipart::parse_multipart;
 use crate::service::agenda_service;
@@ -12,27 +12,17 @@ use crate::utils::logger::{log_error, log_info};
 
 pub(super) const PRINT_REQUEST_PREFIX: &str = "/api/v1/print-requests/";
 
-/// La solicitud llega en un solo pedido multipart, con los datos y los STL ("stl_1",
-/// "stl_2", …), cada uno con su cantidad de copias ("quantity_1", …).
-/// Se valida todo antes de guardar, y se guarda todo junto o nada.
-pub(super) fn create_print_request(
+/// Crea la solicitud sin archivos para obtener su `id` antes de subir los STL por chunks.
+pub(super) fn create_print_requests(
     request: &Request,
     database: &Database,
-    slicer_queue: &Sender<FileKey>,
     email_notifier: &EmailNotifier,
 ) -> Result<String, ApplicationError> {
-    let content_type = request
-        .headers
-        .get("content-type")
-        .map(String::as_str)
-        .unwrap_or("");
-    let mut multipart = parse_multipart(content_type, &request.body)?;
-    let form = multipart.fields;
+    let text = std::str::from_utf8(&request.body)
+        .map_err(|_| ApplicationError::BadRequest("el cuerpo no es UTF-8".into()))?;
+    let form = parse_form(text);
     let new_request = NewPrintRequest::from_form(&form)?;
-    let new_files = NewPrintFile::from_multipart(&mut multipart.files, &form)?;
-
-    let (created, files, pieces) =
-        database.create_print_request_with_files(&new_request, &new_files)?;
+    let created = database.create_empty_print_request(&new_request)?;
 
     log_info(&format!(
         "Email queued for {}: Recibimos tu solicitud {}",
@@ -41,22 +31,6 @@ pub(super) fn create_print_request(
     ));
     email_notifier.wake();
 
-    // El G-code automático es uno por archivo, no por pieza: las copias usan el mismo.
-    queue_for_slicing(slicer_queue, files.iter().map(StlFile::key));
-
-    // Las piezas entran en la agenda recién cuando un operador aprueba la solicitud.
-    Ok(json_response(201, &created.to_json_with_files(&files, &pieces)))
-}
-/// Crea la solicitud sin archivos para obtener su `id` antes de subir los STL por chunks.
-pub(super) fn init_print_request(
-    request: &Request,
-    database: &Database,
-) -> Result<String, ApplicationError> {
-    let text = std::str::from_utf8(&request.body)
-        .map_err(|_| ApplicationError::BadRequest("el cuerpo no es UTF-8".into()))?;
-    let form = parse_form(text);
-    let new_request = NewPrintRequest::from_form(&form)?;
-    let created = database.create_empty_print_request(&new_request)?;
     Ok(json_response(201, &created.to_json_with_files(&[], &[])))
 }
 pub(super) fn list_print_requests(database: &Database) -> Result<String, ApplicationError> {
@@ -301,141 +275,65 @@ mod tests {
         assert!(String::from_utf8_lossy(&gcode).contains("filename=\"dos.gcode\""));
         assert!(gcode.ends_with(b"G1 X2"));
     }
+    fn seed_request_with_stl(database: &Database) -> i64 {
+        let (request, _, _) = database
+            .create_print_request_with_files(
+                &NewPrintRequest {
+                    name: "Ana".to_string(),
+                    email: "ana@fi.uba.ar".to_string(),
+                    description: "Engranaje".to_string(),
+                    parameters: crate::db::test_support::unknown_parameters(),
+                },
+                &[crate::models::print_request::NewPrintFile {
+                    file_name: "pieza.stl".to_string(),
+                    bytes: b"solid t\nendsolid t\n".to_vec(),
+                    copies: 1,
+                }],
+            )
+            .unwrap();
+        request.id
+    }
 
     #[test]
     fn test_creating_print_request_is_still_public() {
         let database = test_database();
-        let response = create_with_stl(&database, &REQUEST_FIELDS, &[("pieza.stl", TETRAHEDRON)]);
+        let body = "name=Ana&email=ana%40fi.uba.ar&description=Engranaje&params_unknown=true";
+        let response = send(&database, "POST", "/api/v1/print-requests", None, body);
         assert_eq!(status(&response), 201);
-    }
 
-    /// Un STL ASCII válido: un tetraedro de 10 mm.
-    const TETRAHEDRON: &[u8] = b"solid t
-facet normal 0 0 0
- outer loop
-  vertex 0 0 0
-  vertex 0 10 0
-  vertex 10 0 0
- endloop
-endfacet
-facet normal 0 0 0
- outer loop
-  vertex 0 0 0
-  vertex 10 0 0
-  vertex 0 0 10
- endloop
-endfacet
-facet normal 0 0 0
- outer loop
-  vertex 10 0 0
-  vertex 0 10 0
-  vertex 0 0 10
- endloop
-endfacet
-facet normal 0 0 0
- outer loop
-  vertex 0 0 0
-  vertex 0 0 10
-  vertex 0 10 0
- endloop
-endfacet
-endsolid t
-";
-
-    const REQUEST_FIELDS: [(&str, &str); 4] = [
-        ("name", "Ana"),
-        ("email", "ana@fi.uba.ar"),
-        ("description", "Engranaje"),
-        ("params_unknown", "true"),
-    ];
-
-    /// Manda una solicitud nueva con los archivos dados, como "stl_1", "stl_2", …
-    fn create_with_stl(
-        database: &Database,
-        fields: &[(&str, &str)],
-        files: &[(&str, &[u8])],
-    ) -> Vec<u8> {
-        let names: Vec<String> = (1..=files.len()).map(|n| format!("stl_{}", n)).collect();
-        let parts: Vec<(&str, &str, &[u8])> = names
-            .iter()
-            .zip(files)
-            .map(|(name, (file_name, bytes))| (name.as_str(), *file_name, *bytes))
-            .collect();
-        let (content_type, body) = multipart_body(fields, &parts);
-        send_bytes(
-            database,
-            "POST",
-            "/api/v1/print-requests",
-            None,
-            Some(&content_type),
-            &body,
-        )
-    }
-
-    #[test]
-    fn test_create_print_request_saves_request_and_stl_together() {
-        let database = test_database();
-        let response = create_with_stl(&database, &REQUEST_FIELDS, &[("Pieza.STL", TETRAHEDRON)]);
-        assert_eq!(status(&response), 201);
-        let body = body_text(&response);
-        assert!(body.contains("\"files\":[{\"file_number\":1,"));
-        assert!(body.contains("\"slicing_status\":\"pending\""));
-        assert!(body.contains("\"status\":\"pendiente\""));
+        let text = body_text(&response);
+        assert!(text.contains("\"status\":\"pendiente\""));
+        assert!(text.contains("\"files\":[]"));
+        assert!(text.contains("\"pieces\":[]"));
 
         let requests = database.list_print_requests().unwrap();
         assert_eq!(requests.len(), 1);
-        let file = database.get_file(file_key(requests[0].id, 1)).unwrap().unwrap();
-        assert_eq!(file.file_name, "Pieza.STL");
-        assert_eq!(file.size_bytes, TETRAHEDRON.len() as i64);
-        assert_eq!(database.notification_kinds(requests[0].id).unwrap(), vec!["recibida"]);
-    }
-
-    #[test]
-    fn test_create_print_request_accepts_obj_and_downloads_it_as_obj() {
-        let database = test_database();
-        let obj: &[u8] = b"v 0 0 0\nv 10 0 0\nv 0 10 0\nv 0 0 10\nf 1 3 2\nf 1 2 4\nf 1 4 3\nf 2 3 4\n";
-        let response = create_with_stl(&database, &REQUEST_FIELDS, &[("Avion.OBJ", obj)]);
-        assert_eq!(status(&response), 201);
-
-        let id = database.list_print_requests().unwrap()[0].id;
-        let token = session_for(&database, Role::Operador, "jperez");
-        let download = get(&database, &file_path(id, 1, "stl"), &token);
-        let head = String::from_utf8_lossy(&download[..download.len() - obj.len()]);
-        assert!(head.contains("Content-Type: model/obj\r\n"));
-        assert!(head.contains("filename=\"Avion.obj\""));
-        assert!(download.ends_with(obj));
-    }
-
-    #[test]
-    fn test_create_print_request_rejects_invalid_obj() {
-        let database = test_database();
-        let response = create_with_stl(&database, &REQUEST_FIELDS, &[("roto.obj", b"v 0 0 0\nf 1 2 3\n")]);
-        assert_eq!(status(&response), 400);
-        assert!(body_text(&response).contains("roto.obj"));
-        assert!(database.list_print_requests().unwrap().is_empty());
-    }
-
-    #[test]
-    fn test_create_print_request_with_several_files_and_copies() {
-        let database = test_database();
-        let mut fields = REQUEST_FIELDS.to_vec();
-        fields.push(("quantity_2", "2"));
-        let response = create_with_stl(
-            &database,
-            &fields,
-            &[("fuselaje.stl", TETRAHEDRON), ("ala.stl", TETRAHEDRON)],
+        assert_eq!(
+            database.notification_kinds(requests[0].id).unwrap(),
+            vec!["recibida"]
         );
-        assert_eq!(status(&response), 201);
+    }
 
-        let body = body_text(&response);
-        let ticket = database.list_print_requests().unwrap()[0].ticket();
-        for (piece, file) in [(1, 1), (2, 2), (3, 2)] {
-            assert!(body.contains(&format!(
-                "{{\"piece_number\":{},\"code\":\"{}-{:02}\",\"file_number\":{},",
-                piece, ticket, piece, file
-            )));
-        }
-        assert!(!body.contains("\"piece_number\":4"));
+    #[test]
+    fn test_create_print_request_validates_form_and_utf8() {
+        let database = test_database();
+
+        let bad_utf8 = send_bytes(&database, "POST", "/api/v1/print-requests", None, None, &[0xff]);
+        assert_eq!(status(&bad_utf8), 400);
+
+        let missing_email = send(&database, "POST", "/api/v1/print-requests", None, "name=Ana");
+        assert_eq!(status(&missing_email), 400);
+
+        let bad_material = send(
+            &database,
+            "POST",
+            "/api/v1/print-requests",
+            None,
+            "name=Ana&email=ana%40fi.uba.ar&description=Engranaje&material=madera",
+        );
+        assert_eq!(status(&bad_material), 400);
+
+        assert!(database.list_print_requests().unwrap().is_empty());
     }
 
     fn upload(database: &Database, path: &str, token: Option<&str>, file_name: &str, gcode: &[u8]) -> Vec<u8> {
@@ -447,8 +345,7 @@ endsolid t
     fn test_operator_approves_and_uploads_gcode() {
         let database = test_database();
         let token = session_for(&database, Role::Operador, "jperez");
-        create_with_stl(&database, &REQUEST_FIELDS, &[("pieza.stl", TETRAHEDRON)]);
-        let id = database.list_print_requests().unwrap()[0].id;
+        let id = seed_request_with_stl(&database);
         let approve = format!("/api/v1/print-requests/{}/approve", id);
         let gcode_path = file_path(id, 1, "gcode");
 
@@ -478,8 +375,7 @@ endsolid t
     fn test_operator_updates_print_parameters() {
         let database = test_database();
         let token = session_for(&database, Role::Operador, "jperez");
-        create_with_stl(&database, &REQUEST_FIELDS, &[("pieza.stl", TETRAHEDRON)]);
-        let id = database.list_print_requests().unwrap()[0].id;
+        let id = seed_request_with_stl(&database);
         let path = format!("/api/v1/print-requests/{}/parameters", id);
 
         assert_eq!(status(&send(&database, "PATCH", &path, None, "material=PLA")), 401);
@@ -503,47 +399,6 @@ endsolid t
         assert!(list.contains("\"material\":null"), "{list}");
         assert!(list.contains("\"updated\":{\"material\":\"PLA\",\"layer_height\":null,\"infill_percent\":null,\"infill_pattern\":\"concéntrico\""), "{list}");
     }
-
-    #[test]
-    fn test_create_print_request_without_valid_stl_saves_nothing() {
-        let database = test_database();
-
-        let without_file = create_with_stl(&database, &REQUEST_FIELDS, &[]);
-        assert_eq!(status(&without_file), 400);
-        assert!(body_text(&without_file).contains("falta el archivo STL"));
-
-        let not_stl = create_with_stl(&database, &REQUEST_FIELDS, &[("pieza.stl", b"hola")]);
-        assert_eq!(status(&not_stl), 400);
-
-        // Un archivo inválido entre varios válidos: no se guarda ninguno.
-        let one_invalid = create_with_stl(
-            &database,
-            &REQUEST_FIELDS,
-            &[("bien.stl", TETRAHEDRON), ("roto.stl", b"hola")],
-        );
-        assert_eq!(status(&one_invalid), 400);
-        assert!(body_text(&one_invalid).contains("roto.stl"));
-
-        let missing_email = create_with_stl(
-            &database,
-            &REQUEST_FIELDS[..1],
-            &[("pieza.stl", TETRAHEDRON)],
-        );
-        assert_eq!(status(&missing_email), 400);
-
-        assert!(database.list_print_requests().unwrap().is_empty());
-    }
-
-    #[test]
-    fn test_create_print_request_requires_multipart() {
-        let database = test_database();
-        let body = "name=Ana&email=ana%40fi.uba.ar&description=Engranaje";
-        assert_eq!(
-            status(&send(&database, "POST", "/api/v1/print-requests", None, body)),
-            400
-        );
-    }
-
 
     #[test]
     fn test_separate_stl_upload_no_longer_exists() {

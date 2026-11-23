@@ -39,7 +39,7 @@ pub fn handle_request(
             return handle_health_check_request(raw_str, || database.is_healthy()).into_bytes();
         }
         ("POST", "/api/v1/print-requests") => {
-            print_requests::create_print_request(&request, database, slicer_queue, email_notifier)
+            print_requests::create_print_requests(&request, database, email_notifier)
                 .map(String::into_bytes)
         }
         ("GET", "/api/v1/print-requests") => authorize(&request, database, STAFF)
@@ -101,9 +101,6 @@ pub fn handle_request(
         }
 
         // Las atiende agenda.rs; acá solo se controla quién puede usarlas.
-        ("POST", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/init") => {
-            print_requests::init_print_request(&request, database).map(String::into_bytes)
-        }
         ("POST", path) if path.starts_with(TRANSFERS_PREFIX) && path.ends_with("/upload") => {
             transfers::start_upload(&request, database, transfers)
         }
@@ -200,6 +197,28 @@ pub(super) mod test_support {
     ) -> Vec<u8> {
         let (slicer_queue, _receiver) = channel();
         let transfers = TransferRegistry::new();
+        send_bytes_with_state(
+            database,
+            method,
+            path,
+            token,
+            content_type,
+            body,
+            &slicer_queue,
+            &transfers,
+        )
+    }
+
+    pub fn send_bytes_with_state(
+        database: &Database,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+        content_type: Option<&str>,
+        body: &[u8],
+        slicer_queue: &std::sync::mpsc::Sender<crate::slicer::stl_file::FileKey>,
+        transfers: &TransferRegistry,
+    ) -> Vec<u8> {
         let cookie = token
             .map(|token| format!("Cookie: lma_session={}\r\n", token))
             .unwrap_or_default();
@@ -219,11 +238,11 @@ pub(super) mod test_support {
         handle_request(
             &raw,
             database,
-            &slicer_queue,
+            slicer_queue,
             &EmailNotifier::noop(),
             &auth_config(),
             Path::new("/no/existe"),
-            &transfers,
+            transfers,
         )
     }
 
