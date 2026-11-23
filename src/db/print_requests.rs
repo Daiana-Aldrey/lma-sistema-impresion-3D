@@ -150,6 +150,8 @@ const PIECE_COLUMNS: &str = "print_request_id, piece_number, file_number, status
 
 type PieceRow = (i64, i64, i64, String);
 
+type SlicingParametersRow = (Option<f64>, Option<i64>, Option<String>, Option<bool>);
+
 fn row_to_piece((_, piece_number, file_number, status): PieceRow) -> Piece {
     Piece {
         piece_number,
@@ -519,7 +521,7 @@ async fn slicing_parameters(
     connection: &mut SqliteConnection,
     print_request_id: i64,
 ) -> Result<Option<SlicingParameters>, sqlx::Error> {
-    let row: Option<(Option<f64>, Option<i64>, Option<String>, Option<bool>)> = sqlx::query_as(
+    let row: Option<SlicingParametersRow> = sqlx::query_as(
         "SELECT COALESCE(layer_height_updated, layer_height), \
                 COALESCE(infill_percent_updated, infill_percent), \
                 COALESCE(infill_pattern_updated, infill_pattern), \
