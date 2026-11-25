@@ -61,12 +61,14 @@ pub fn build_report(
 
 #[cfg(test)]
 mod tests {
+    use crate::service::agenda_operations;
     use super::*;
+    use crate::slicer::gcode_info::read_gcode;
     use crate::db::test_support::{test_database, unknown_parameters};
     use crate::models::print_request::{NewPrintFile, NewPrintRequest};
     use crate::models::scheduler::LabHours;
     use crate::models::scheduler::agenda_json::parse_agenda_date_time;
-    use crate::slicer::stl_file::FileKey;
+    use crate::models::print_file::FileKey;
 
     fn monday(hour: u32, minute: u32) -> DateTime<Utc> {
         parse_agenda_date_time(&format!("2030-01-07T{hour:02}:{minute:02}")).unwrap()
@@ -89,8 +91,8 @@ mod tests {
             )
             .unwrap();
         let gcode = format!(";TIME:{}\n; filament used [mm] = {filament_mm}\n", minutes * 60);
-        database.save_gcode(FileKey { print_request_id: request.id, file_number: 1 }, &gcode).unwrap();
-        database.approve_request(request.id, None).unwrap();
+        agenda_operations::save_sliced_gcode(database, FileKey { print_request_id: request.id, file_number: 1 }, &read_gcode(&gcode)).unwrap();
+        agenda_operations::approve(database, request.id, None).unwrap();
         request.id
     }
 
@@ -99,15 +101,15 @@ mod tests {
     fn scenario(database: &Database) {
         approved_request(database, "ana@fi.uba.ar", 60, 3000);
         approved_request(database, "beto@gmail.com", 60, 1000);
-        database.plan_suggestions(monday(13, 0), &LabHours::standard()).unwrap();
+        agenda_operations::plan_suggestions(database, monday(13, 0), &LabHours::standard()).unwrap();
         let entries = database.list_agenda("2000-01-01T00:00", "2100-01-01T00:00").unwrap();
         for entry in &entries {
-            database.confirm_entry(entry.id).unwrap();
+            agenda_operations::confirm_entry(database, entry.id).unwrap();
         }
-        database.start_due_entries(monday(13, 0)).unwrap();
+        agenda_operations::start_due_entries(database, monday(13, 0)).unwrap();
         // son dos impresoras: cada pieza arrancó en la suya
-        database.finish_entry(entries[0].id, true, None, monday(15, 0)).unwrap();
-        database.finish_entry(entries[1].id, false, None, monday(13, 30)).unwrap();
+        agenda_operations::finish_entry(database, entries[0].id, true, None, monday(15, 0)).unwrap();
+        agenda_operations::finish_entry(database, entries[1].id, false, None, monday(13, 30)).unwrap();
     }
 
     #[test]

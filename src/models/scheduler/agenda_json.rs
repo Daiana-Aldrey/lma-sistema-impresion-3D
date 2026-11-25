@@ -5,7 +5,7 @@
 use chrono::{DateTime, NaiveDateTime, Utc};
 
 use crate::models::lma::Printer;
-use crate::server::http::json_escape;
+use crate::utils::json::json_escape;
 
 pub const AGENDA_DATE_TIME_FORMAT: &str = "%Y-%m-%dT%H:%M";
 

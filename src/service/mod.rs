@@ -1,4 +1,9 @@
+pub mod agenda_operations;
 pub mod agenda_service;
 pub mod auth_service;
 pub mod email_service;
+pub mod health_service;
+pub mod print_requests_service;
+pub mod slicing_service;
 pub mod stats_service;
+pub mod transfer_service;

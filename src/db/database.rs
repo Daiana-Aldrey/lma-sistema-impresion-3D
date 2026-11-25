@@ -2,9 +2,9 @@ use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
 
-use sqlx::SqlitePool;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
-use tokio::runtime::Runtime;
+use sqlx::{Sqlite, SqlitePool};
+use tokio::runtime::{EnterGuard, Runtime};
 
 use super::file_store::FileStore;
 use crate::utils::error::ApplicationError;
@@ -41,10 +41,40 @@ impl Database {
         Ok(Self { runtime, pool, files })
     }
 
+    /// Abre una transacción: lo que se haga con ella queda todo junto al llamar a
+    /// `commit`, o no queda nada si se descarta.
+    pub fn begin(&self) -> Result<Transaction<'_>, ApplicationError> {
+        let connection = self.runtime.block_on(self.pool.begin())?;
+        Ok(Transaction {
+            connection,
+            runtime: &self.runtime,
+            files: &self.files,
+            _context: self.runtime.enter(),
+        })
+    }
+
     pub fn is_healthy(&self) -> bool {
         self.runtime
             .block_on(sqlx::query("SELECT 1").execute(&self.pool))
             .is_ok()
+    }
+}
+
+/// Los campos se liberan en el orden en que están declarados: la conexión se descarta
+/// (y se deshace lo que no se confirmó) mientras el contexto del runtime sigue activo,
+/// que es lo que sqlx necesita para devolverla al pool.
+pub struct Transaction<'a> {
+    pub(super) connection: sqlx::Transaction<'static, Sqlite>,
+    pub(super) runtime: &'a Runtime,
+    pub(super) files: &'a FileStore,
+    _context: EnterGuard<'a>,
+}
+
+impl Transaction<'_> {
+    pub fn commit(self) -> Result<(), ApplicationError> {
+        let Transaction { connection, runtime, _context, .. } = self;
+        runtime.block_on(connection.commit())?;
+        Ok(())
     }
 }
 

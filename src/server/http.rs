@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use crate::utils::error::ApplicationError;
+use crate::utils::json::json_escape;
 
 #[derive(Debug, PartialEq)]
 pub struct Request {
@@ -91,6 +92,16 @@ pub fn json_error(status: u16, message: &str) -> String {
     )
 }
 
+pub fn binary_response(body: &[u8]) -> Vec<u8> {
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let mut response = head.into_bytes();
+    response.extend_from_slice(body);
+    response
+}
+
 pub fn static_response(content_type: &str, cache_control: &str, body: &[u8]) -> Vec<u8> {
     let head = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: {}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
@@ -160,22 +171,6 @@ pub fn url_decode(text: &str) -> String {
     }
 
     String::from_utf8_lossy(&decoded).into_owned()
-}
-
-pub fn json_escape(text: &str) -> String {
-    let mut escaped = String::with_capacity(text.len());
-    for character in text.chars() {
-        match character {
-            '"' => escaped.push_str("\\\""),
-            '\\' => escaped.push_str("\\\\"),
-            '\n' => escaped.push_str("\\n"),
-            '\r' => escaped.push_str("\\r"),
-            '\t' => escaped.push_str("\\t"),
-            c if (c as u32) < 0x20 => escaped.push_str(&format!("\\u{:04x}", c as u32)),
-            c => escaped.push(c),
-        }
-    }
-    escaped
 }
 
 #[cfg(test)]
@@ -249,14 +244,6 @@ mod tests {
     fn test_url_decode_invalid_percent() {
         assert_eq!(url_decode("100%"), "100%");
         assert_eq!(url_decode("%zz"), "%zz");
-    }
-
-    #[test]
-    fn test_json_escape() {
-        assert_eq!(
-            json_escape("dijo \"hola\"\nchau"),
-            "dijo \\\"hola\\\"\\nchau"
-        );
     }
 
     #[test]

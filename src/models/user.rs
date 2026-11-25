@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::models::print_request::{is_valid_email, required_field};
-use crate::server::http::json_escape;
+use crate::utils::json::json_escape;
 use crate::utils::error::ApplicationError;
 
 const MAX_USERNAME: usize = 50;

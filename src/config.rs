@@ -99,6 +99,27 @@ impl ServerConfiguration {
     }
 }
 
+pub struct SlicerConfig {
+    pub program: String,
+    pub profile_path: String,
+}
+
+impl SlicerConfig {
+    pub fn load_from_dotenv(dotenv: &HashMap<String, String>) -> Self {
+        Self::from_lookup(|name| lookup_env(dotenv, name))
+    }
+
+    fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
+        let program = get("SLICER_PROGRAM").unwrap_or_else(|| "prusa-slicer".to_string());
+        let profile_path =
+            get("SLICER_PROFILE").unwrap_or_else(|| "slicer/config.ini".to_string());
+        SlicerConfig {
+            program,
+            profile_path,
+        }
+    }
+}
+
 const DEFAULT_SESSION_HOURS: i64 = 8;
 const DEFAULT_ADMIN_PASSWORD: &str = "12345678";
 

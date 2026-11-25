@@ -14,9 +14,11 @@ use crate::protocol::TransferRegistry;
 use crate::server::handle_health_check_request;
 use crate::server::http::{Request, json_error};
 use crate::server::static_files::serve_static;
-use crate::service::auth_service::{STAFF, SUPERADMIN, authorize};
+use super::session::authorize;
+use crate::service::auth_service::{STAFF, SUPERADMIN};
+use crate::service::health_service;
 use crate::service::email_service::EmailNotifier;
-use crate::slicer::stl_file::FileKey;
+use crate::models::print_file::FileKey;
 use crate::utils::error::ApplicationError;
 use crate::utils::logger::log_error;
 
@@ -37,7 +39,7 @@ pub fn handle_request(
     let result = match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/api/v1/health") => {
             let raw_str = std::str::from_utf8(raw_request).unwrap_or("");
-            return handle_health_check_request(raw_str, || database.is_healthy()).into_bytes();
+            return handle_health_check_request(raw_str, || health_service::database_is_healthy(database)).into_bytes();
         }
         ("POST", "/api/v1/print-requests") => {
             print_requests::create_print_requests(&request, database, email_notifier)
@@ -212,7 +214,7 @@ pub(super) mod test_support {
         token: Option<&str>,
         content_type: Option<&str>,
         body: &[u8],
-        slicer_queue: &std::sync::mpsc::Sender<crate::slicer::stl_file::FileKey>,
+        slicer_queue: &std::sync::mpsc::Sender<crate::models::print_file::FileKey>,
         transfers: &TransferRegistry,
     ) -> Vec<u8> {
         let cookie = token

@@ -1,7 +1,8 @@
 use crate::db::Database;
 use crate::server::http::{Request, json_response};
-use crate::service::auth_service::{STAFF, authorize};
-use crate::service::email_service::EmailNotifier;
+use super::session::authorize;
+use crate::service::auth_service::STAFF;
+use crate::service::email_service::{self, EmailNotifier};
 use crate::utils::error::ApplicationError;
 
 pub(super) fn list_notifications(
@@ -10,8 +11,7 @@ pub(super) fn list_notifications(
     email_notifier: &EmailNotifier,
 ) -> Result<String, ApplicationError> {
     authorize(request, database, STAFF)?;
-    let items: Vec<String> = database
-        .list_notifications()?
+    let items: Vec<String> = email_service::list_notifications(database)?
         .iter()
         .map(|item| item.to_json(email_notifier.global_from()))
         .collect();

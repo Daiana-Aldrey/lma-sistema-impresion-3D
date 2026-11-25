@@ -10,10 +10,12 @@ use chrono::{DateTime, Local, Utc};
 
 use crate::db::Database;
 use crate::models::agenda::{AgendaEntry, Notification};
+use crate::models::lma::Printer;
 use crate::models::scheduler::LabHours;
+use crate::service::agenda_operations;
 use crate::service::email_service::EmailNotifier;
-use crate::slicer::gcode_info::estimated_minutes;
-use crate::slicer::stl_file::FileKey;
+use crate::slicer::gcode_info::read_gcode;
+use crate::models::print_file::FileKey;
 use crate::utils::error::ApplicationError;
 use crate::utils::logger::log_info;
 
@@ -33,7 +35,7 @@ fn locked<T>(operation: impl FnOnce() -> Result<T, ApplicationError>) -> Result<
 }
 
 fn replan(database: &Database) -> Result<(), ApplicationError> {
-    let created = database.plan_suggestions(lab_now(), &LabHours::standard())?;
+    let created = agenda_operations::plan_suggestions(database, lab_now(), &LabHours::standard())?;
     if created > 0 {
         log_info(&format!("{} new agenda suggestion(s)", created));
     }
@@ -88,7 +90,7 @@ pub fn start_due(database: &Database, email_notifier: &EmailNotifier) -> Result<
 }
 
 fn start_due_entries(database: &Database) -> Result<Vec<Notification>, ApplicationError> {
-    database.start_due_entries(lab_now())
+    agenda_operations::start_due_entries(database, lab_now())
 }
 
 pub fn approve_request(
@@ -97,20 +99,20 @@ pub fn approve_request(
     approved_by_user_id: Option<i64>,
 ) -> Result<(), ApplicationError> {
     locked(|| {
-        database.approve_request(print_request_id, approved_by_user_id)?;
+        agenda_operations::approve(database, print_request_id, approved_by_user_id)?;
         replan(database)
     })
 }
 
 pub fn upload_gcode(database: &Database, key: FileKey, gcode: &str) -> Result<(), ApplicationError> {
     locked(|| {
-        database.replace_gcode(key, gcode, estimated_minutes(gcode))?;
+        agenda_operations::replace_gcode(database, key, &read_gcode(gcode))?;
         replan(database)
     })
 }
 
 pub fn confirm(database: &Database, id: i64) -> Result<(), ApplicationError> {
-    locked(|| database.confirm_entry(id))
+    locked(|| agenda_operations::confirm_entry(database, id))
 }
 
 pub fn start(
@@ -118,7 +120,7 @@ pub fn start(
     id: i64,
     email_notifier: &EmailNotifier,
 ) -> Result<(), ApplicationError> {
-    let notification = locked(|| database.start_entry(id, lab_now()))?;
+    let notification = locked(|| agenda_operations::start_entry(database, id, lab_now()))?;
     notify(notification, email_notifier);
     Ok(())
 }
@@ -132,7 +134,7 @@ pub fn finish(
     email_notifier: &EmailNotifier,
 ) -> Result<(), ApplicationError> {
     let notification = locked(|| {
-        let notification = database.finish_entry(id, succeeded, notes, lab_now())?;
+        let notification = agenda_operations::finish_entry(database, id, succeeded, notes, lab_now())?;
         if !succeeded {
             replan(database)?;
         }
@@ -147,7 +149,7 @@ pub fn cancel(
     id: i64,
     email_notifier: &EmailNotifier,
 ) -> Result<(), ApplicationError> {
-    let notification = locked(|| database.cancel_entry(id))?;
+    let notification = locked(|| agenda_operations::cancel_entry(database, id))?;
     notify(notification, email_notifier);
     Ok(())
 }
@@ -168,7 +170,15 @@ pub fn move_entry(
     if !allow_outside_hours && !LabHours::standard().allows_start(start) {
         return Err(ApplicationError::Conflict(OUTSIDE_LAB_HOURS.to_string()));
     }
-    locked(|| database.move_entry(id, printer_id, start))
+    locked(|| agenda_operations::relocate_entry(database, id, printer_id, start))
+}
+
+pub fn printers(database: &Database) -> Result<Vec<Printer>, ApplicationError> {
+    database.list_printers()
+}
+
+pub fn entry(database: &Database, id: i64) -> Result<AgendaEntry, ApplicationError> {
+    database.get_agenda_entry(id)
 }
 
 pub fn create_printer(
@@ -185,14 +195,14 @@ pub fn create_printer(
 
 pub fn set_printer_status(database: &Database, printer_id: i64, status: &str) -> Result<(), ApplicationError> {
     locked(|| {
-        database.set_printer_status(printer_id, status)?;
+        agenda_operations::change_printer_status(database, printer_id, status)?;
         replan(database)
     })
 }
 
 pub fn deactivate_printer(database: &Database, printer_id: i64) -> Result<(), ApplicationError> {
     locked(|| {
-        database.deactivate_printer(printer_id)?;
+        agenda_operations::retire_printer(database, printer_id)?;
         replan(database)
     })
 }

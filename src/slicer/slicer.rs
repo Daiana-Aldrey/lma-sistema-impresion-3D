@@ -1,47 +1,10 @@
-use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
-use std::sync::Arc;
-use std::sync::mpsc::{self, Sender};
-use std::thread;
 
-use crate::config::lookup_env;
-use crate::db::Database;
-use crate::slicer::stl_file::FileKey;
-use crate::utils::{log_error, log_info};
-
-pub struct SlicerConfig {
-    pub program: String,
-    pub profile_path: String,
-}
-
-impl SlicerConfig {
-    pub fn load_from_dotenv(dotenv: &HashMap<String, String>) -> Self {
-        Self::from_lookup(|name| lookup_env(dotenv, name))
-    }
-
-    fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
-        let program = get("SLICER_PROGRAM").unwrap_or_else(|| "prusa-slicer".to_string());
-        let profile_path =
-            get("SLICER_PROFILE").unwrap_or_else(|| "slicer/config.ini".to_string());
-        SlicerConfig {
-            program,
-            profile_path,
-        }
-    }
-}
-
-/// Los parámetros de la solicitud que pisan al perfil al laminar: el ajuste del operador
-/// o, si no hay, lo que pidió el solicitante. `None` deja el valor del perfil.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct SlicingParameters {
-    pub layer_height: Option<f64>,
-    pub infill_percent: Option<i64>,
-    pub infill_pattern: Option<String>,
-    pub supports: Option<bool>,
-}
+use crate::config::SlicerConfig;
+use crate::models::print_file::{FileKey, SlicingParameters};
 
 impl SlicingParameters {
     /// Las opciones de PrusaSlicer. Van después de `--load` para pisar las del perfil.
@@ -127,64 +90,6 @@ fn slice_in_dir(
 
     fs::read_to_string(&gcode_path)
         .map_err(|err| format!("no se encontró el G-code generado: {}", err))
-}
-
-pub fn start_worker(config: SlicerConfig, database: Arc<Database>) -> Sender<FileKey> {
-    let (sender, receiver) = mpsc::channel::<FileKey>();
-
-    thread::spawn(move || {
-        while let Ok(file) = receiver.recv() {
-            process_file(&config, &database, file);
-        }
-    });
-
-    sender
-}
-
-/// Lamina con los parámetros vigentes al momento de procesar el archivo: si el operador
-/// los cambió mientras esperaba en la cola, ya se usan los nuevos.
-pub fn process_file(config: &SlicerConfig, database: &Database, file: FileKey) {
-    let model_and_parameters = database.model_location(file).and_then(|model_path| {
-        let parameters = database.get_slicing_parameters(file.print_request_id)?;
-        Ok(model_path.zip(parameters))
-    });
-    let (model_path, parameters) = match model_and_parameters {
-        Ok(Some(found)) => found,
-        Ok(None) => {
-            log_error(&format!(
-                "File {} does not exist, nothing to slice",
-                file
-            ));
-            return;
-        }
-        Err(err) => {
-            log_error(&format!("Could not read file {}: {}", file, err));
-            return;
-        }
-    };
-
-    log_info(&format!("Slicing file {}...", file));
-
-    let saved = match slice(config, file, &model_path, &parameters) {
-        Ok(gcode) => {
-            log_info(&format!("File {} sliced", file));
-            database.save_gcode(file, &gcode)
-        }
-        Err(message) => {
-            log_error(&format!(
-                "File {} could not be sliced: {}",
-                file, message
-            ));
-            database.save_slicing_error(file, &message)
-        }
-    };
-
-    if let Err(err) = saved {
-        log_error(&format!(
-            "Could not save the slicing result of file {}: {}",
-            file, err
-        ));
-    }
 }
 
 #[cfg(test)]

@@ -5,7 +5,4 @@
 #[allow(clippy::module_inception)]
 pub mod slicer;
 pub mod gcode_info;
-pub mod stl_file;
 pub mod stl_validation;
-
-pub use crate::slicer::slicer::{SlicerConfig, start_worker};

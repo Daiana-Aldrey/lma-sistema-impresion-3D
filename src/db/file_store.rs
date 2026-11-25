@@ -2,7 +2,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use crate::slicer::stl_file::{FileKey, model_format};
+use crate::models::print_file::{FileKey, model_format};
 
 /// La carpeta donde se guardan los modelos y los G-code. La base guarda las rutas
 /// relativas a esta carpeta, así se puede montar en otro lugar sin tocar la base.

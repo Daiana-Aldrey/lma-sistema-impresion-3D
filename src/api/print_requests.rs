@@ -4,11 +4,10 @@ use crate::db::Database;
 use crate::models::print_request::{ NewPrintRequest, UpdatedParameters, print_requests_to_json};
 use crate::server::http::{Request, json_response, parse_form};
 use crate::server::multipart::parse_multipart;
-use crate::service::agenda_service;
+use crate::service::{agenda_service, print_requests_service};
 use crate::service::email_service::EmailNotifier;
-use crate::slicer::stl_file::FileKey;
+use crate::models::print_file::FileKey;
 use crate::utils::error::ApplicationError;
-use crate::utils::logger::{log_error, log_info};
 
 pub(super) const PRINT_REQUEST_PREFIX: &str = "/api/v1/print-requests/";
 
@@ -22,19 +21,11 @@ pub(super) fn create_print_requests(
         .map_err(|_| ApplicationError::BadRequest("el cuerpo no es UTF-8".into()))?;
     let form = parse_form(text);
     let new_request = NewPrintRequest::from_form(&form)?;
-    let created = database.create_empty_print_request(&new_request)?;
-
-    log_info(&format!(
-        "Email queued for {}: Recibimos tu solicitud {}",
-        created.email,
-        created.ticket()
-    ));
-    email_notifier.wake();
-
+    let created = print_requests_service::create_request(database, email_notifier, &new_request)?;
     Ok(json_response(201, &created.to_json_with_files(&[], &[])))
 }
 pub(super) fn list_print_requests(database: &Database) -> Result<String, ApplicationError> {
-    let items = database.list_print_requests_with_files()?;
+    let items = print_requests_service::list_requests(database)?;
     Ok(json_response(200, &print_requests_to_json(&items)))
 }
 
@@ -60,19 +51,8 @@ pub(super) fn update_print_parameters(
     let id = request_id_from_path(&request.path, "/parameters")?;
     let form = parse_form(std::str::from_utf8(&request.body).unwrap_or(""));
     let updated = UpdatedParameters::from_form(&form)?;
-    let to_slice = database.update_print_parameters(id, &updated)?;
-    queue_for_slicing(slicer_queue, to_slice);
+    print_requests_service::update_parameters(database, slicer_queue, id, &updated)?;
     Ok(json_response(200, &format!("{{\"updated\":{}}}", updated.to_json())))
-}
-
-/// Si el slicer no corre, los archivos quedan en 'pending' y se laminan al reiniciar.
-fn queue_for_slicing(slicer_queue: &Sender<FileKey>, files: impl IntoIterator<Item = FileKey>) {
-    for file in files {
-        if slicer_queue.send(file).is_err() {
-            log_error("The slicer is not running; the files will be sliced on the next restart");
-            break;
-        }
-    }
 }
 
 /// Lee "/api/v1/print-requests/{id}{sufijo}".

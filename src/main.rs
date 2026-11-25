@@ -11,11 +11,10 @@ mod protocol;
 
 use std::sync::Arc;
 
-use config::{AuthConfig, EmailConfig, ServerConfiguration};
+use config::{AuthConfig, EmailConfig, ServerConfiguration, SlicerConfig};
 use db::Database;
 use server::Server;
-use service::{agenda_service, auth_service, email_service};
-use slicer::SlicerConfig;
+use service::{agenda_service, auth_service, email_service, slicing_service};
 use utils::{log_error, log_info, ApplicationError, LogLevel, Logger};
 
 /// Cada cuánto se revisa si hay turnos confirmados que ya tienen que empezar.
@@ -51,7 +50,7 @@ fn main() -> Result<(), ApplicationError> {
     })?;
 
     let slicer_config = SlicerConfig::load_from_dotenv(&dotenv);
-    let slicer_queue = slicer::start_worker(slicer_config, Arc::clone(&database));
+    let slicer_queue = slicing_service::start_worker(slicer_config, Arc::clone(&database));
     let email_config = EmailConfig::load_from_dotenv(&dotenv);
     let email_notifier = email_service::start_worker(email_config, Arc::clone(&database));
 

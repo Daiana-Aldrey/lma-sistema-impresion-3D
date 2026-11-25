@@ -1,8 +1,4 @@
-use crate::utils::ApplicationError;
-use crate::server::http::json_escape;
-use crate::slicer::stl_validation::{ModelFormat, validate_stl as deep_validate_stl};
-
-const MAX_STL_BYTES: usize = 50 * 1024 * 1024;
+use crate::utils::json::json_escape;
 
 /// Identifica un archivo: la solicitud y el número de archivo dentro de ella.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,10 +59,46 @@ impl StlFile {
     }
 }
 
-pub fn validate_stl(file_name: &str, bytes: &[u8]) -> Result<(), ApplicationError> {
-    deep_validate_stl(file_name, bytes, MAX_STL_BYTES)
-        .map(|_| ())
-        .map_err(|error| ApplicationError::BadRequest(error.to_string()))
+/// Formato de un modelo subido, determinado por la extensión del archivo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelFormat {
+    Stl,
+    Obj,
+}
+
+impl ModelFormat {
+    /// Extensión del archivo sin el punto, tal como se usa en disco y en las descargas.
+    pub fn extension(self) -> &'static str {
+        match self {
+            ModelFormat::Stl => "stl",
+            ModelFormat::Obj => "obj",
+        }
+    }
+
+    pub fn from_file_name(file_name: &str) -> Option<Self> {
+        let (_, extension) = file_name.rsplit_once('.')?;
+        [ModelFormat::Stl, ModelFormat::Obj]
+            .into_iter()
+            .find(|format| extension.eq_ignore_ascii_case(format.extension()))
+    }
+}
+
+/// Un G-code con lo que se leyó de sus comentarios: la duración estimada y el filamento.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Gcode {
+    pub text: String,
+    pub estimated_minutes: Option<f64>,
+    pub filament_mm: Option<f64>,
+}
+
+/// Los parámetros de la solicitud que pisan al perfil al laminar: el ajuste del operador
+/// o, si no hay, lo que pidió el solicitante. `None` deja el valor del perfil.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SlicingParameters {
+    pub layer_height: Option<f64>,
+    pub infill_percent: Option<i64>,
+    pub infill_pattern: Option<String>,
+    pub supports: Option<bool>,
 }
 
 pub fn gcode_file_name(stl_file_name: &str) -> String {
@@ -109,48 +141,6 @@ fn download_file_name(file_name: &str, extension: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_validate_stl() {
-        let valid_stl = b"solid tetrahedro\n\
-            facet normal 0 0 -1\n\
-            outer loop\n\
-                vertex 0 0 0\n\
-                vertex 1 0 0\n\
-                vertex 0 1 0\n\
-            endloop\n\
-            endfacet\n\
-            facet normal 0 -1 0\n\
-            outer loop\n\
-                vertex 0 0 0\n\
-                vertex 0 0 1\n\
-                vertex 1 0 0\n\
-            endloop\n\
-            endfacet\n\
-            facet normal -1 0 0\n\
-            outer loop\n\
-                vertex 0 0 0\n\
-                vertex 0 1 0\n\
-                vertex 0 0 1\n\
-            endloop\n\
-            endfacet\n\
-            facet normal 1 1 1\n\
-            outer loop\n\
-                vertex 1 0 0\n\
-                vertex 0 1 0\n\
-                vertex 0 0 1\n\
-            endloop\n\
-            endfacet\n\
-            endsolid tetrahedro\n";
-
-        assert!(validate_stl("pieza.stl", valid_stl).is_ok());
-        assert!(validate_stl("PIEZA.STL", valid_stl).is_ok());
-        assert!(validate_stl("pieza.obj", b"v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nf 1 2 3\nf 1 2 4\n").is_ok());
-        assert!(validate_stl("pieza.obj", valid_stl).is_err());
-        assert!(validate_stl("pieza.txt", valid_stl).is_err());
-        assert!(validate_stl("pieza.stl", b"").is_err());
-        assert!(validate_stl("", valid_stl).is_err());
-    }
 
     #[test]
     fn test_gcode_file_name() {

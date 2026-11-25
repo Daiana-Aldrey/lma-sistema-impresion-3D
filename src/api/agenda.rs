@@ -35,7 +35,7 @@ pub fn handle_agenda_request(
 
     match (request.method.as_str(), segments.as_slice()) {
         ("GET", ["printers"]) => {
-            let printers = database.list_printers()?;
+            let printers = agenda_service::printers(database)?;
             Ok(json_response(200, &printers_json(&printers)))
         }
         ("POST", ["printers"]) => create_printer(&form, database),
@@ -143,7 +143,7 @@ fn date_range(query: &HashMap<String, String>) -> Result<(String, String), Appli
 }
 
 fn entry_response(database: &Database, id: i64) -> Result<String, ApplicationError> {
-    Ok(json_response(200, &database.get_agenda_entry(id)?.to_json()))
+    Ok(json_response(200, &agenda_service::entry(database, id)?.to_json()))
 }
 
 fn parse_id(text: &str) -> Result<i64, ApplicationError> {
@@ -166,10 +166,12 @@ fn message_response(message: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::service::agenda_operations;
     use super::*;
+    use crate::slicer::gcode_info::read_gcode;
     use crate::db::test_support::{test_database, unknown_parameters};
     use crate::models::print_request::{NewPrintFile, NewPrintRequest};
-    use crate::slicer::stl_file::FileKey;
+    use crate::models::print_file::FileKey;
 
     fn send(database: &Database, method: &str, path: &str, body: &str) -> String {
         let raw = format!("{method} {path} HTTP/1.1\r\nHost: test\r\n\r\n{body}");
@@ -245,7 +247,7 @@ mod tests {
         assert!(entries.iter().all(|entry| !entry.confirmed && entry.result.is_none()));
         // Las dos copias van en paralelo, una en cada impresora.
         assert_ne!(entries[0].printer_id, entries[1].printer_id);
-        assert!(entries[0].code.ends_with("-01"));
+        assert!(entries[0].code().ends_with("-01"));
 
         assert!(matches!(
             agenda_service::approve_request(&database, id, None),
@@ -266,7 +268,7 @@ mod tests {
 
         // Con el automático alcanza: el operador no está obligado a subir el suyo.
         let file = FileKey { print_request_id: id, file_number: 1 };
-        database.save_gcode(file, ";TIME:3600\nG28\n").unwrap();
+        agenda_operations::save_sliced_gcode(&database, file, &read_gcode(";TIME:3600\nG28\n")).unwrap();
         let entry = agenda_service::agenda(&database, "2000-01-01T00:00", "2100-01-01T00:00", &EmailNotifier::noop()).unwrap()[0].id;
         let confirmed = send(&database, "POST", &format!("/api/v1/agenda/{entry}/confirm"), "");
         assert!(confirmed.contains("\"confirmed\":true"), "{confirmed}");
@@ -309,7 +311,7 @@ mod tests {
         assert_eq!(all(&database)[0].duration_minutes(), 120);
 
         let file = FileKey { print_request_id: id, file_number: 1 };
-        database.save_gcode(file, ";TIME:1800\nG28\n").unwrap();
+        agenda_operations::save_sliced_gcode(&database, file, &read_gcode(";TIME:1800\nG28\n")).unwrap();
         let entries = agenda_service::agenda(&database, "2000-01-01T00:00", "2100-01-01T00:00", &EmailNotifier::noop()).unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].duration_minutes(), 90);
@@ -319,7 +321,7 @@ mod tests {
     fn confirmed_entries_start_on_time_when_the_printer_is_free() {
         let database = test_database();
         let id = create_request(&database, 2);
-        database.save_gcode(FileKey { print_request_id: id, file_number: 1 }, ";TIME:3600\n").unwrap();
+        agenda_operations::save_sliced_gcode(&database, FileKey { print_request_id: id, file_number: 1 }, &read_gcode(";TIME:3600\n")).unwrap();
         agenda_service::approve_request(&database, id, None).unwrap();
         let entries = database.list_agenda("2000-01-01T00:00", "2100-01-01T00:00").unwrap();
         let (first, second) = (entries[0].id, entries[1].id);
@@ -334,12 +336,12 @@ mod tests {
 
         // Antes de la hora no arranca nada.
         let before = parse_agenda_date_time("2030-01-07T12:59").unwrap();
-        assert!(database.start_due_entries(before).unwrap().is_empty());
+        assert!(agenda_operations::start_due_entries(&database, before).unwrap().is_empty());
         assert_eq!(piece_status(first), "programada");
 
         // A las 16:00 ya vencieron las dos, pero la impresora es una sola: arranca la primera.
         let late = parse_agenda_date_time("2030-01-07T16:00").unwrap();
-        assert_eq!(database.start_due_entries(late).unwrap().len(), 1);
+        assert_eq!(agenda_operations::start_due_entries(&database, late).unwrap().len(), 1);
         assert_eq!((piece_status(first).as_str(), piece_status(second).as_str()), ("en_ejecucion", "programada"));
         assert_eq!(request_status(&database, id), "en_ejecucion");
 
@@ -349,7 +351,7 @@ mod tests {
 
         // Cuando la primera termina, la segunda arranca sola en la próxima revisión.
         send(&database, "POST", &format!("/api/v1/agenda/{first}/finish"), "");
-        assert!(database.start_due_entries(late).unwrap().is_empty()); // sin mail nuevo
+        assert!(agenda_operations::start_due_entries(&database, late).unwrap().is_empty()); // sin mail nuevo
         assert_eq!(piece_status(second), "en_ejecucion");
         assert_eq!(notifications(&database, id), vec!["recibida", "inicio"]);
     }

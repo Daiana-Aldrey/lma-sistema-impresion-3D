@@ -15,7 +15,8 @@ use lettre::{Message, SmtpTransport, Transport};
 
 use crate::config::{EmailConfig, LAB_EMAIL_FROM, SmtpTlsMode};
 use crate::db::Database;
-use crate::models::agenda::PendingNotification;
+use crate::models::agenda::{EmailSenderMode, NotificationRecord, PendingNotification};
+use crate::utils::error::ApplicationError;
 use crate::utils::{log_error, log_info};
 
 const RETRY_INTERVAL: Duration = Duration::from_secs(60);
@@ -483,12 +484,26 @@ fn decode_base64_utf8(input: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+pub fn list_notifications(database: &Database) -> Result<Vec<NotificationRecord>, ApplicationError> {
+    database.list_notifications()
+}
+
+pub fn sender_mode(database: &Database) -> Result<EmailSenderMode, ApplicationError> {
+    database.email_sender_mode()
+}
+
+pub fn set_sender_mode(database: &Database, mode: EmailSenderMode) -> Result<(), ApplicationError> {
+    database.set_email_sender_mode(mode)
+}
+
 #[cfg(test)]
 mod tests {
+    use crate::service::agenda_operations;
     use super::*;
+    use crate::slicer::gcode_info::read_gcode;
     use crate::db::test_support::{test_database, unknown_parameters};
     use crate::models::print_request::{NewPrintFile, NewPrintRequest};
-    use crate::slicer::stl_file::FileKey;
+    use crate::models::print_file::FileKey;
 
     fn sample_notification(email: &str) -> PendingNotification {
         PendingNotification {
@@ -575,28 +590,23 @@ mod tests {
         assert!(database.pending_notifications().unwrap().is_empty());
 
         // Avanzamos hasta inicio y finalización para comprobar las tres instancias.
-        database.approve_request(request.id, None).unwrap();
-        database
-            .save_gcode(
-                FileKey {
+        agenda_operations::approve(&database, request.id, None).unwrap();
+        agenda_operations::save_sliced_gcode(&database, FileKey {
                     print_request_id: request.id,
                     file_number: 1,
-                },
-                ";TIME:600\nG28\n",
-            )
+                }, &read_gcode(";TIME:600\nG28\n"))
             .unwrap();
         let mut scheduler_now = chrono::Utc::now();
         scheduler_now += chrono::Duration::days(1);
-        database
-            .plan_suggestions(scheduler_now, &crate::models::scheduler::LabHours::standard())
+        agenda_operations::plan_suggestions(&database, scheduler_now, &crate::models::scheduler::LabHours::standard())
             .unwrap();
         let entry_id = database
             .list_agenda("2000-01-01T00:00", "2100-01-01T00:00")
             .unwrap()[0]
             .id;
-        database.confirm_entry(entry_id).unwrap();
-        database.start_entry(entry_id, chrono::Utc::now()).unwrap();
-        database.finish_entry(entry_id, true, None, chrono::Utc::now()).unwrap();
+        agenda_operations::confirm_entry(&database, entry_id).unwrap();
+        agenda_operations::start_entry(&database, entry_id, chrono::Utc::now()).unwrap();
+        agenda_operations::finish_entry(&database, entry_id, true, None, chrono::Utc::now()).unwrap();
 
         let mut remaining_kinds = Vec::new();
         process_pending(&database, |item| {

@@ -4,7 +4,8 @@
 use sqlx::SqliteConnection;
 
 use super::Database;
-use crate::models::agenda::{EmailSenderMode, NotificationRecord, PendingNotification};
+use super::database::Transaction;
+use crate::models::agenda::{EmailSenderMode, NewNotification, NotificationRecord, PendingNotification};
 use crate::models::print_request::ticket_code;
 use crate::utils::error::ApplicationError;
 
@@ -48,27 +49,42 @@ pub(super) async fn insert_notification(
     Ok(())
 }
 
-/// Si el modo activo es por operador y la solicitud fue aprobada por un usuario, devuelve
-/// su email para usarlo como remitente; si no, devuelve `None` (usa el global).
-pub(super) async fn resolve_operator_sender_email(
-    connection: &mut SqliteConnection,
-    approved_by_user_id: Option<i64>,
-) -> Result<Option<String>, sqlx::Error> {
-    let (mode,): (String,) =
-        sqlx::query_as("SELECT sender_mode FROM email_settings WHERE id = 1")
-            .fetch_one(&mut *connection)
-            .await?;
-    if EmailSenderMode::parse(&mode) != Some(EmailSenderMode::Operator) {
-        return Ok(None);
+impl Transaction<'_> {
+    pub fn email_sender_mode(&mut self) -> Result<EmailSenderMode, ApplicationError> {
+        let (mode,): (String,) = self.runtime.block_on(
+            sqlx::query_as("SELECT sender_mode FROM email_settings WHERE id = 1").fetch_one(&mut *self.connection),
+        )?;
+        parse_sender_mode(&mode)
     }
-    let Some(user_id) = approved_by_user_id else {
-        return Ok(None);
-    };
-    let row: Option<(String,)> = sqlx::query_as("SELECT email FROM users WHERE id = ?")
-        .bind(user_id)
-        .fetch_optional(&mut *connection)
-        .await?;
-    Ok(row.map(|(email,)| email))
+
+    pub fn user_email(&mut self, user_id: i64) -> Result<Option<String>, ApplicationError> {
+        let row: Option<(String,)> = self.runtime.block_on(
+            sqlx::query_as("SELECT email FROM users WHERE id = ?")
+                .bind(user_id)
+                .fetch_optional(&mut *self.connection),
+        )?;
+        Ok(row.map(|(email,)| email))
+    }
+
+    /// Guarda el mail si todavía no había uno del mismo tipo para esa solicitud.
+    pub fn insert_notification(&mut self, notification: &NewNotification) -> Result<(), ApplicationError> {
+        self.runtime.block_on(insert_notification(
+            &mut self.connection,
+            notification.print_request_id,
+            notification.kind,
+            notification.sender_email.as_deref(),
+            &notification.email,
+            &notification.subject,
+            &notification.body,
+        ))?;
+        Ok(())
+    }
+}
+
+fn parse_sender_mode(mode: &str) -> Result<EmailSenderMode, ApplicationError> {
+    EmailSenderMode::parse(mode).ok_or_else(|| {
+        ApplicationError::InternalServerError(format!("invalid email_settings.sender_mode: {}", mode))
+    })
 }
 
 impl Database {
@@ -77,12 +93,7 @@ impl Database {
             sqlx::query_as("SELECT sender_mode FROM email_settings WHERE id = 1")
                 .fetch_one(&self.pool),
         )?;
-        EmailSenderMode::parse(&mode).ok_or_else(|| {
-            ApplicationError::InternalServerError(format!(
-                "invalid email_settings.sender_mode: {}",
-                mode
-            ))
-        })
+        parse_sender_mode(&mode)
     }
 
     pub fn set_email_sender_mode(&self, mode: EmailSenderMode) -> Result<(), ApplicationError> {

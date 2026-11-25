@@ -168,11 +168,14 @@ impl Database {
 
 #[cfg(test)]
 mod tests {
+    use crate::service::agenda_operations;
     use super::*;
+    use crate::slicer::gcode_info::read_gcode;
+    use crate::models::print_file::Gcode;
     use crate::db::test_support::{test_database, unknown_parameters};
     use crate::models::print_request::{NewPrintFile, NewPrintRequest};
     use crate::models::scheduler::LabHours;
-    use crate::slicer::stl_file::FileKey;
+    use crate::models::print_file::FileKey;
 
     const FROM: &str = "2000-01-01T00:00";
     const TO: &str = "2100-01-01T00:00";
@@ -199,20 +202,20 @@ mod tests {
         if let Some(mm) = filament_mm {
             gcode.push_str(&format!("; filament used [mm] = {mm}\n"));
         }
-        database.save_gcode(FileKey { print_request_id: request.id, file_number: 1 }, &gcode).unwrap();
-        database.approve_request(request.id, None).unwrap();
+        agenda_operations::save_sliced_gcode(database, FileKey { print_request_id: request.id, file_number: 1 }, &read_gcode(&gcode)).unwrap();
+        agenda_operations::approve(database, request.id, None).unwrap();
         request.id
     }
 
     /// Planifica, confirma y arranca todo lo pendiente en el lunes a las 13. Devuelve los
     /// ids de los turnos.
     fn start_everything(database: &Database) -> Vec<i64> {
-        database.plan_suggestions(monday(13, 0), &LabHours::standard()).unwrap();
+        agenda_operations::plan_suggestions(database, monday(13, 0), &LabHours::standard()).unwrap();
         let ids: Vec<i64> = database.list_agenda(FROM, TO).unwrap().iter().map(|entry| entry.id).collect();
         for id in &ids {
-            database.confirm_entry(*id).unwrap();
+            agenda_operations::confirm_entry(database, *id).unwrap();
         }
-        database.start_due_entries(monday(13, 0)).unwrap();
+        agenda_operations::start_due_entries(database, monday(13, 0)).unwrap();
         ids
     }
 
@@ -236,7 +239,7 @@ mod tests {
         let request = approved_request(&database, "ana@fi.uba.ar", 60, Some(2500));
         let ids = start_everything(&database);
 
-        database.finish_entry(ids[0], true, None, monday(15, 10)).unwrap();
+        agenda_operations::finish_entry(&database, ids[0], true, None, monday(15, 10)).unwrap();
 
         let run = &runs(&database)[0];
         assert_eq!(run.print_request_id, request);
@@ -258,7 +261,7 @@ mod tests {
         approved_request(&database, "ana@fi.uba.ar", 60, None);
         let ids = start_everything(&database);
 
-        database.finish_entry(ids[0], false, Some("  se despegó a la mitad  "), monday(14, 0)).unwrap();
+        agenda_operations::finish_entry(&database, ids[0], false, Some("  se despegó a la mitad  "), monday(14, 0)).unwrap();
 
         let run = &runs(&database)[0];
         assert!(!run.succeeded);
@@ -272,11 +275,11 @@ mod tests {
         approved_request(&database, "ana@fi.uba.ar", 60, None);
         let ids = start_everything(&database);
 
-        let error = database.finish_entry(ids[0], false, Some(&"a".repeat(501)), monday(14, 0)).unwrap_err();
+        let error = agenda_operations::finish_entry(&database, ids[0], false, Some(&"a".repeat(501)), monday(14, 0)).unwrap_err();
 
         assert!(matches!(error, ApplicationError::BadRequest(_)));
         assert!(runs(&database).is_empty());
-        assert!(database.finish_entry(ids[0], false, None, monday(14, 0)).is_ok());
+        assert!(agenda_operations::finish_entry(&database, ids[0], false, None, monday(14, 0)).is_ok());
     }
 
     #[test]
@@ -286,7 +289,7 @@ mod tests {
         let ids = start_everything(&database);
 
         // un reloj atrasado: "ahora" es antes del comienzo
-        database.finish_entry(ids[0], true, None, monday(9, 0)).unwrap();
+        agenda_operations::finish_entry(&database, ids[0], true, None, monday(9, 0)).unwrap();
 
         let run = &runs(&database)[0];
         assert_eq!(run.finished_at, run.started_at);
@@ -298,19 +301,19 @@ mod tests {
         let database = test_database();
         approved_request(&database, "ana@fi.uba.ar", 60, None);
         let ids = start_everything(&database);
-        database.finish_entry(ids[0], false, None, monday(14, 0)).unwrap();
+        agenda_operations::finish_entry(&database, ids[0], false, None, monday(14, 0)).unwrap();
 
         // la pieza vuelve a la agenda: se sugiere, se confirma y se imprime otra vez
-        database.plan_suggestions(monday(14, 30), &LabHours::standard()).unwrap();
+        agenda_operations::plan_suggestions(&database, monday(14, 30), &LabHours::standard()).unwrap();
         let retry = database
             .list_agenda(FROM, TO)
             .unwrap()
             .into_iter()
             .find(|entry| entry.result.is_none())
             .unwrap();
-        database.confirm_entry(retry.id).unwrap();
-        database.start_entry(retry.id, monday(15, 0)).unwrap();
-        database.finish_entry(retry.id, true, None, monday(16, 0)).unwrap();
+        agenda_operations::confirm_entry(&database, retry.id).unwrap();
+        agenda_operations::start_entry(&database, retry.id, monday(15, 0)).unwrap();
+        agenda_operations::finish_entry(&database, retry.id, true, None, monday(16, 0)).unwrap();
 
         let all = runs(&database);
         assert_eq!(all.len(), 2);
@@ -323,10 +326,10 @@ mod tests {
     fn cancelled_attempts_are_not_runs() {
         let database = test_database();
         approved_request(&database, "ana@fi.uba.ar", 60, None);
-        database.plan_suggestions(monday(13, 0), &LabHours::standard()).unwrap();
+        agenda_operations::plan_suggestions(&database, monday(13, 0), &LabHours::standard()).unwrap();
         let id = database.list_agenda(FROM, TO).unwrap()[0].id;
 
-        database.cancel_entry(id).unwrap();
+        agenda_operations::cancel_entry(&database, id).unwrap();
 
         assert!(runs(&database).is_empty());
     }
@@ -336,7 +339,7 @@ mod tests {
         let database = test_database();
         approved_request(&database, "ana@fi.uba.ar", 60, None);
         let ids = start_everything(&database);
-        database.finish_entry(ids[0], true, None, monday(15, 0)).unwrap();
+        agenda_operations::finish_entry(&database, ids[0], true, None, monday(15, 0)).unwrap();
 
         let day = |from: &str, to: &str| database.list_print_runs(from, to).unwrap().len();
 
@@ -352,15 +355,10 @@ mod tests {
         let database = test_database();
         let request = approved_request(&database, "ana@fi.uba.ar", 60, Some(1000));
         let ids = start_everything(&database);
-        database.finish_entry(ids[0], false, None, monday(14, 0)).unwrap();
+        agenda_operations::finish_entry(&database, ids[0], false, None, monday(14, 0)).unwrap();
 
         // el operador sube otro G-code después de la falla
-        database
-            .replace_gcode(
-                FileKey { print_request_id: request, file_number: 1 },
-                "; filament used [mm] = 9999\n",
-                Some(30.0),
-            )
+        agenda_operations::replace_gcode(&database, FileKey { print_request_id: request, file_number: 1 }, &Gcode { estimated_minutes: Some(30.0), ..read_gcode("; filament used [mm] = 9999\n") })
             .unwrap();
 
         assert_eq!(runs(&database)[0].filament_mm, Some(1000.0));
@@ -371,11 +369,10 @@ mod tests {
         let database = test_database();
         let request = approved_request(&database, "ana@fi.uba.ar", 60, Some(1000));
 
-        database
-            .replace_gcode(FileKey { print_request_id: request, file_number: 1 }, ";TIME:600\n", Some(10.0))
+        agenda_operations::replace_gcode(&database, FileKey { print_request_id: request, file_number: 1 }, &Gcode { estimated_minutes: Some(10.0), ..read_gcode(";TIME:600\n") })
             .unwrap();
         let ids = start_everything(&database);
-        database.finish_entry(ids[0], true, None, monday(14, 0)).unwrap();
+        agenda_operations::finish_entry(&database, ids[0], true, None, monday(14, 0)).unwrap();
 
         assert_eq!(runs(&database)[0].filament_mm, None);
     }
@@ -385,7 +382,7 @@ mod tests {
         let database = test_database();
         let request = approved_request(&database, "ana@fi.uba.ar", 60, None);
         let ids = start_everything(&database);
-        database.finish_entry(ids[0], true, None, monday(14, 0)).unwrap();
+        agenda_operations::finish_entry(&database, ids[0], true, None, monday(14, 0)).unwrap();
         database
             .runtime
             .block_on(
@@ -404,7 +401,7 @@ mod tests {
         approved_request(&database, "ana@fi.uba.ar", 60, None);
         approved_request(&database, "beto@fi.uba.ar", 60, None);
         let ids = start_everything(&database);
-        database.finish_entry(ids[0], true, None, monday(15, 0)).unwrap();
+        agenda_operations::finish_entry(&database, ids[0], true, None, monday(15, 0)).unwrap();
         let printer = |id| database.get_agenda_entry(id).unwrap().printer_id;
         let busy = |from: &str, to: &str| database.list_busy_periods(from, to).unwrap();
 

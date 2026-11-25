@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use crate::constants::model_constants::{MAX_COPIES_PER_FILE, MAX_FILES_PER_REQUEST};
-use crate::server::http::json_escape;
-use crate::slicer::stl_file::StlFile;
+use crate::utils::json::json_escape;
+use crate::models::print_file::StlFile;
 use crate::utils::error::ApplicationError;
 
 const MAX_NAME: usize = 100;

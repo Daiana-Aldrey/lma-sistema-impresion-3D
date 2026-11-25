@@ -6,7 +6,7 @@ use crate::models::print_stats::{
     Granularity, JobCounts, PrintStats, PrinterUsage, grams_from_mm,
 };
 use crate::models::scheduler::Priority;
-use crate::server::http::json_escape;
+use crate::utils::json::json_escape;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct StatsReport {

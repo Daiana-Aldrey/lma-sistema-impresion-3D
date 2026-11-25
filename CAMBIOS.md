@@ -126,3 +126,102 @@ El front no cambió.
 Agregué tests para el `FileStore`, para comprobar que modelo y G-code quedan en disco con su ruta en la base, y para confirmar que `print_files` ya no tiene `stl` ni `gcode`.
 
 **Backup:** desde este cambio son dos cosas, `data/lma.db` y la carpeta `data/files/`.
+
+---
+
+## 3. Separación estricta de capas
+
+### Por qué
+
+En la defensa del TP no tiene que haber nada que se pueda señalar como una violación de capas. Revisé todos los `use crate::…` de cada módulo y encontré dependencias en la dirección equivocada y lógica de negocio fuera de su lugar. La regla que tomé es que las dependencias van solo hacia adentro:
+
+```
+api (HTTP)  →  service (reglas y orquestación)  →  db (datos y archivos)
+                         ↓
+                 models (dominio: no depende de ninguna capa)
+```
+
+`server` (el servidor HTTP), `protocol` (el formato de la transferencia por chunks) y `slicer` (PrusaSlicer y la validación de modelos) son infraestructura, y tampoco dependen de las capas de arriba.
+
+### Qué estaba mal y cómo quedó
+
+**1. El dominio dependía de la infraestructura.**
+- `models/`, `slicer/` y `protocol/` importaban `json_escape` desde `server::http`. Lo moví a `utils/json.rs`.
+- `FileKey`, `StlFile`, `ModelFormat`, los nombres de descarga y `SlicingParameters` vivían en `slicer/`, así que `models/` y `db/` dependían del slicer. Los moví a `models/print_file.rs`.
+- La validación del STL quedó en `slicer/stl_validation.rs` como `check_model`, porque usa la librería `stl_io`.
+
+**2. La base analizaba el G-code.** `db/` llamaba a `gcode_info` para sacar los minutos estimados y el filamento. Ahora hay un tipo de dominio `Gcode` con el texto y esos datos: el servicio lo arma con `read_gcode` y la base lo guarda tal cual.
+
+**3. El slicer orquestaba y leía configuración.**
+- El worker que toma archivos de la cola, los lamina y guarda el resultado pasó a `service/slicing_service.rs`. `slicer/` quedó solo como el que ejecuta PrusaSlicer.
+- `SlicerConfig` pasó a `config.rs`, junto con el resto de la configuración.
+
+**4. Un servicio dependía de HTTP.** `auth_service` recibía el `Request` y armaba los headers `Set-Cookie`. Ahora recibe el token de la sesión. Lo de cookies (leer la cookie, armar y borrar el header, y los atajos `authenticate`/`authorize` para la API) pasó a `api/session.rs`.
+
+**5. El protocolo de transferencia mezclaba estado y HTTP.** `TransferRegistry` recibía el `Request` y devolvía respuestas HTTP armadas.
+- Ahora trabaja con datos: `start` devuelve un `TransferStarted`, `receive_segment` un `UploadProgress` y `next_segment` el segmento.
+- `InitialHeader` ya no lee el `Request`.
+- La lógica que estaba en `api/transfers.rs` pasó a `service/transfer_service.rs`: límites de archivos y copias, validar el STL al terminar, sacar piezas si es inválido, encolar el laminado y chequear que el G-code esté listo.
+- `api/transfers.rs` solo lee los parámetros y arma las respuestas. La respuesta binaria quedó en `server::http::binary_response`.
+
+**6. La API llamaba directo a la base.** Había 13 llamadas. Ahora la API solo habla con servicios:
+- `print_requests_service`: crear, listar y ajustar parámetros de solicitudes;
+- en `auth_service`: listar, crear, editar y activar operadores (el hash de la contraseña también se hace ahí);
+- en `email_service`: los mails registrados y el modo de remitente;
+- en `agenda_service`: impresoras y turnos;
+- `health_service`: el estado de la base para el health check.
+
+La API sigue recibiendo el `Database`, pero solo para pasárselo a los servicios: no llama a ningún método suyo.
+
+**7. La base tenía lógica de negocio.** Era lo más grande:
+- `db/agenda.rs` corría el scheduler adentro de sus transacciones;
+- decidía las transiciones de estado (confirmar, arrancar, terminar y cancelar turnos, aprobar solicitudes, liberar impresoras);
+- recalculaba el estado de la solicitud y armaba los textos de los mails;
+- elegía el remitente;
+- validaba las notas.
+
+`db/print_requests.rs` decidía si se podían cambiar los parámetros y si había que volver a laminar, y armaba el mail de "recibida".
+
+Para sacar esa lógica sin perder la atomicidad, la base ahora expone una transacción: `database.begin()` devuelve una `Transaction` con operaciones de datos simples, como leer el estado de un turno, cambiar el estado de una pieza, insertar una sugerencia o guardar un mail. Las reglas pasaron a:
+- **`service/agenda_operations.rs` (nuevo):** cada operación de la agenda abre la transacción, aplica las reglas y la confirma. Están el scheduler, las transiciones de estado, el recálculo del estado de la solicitud, los textos de los mails y la elección del remitente. `agenda_service` sigue igual por fuera: toma el lock, llama a la operación, recalcula las sugerencias y avisa al worker de mails.
+- **`print_requests_service`:** el alta de la solicitud con su mail y la regla de los parámetros.
+
+`AgendaEntry` calcula su código de subticket y su prioridad en el dominio, en vez de que los arme la base al leer la fila. Los tipos que la base devuelve para que el servicio decida (`EntryState`, `WaitingPiece`, `RequestSummary`, `PieceCounts`, `NewNotification`) están en `models/agenda.rs`.
+
+### Decisiones
+
+**La transacción y el runtime.** Si una operación sale con error antes de confirmar, la transacción se descarta. sqlx necesita el contexto del runtime de tokio para devolver la conexión al pool, y descartarla fuera de ese contexto hacía `panic`. Lo encontré en los tests y lo resolví haciendo que la `Transaction` guarde el contexto del runtime: los campos de un struct se liberan en el orden en que se declaran, así que la conexión se descarta (y se deshace lo no confirmado) con el contexto todavía activo.
+
+**Tests de la agenda.** Pasaron de `db/agenda.rs` a `service/agenda_operations.rs`, porque ahora prueban reglas del servicio. Los tests de otros módulos que preparaban datos con esas funciones ahora llaman a las operaciones del servicio.
+
+**La transacción y el runtime: aclaración.** El `panic` de arriba no existía en la versión anterior ni existe ahora: apareció en el medio del reordenamiento y quedó resuelto antes de terminar.
+
+### Qué cambió y qué no en el comportamiento
+
+Este paso ordena el código; no cambia la lógica. Las reglas, los estados de turnos, piezas y solicitudes, los mensajes de error de negocio, los textos de los mails y las respuestas al front son los mismos de antes; lo que cambió es en qué capa vive cada cosa. Por eso los tests siguen verificando lo mismo: solo cambió desde dónde se llaman. El front no cambió.
+
+Hay cuatro diferencias chicas, todas en casos de error o en casos que no se dan en el uso normal:
+
+1. **Mensajes de algunos errores de la transferencia por chunks.** Antes el `TransferRegistry` armaba la respuesta de error él mismo; ahora el error pasa por el manejo común de la API. Por ejemplo, un 404 dice `"no existe Invalid Transference ID"` en lugar de `"Invalid Transference ID"`. Los códigos HTTP son los mismos (400, 403, 404 y 500).
+2. **Parámetros faltantes al iniciar una subida.** Si falta el nombre o el tamaño no es un número, ahora dice `"falta name"` o `"total_size inválido"` en lugar de `"Missing name"` o `"Invalid total_size"`. Sigue siendo un 400.
+3. **Token de la sesión al subir un archivo.** Antes, si no había cookie de sesión, también se aceptaba un campo `session_token` en el formulario. Ahora es solo la cookie, o `"public"` si no hay. El front nunca mandaba ese campo, así que en la práctica no cambia nada.
+4. **Solicitud inexistente al recalcular su estado.** Antes daba un error interno (500) y ahora da "no existe" (404). Es un caso que no puede pasar en el uso normal, porque el estado siempre se recalcula sobre una solicitud que existe.
+
+### Lo que no hice
+
+Los dos arreglos de seguridad de la transferencia siguen pendientes. Decidí no agregarlos porque esa protección no existía antes:
+- **Archivos en cualquier solicitud:** `POST /transfers/upload` acepta cualquier `print_request_id`.
+- **Solicitudes sin archivos:** si la subida falla a la mitad, la solicitud queda creada sin archivos.
+
+### Estado
+
+| Verificación | Resultado |
+|---|---|
+| Backend: build con `-Dwarnings` | sin warnings |
+| Backend: `cargo test` | 284 pasan, 0 fallan |
+| Backend: `cargo clippy` | sin avisos |
+| Tests de PrusaSlicer (`--include-ignored`) | los 7 pasan |
+| Auditoría de `use crate::…` fuera de los tests | ninguna dependencia en la dirección equivocada |
+
+También lo probé de punta a punta contra el servidor real, con una base y una carpeta temporales: crear una solicitud, subir un STL por chunks, laminarlo, aprobarla (y que la segunda aprobación dé 409), y bajar el STL y el G-code por chunks. Los archivos bajados son idénticos a los de disco y el log no tiene errores.
+

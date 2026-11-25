@@ -6,34 +6,14 @@ use std::cmp::Ordering;
 use std::io::Cursor;
 use stl_io::IndexedMesh;
 
+use crate::models::print_file::ModelFormat;
+use crate::utils::ApplicationError;
+
 const MAX_FILENAME_LENGTH: usize = 255;
+const MAX_STL_BYTES: usize = 50 * 1024 * 1024;
 const HEADER_SIZE: usize = 80;
 const TRIANGLE_COUNT_SIZE: usize = 4;
 const BYTES_PER_TRIANGLE: u64 = 50;
-
-/// Formato de un modelo subido, determinado por la extensión del archivo.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ModelFormat {
-    Stl,
-    Obj,
-}
-
-impl ModelFormat {
-    /// Extensión del archivo sin el punto, tal como se usa en disco y en las descargas.
-    pub fn extension(self) -> &'static str {
-        match self {
-            ModelFormat::Stl => "stl",
-            ModelFormat::Obj => "obj",
-        }
-    }
-
-    pub fn from_file_name(file_name: &str) -> Option<Self> {
-        let (_, extension) = file_name.rsplit_once('.')?;
-        [ModelFormat::Stl, ModelFormat::Obj]
-            .into_iter()
-            .find(|format| extension.eq_ignore_ascii_case(format.extension()))
-    }
-}
 
 /// Metadatos sobre un archivo de modelo validado. Las medidas están en mm, redondeadas a 2 decimales.
 #[derive(Debug, Clone, PartialEq)]
@@ -296,9 +276,58 @@ fn obj_bounds(bytes: &[u8]) -> Result<Bounds, StlError> {
     Ok(bounds)
 }
 
+pub fn check_model(file_name: &str, bytes: &[u8]) -> Result<(), ApplicationError> {
+    validate_stl(file_name, bytes, MAX_STL_BYTES)
+        .map(|_| ())
+        .map_err(|error| ApplicationError::BadRequest(error.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_check_model() {
+        let valid_stl = b"solid tetrahedro\n\
+            facet normal 0 0 -1\n\
+            outer loop\n\
+                vertex 0 0 0\n\
+                vertex 1 0 0\n\
+                vertex 0 1 0\n\
+            endloop\n\
+            endfacet\n\
+            facet normal 0 -1 0\n\
+            outer loop\n\
+                vertex 0 0 0\n\
+                vertex 0 0 1\n\
+                vertex 1 0 0\n\
+            endloop\n\
+            endfacet\n\
+            facet normal -1 0 0\n\
+            outer loop\n\
+                vertex 0 0 0\n\
+                vertex 0 1 0\n\
+                vertex 0 0 1\n\
+            endloop\n\
+            endfacet\n\
+            facet normal 1 1 1\n\
+            outer loop\n\
+                vertex 1 0 0\n\
+                vertex 0 1 0\n\
+                vertex 0 0 1\n\
+            endloop\n\
+            endfacet\n\
+            endsolid tetrahedro\n";
+
+        assert!(check_model("pieza.stl", valid_stl).is_ok());
+        assert!(check_model("PIEZA.STL", valid_stl).is_ok());
+        assert!(check_model("pieza.obj", b"v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nf 1 2 3\nf 1 2 4\n").is_ok());
+        assert!(check_model("pieza.obj", valid_stl).is_err());
+        assert!(check_model("pieza.txt", valid_stl).is_err());
+        assert!(check_model("pieza.stl", b"").is_err());
+        assert!(check_model("", valid_stl).is_err());
+    }
+
 
     const LIMIT: usize = 1_000_000;
 

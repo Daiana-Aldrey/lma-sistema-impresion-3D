@@ -6,7 +6,7 @@ mod print_requests;
 mod users;
 mod stats;
 
-pub use database::Database;
+pub use database::{Database, Transaction};
 
 #[cfg(test)]
 pub use database::test_support;

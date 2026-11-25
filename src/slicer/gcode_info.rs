@@ -1,5 +1,15 @@
 //! Datos que los slicers dejan escritos en comentarios dentro del G-code.
 
+use crate::models::print_file::Gcode;
+
+pub fn read_gcode(text: &str) -> Gcode {
+    Gcode {
+        text: text.to_string(),
+        estimated_minutes: estimated_minutes(text),
+        filament_mm: filament_mm(text),
+    }
+}
+
 /// La duración estimada de la impresión, en minutos, si el G-code la trae.
 ///
 /// Reconoce los formatos más comunes:
