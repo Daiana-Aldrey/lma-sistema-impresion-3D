@@ -192,7 +192,7 @@ fn RequestCard(request: PrintRequest, on_change: Callback<()>) -> impl IntoView 
             <div class="request-meta">
                 <a href=mailto>{request.email}</a>
                 " · "
-                {request.created_at}
+                {format::utc_to_utc_minus_3(&request.created_at)}
             </div>
             <p class="request-description">{request.description}</p>
             {(request.status == "pendiente").then(|| view! {

@@ -2,6 +2,8 @@
 //! Las notificaciones se guardan primero en la tabla notifications y
 //! este worker las despacha fuera de las transacciones y sin bloquear el servidor HTTP.
 
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread;
@@ -11,7 +13,7 @@ use lettre::message::{Mailbox, header::ContentType};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{Message, SmtpTransport, Transport};
 
-use crate::config::{EmailConfig, SmtpTlsMode};
+use crate::config::{EmailConfig, LAB_EMAIL_FROM, SmtpTlsMode};
 use crate::db::Database;
 use crate::models::agenda::PendingNotification;
 use crate::utils::{log_error, log_info};
@@ -36,7 +38,7 @@ impl EmailNotifier {
     pub fn noop() -> Self {
         Self {
             sender: None,
-            global_from: "examplemail@gmail.com".to_string(),
+            global_from: LAB_EMAIL_FROM.to_string(),
         }
     }
 
@@ -60,13 +62,35 @@ impl EmailNotifier {
 
 /// Inicia el hilo encargado de enviar los correos pendientes. Si `SMTP_HOST` no está
 /// configurado, devuelve un notificador inactivo y los correos solo quedan en la base.
-pub fn start_worker(config: EmailConfig, database: Arc<Database>) -> EmailNotifier {
+/// Si `SMTP_HOST=mock`, levanta un servidor SMTP de juguete en `127.0.0.1` que registra
+/// cada correo recibido en la consola.
+pub fn start_worker(mut config: EmailConfig, database: Arc<Database>) -> EmailNotifier {
     if config.smtp_host.is_none() {
         log_info(&format!(
             "Email worker disabled (SMTP_HOST not set; sender configured as {})",
             config.from_address
         ));
         return EmailNotifier::with_global_from(config.from_address);
+    }
+
+    if config.is_mock() {
+        match start_mock_smtp_server() {
+            Ok(mock_port) => {
+                log_info(&format!(
+                    "Mock SMTP server listening on 127.0.0.1:{} (from {})",
+                    mock_port, config.from_address
+                ));
+                config.smtp_host = Some("127.0.0.1".to_string());
+                config.smtp_port = mock_port;
+                config.smtp_user = None;
+                config.smtp_password = None;
+                config.smtp_tls = SmtpTlsMode::None;
+            }
+            Err(err) => {
+                log_error(&format!("Could not start mock SMTP server: {}", err));
+                return EmailNotifier::with_global_from(config.from_address);
+            }
+        }
     }
 
     let (transport, from_mailbox) = match build_smtp_client(&config) {
@@ -230,6 +254,235 @@ fn send_with_transport(
         .map_err(|err| format!("error SMTP: {}", err))
 }
 
+/// Inicia un receptor SMTP de juguete sobre TCP local (127.0.0.1:0) que acepta correos
+/// enviados por lettre y los muestra en la consola.
+fn start_mock_smtp_server() -> Result<u16, String> {
+    let listener =
+        TcpListener::bind("127.0.0.1:0").map_err(|err| format!("bind TCP falló: {}", err))?;
+    let port = listener
+        .local_addr()
+        .map_err(|err| format!("local_addr falló: {}", err))?
+        .port();
+
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let _ = serve_smtp_connection(stream, |mail_from, rcpt_to, data| {
+                log_mock_email(mail_from, rcpt_to, data);
+            });
+        }
+    });
+
+    Ok(port)
+}
+
+fn serve_smtp_connection<F>(stream: TcpStream, mut on_message: F) -> String
+where
+    F: FnMut(&str, &[String], &str),
+{
+    let Ok(mut writer) = stream.try_clone() else {
+        return String::new();
+    };
+    let mut reader = BufReader::new(stream);
+    if writer.write_all(b"220 localhost ESMTP Mock\r\n").is_err() {
+        return String::new();
+    }
+
+    let mut transcript = String::new();
+    let mut in_data = false;
+    let mut mail_from = String::new();
+    let mut rcpt_to = Vec::new();
+    let mut data = String::new();
+    let mut line = String::new();
+
+    while reader.read_line(&mut line).unwrap_or(0) > 0 {
+        transcript.push_str(&line);
+        if in_data {
+            if line == ".\r\n" || line == ".\n" {
+                in_data = false;
+                on_message(&mail_from, &rcpt_to, &data);
+                data.clear();
+                if writer.write_all(b"250 OK\r\n").is_err() {
+                    break;
+                }
+            } else {
+                let unstuffed = line.strip_prefix("..").unwrap_or(&line);
+                data.push_str(unstuffed);
+            }
+        } else {
+            let upper = line.to_ascii_uppercase();
+            if upper.starts_with("EHLO") || upper.starts_with("HELO") {
+                if writer.write_all(b"250 localhost\r\n").is_err() {
+                    break;
+                }
+            } else if upper.starts_with("MAIL FROM:") {
+                mail_from = extract_smtp_address(&line[10..]);
+                rcpt_to.clear();
+                if writer.write_all(b"250 OK\r\n").is_err() {
+                    break;
+                }
+            } else if upper.starts_with("RCPT TO:") {
+                rcpt_to.push(extract_smtp_address(&line[8..]));
+                if writer.write_all(b"250 OK\r\n").is_err() {
+                    break;
+                }
+            } else if upper.starts_with("RSET") {
+                mail_from.clear();
+                rcpt_to.clear();
+                data.clear();
+                if writer.write_all(b"250 OK\r\n").is_err() {
+                    break;
+                }
+            } else if upper.starts_with("DATA") {
+                in_data = true;
+                data.clear();
+                if writer
+                    .write_all(b"354 End data with <CR><LF>.<CR><LF>\r\n")
+                    .is_err()
+                {
+                    break;
+                }
+            } else if upper.starts_with("QUIT") {
+                let _ = writer.write_all(b"221 Bye\r\n");
+                break;
+            } else if writer.write_all(b"250 OK\r\n").is_err() {
+                break;
+            }
+        }
+        line.clear();
+    }
+
+    transcript
+}
+
+fn extract_smtp_address(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let (Some(start), Some(end)) = (trimmed.find('<'), trimmed.find('>'))
+        && start < end
+    {
+        return trimmed[start + 1..end].to_string();
+    }
+    trimmed.to_string()
+}
+
+fn log_mock_email(mail_from: &str, rcpt_to: &[String], raw_data: &str) {
+    let (headers, body) = split_headers_and_body(raw_data);
+    let subject = find_header(&headers, "subject").unwrap_or_default();
+    let reply_to = find_header(&headers, "reply-to");
+    let encoding = find_header(&headers, "content-transfer-encoding")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let decoded_body = decode_body(&body, &encoding);
+
+    let mut summary = format!(
+        "[MOCK SMTP] Correo recibido\n  From: {}\n  To: {}",
+        mail_from,
+        rcpt_to.join(", ")
+    );
+    if let Some(reply) = reply_to {
+        summary.push_str(&format!("\n  Reply-To: {}", reply));
+    }
+    if !subject.is_empty() {
+        summary.push_str(&format!("\n  Subject: {}", subject));
+    }
+    summary.push_str(&format!("\n  ---\n  {}", decoded_body.trim_end().replace('\n', "\n  ")));
+    log_info(&summary);
+}
+
+fn split_headers_and_body(raw: &str) -> (Vec<String>, String) {
+    let normalized = raw.replace("\r\n", "\n");
+    let (raw_headers, body) = normalized
+        .split_once("\n\n")
+        .unwrap_or((normalized.as_str(), ""));
+    let mut headers: Vec<String> = Vec::new();
+    for line in raw_headers.lines() {
+        if (line.starts_with(' ') || line.starts_with('\t')) && !headers.is_empty() {
+            if let Some(last) = headers.last_mut() {
+                last.push(' ');
+                last.push_str(line.trim());
+            }
+        } else {
+            headers.push(line.to_string());
+        }
+    }
+    (headers, body.to_string())
+}
+
+fn find_header(headers: &[String], name: &str) -> Option<String> {
+    headers.iter().find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.trim()
+            .eq_ignore_ascii_case(name)
+            .then(|| value.trim().to_string())
+    })
+}
+
+fn decode_body(body: &str, transfer_encoding: &str) -> String {
+    match transfer_encoding.trim() {
+        "quoted-printable" => decode_quoted_printable(body),
+        "base64" => decode_base64_utf8(body).unwrap_or_else(|| body.to_string()),
+        _ => body.to_string(),
+    }
+}
+
+fn decode_quoted_printable(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'=' {
+            if i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+                i += 2;
+                continue;
+            }
+            if i + 2 < bytes.len()
+                && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+            {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn decode_base64_utf8(input: &str) -> Option<String> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in input.bytes() {
+        if b.is_ascii_whitespace() || b == b'=' {
+            continue;
+        }
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        buf = (buf << 6) | u32::from(val);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -366,7 +619,7 @@ mod tests {
             smtp_port: 587,
             smtp_user: None,
             smtp_password: None,
-            from_address: "examplemail@gmail.com".to_string(),
+            from_address: LAB_EMAIL_FROM.to_string(),
             smtp_tls: SmtpTlsMode::StartTls,
         };
         let notifier = start_worker(config, database);
@@ -375,47 +628,12 @@ mod tests {
 
     #[test]
     fn test_worker_sends_pending_email_over_smtp() {
-        use std::io::{BufRead, BufReader, Write};
-        use std::net::TcpListener;
-
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
 
         let smtp_server = thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
-            let mut writer = stream.try_clone().unwrap();
-            let mut reader = BufReader::new(stream);
-            writer.write_all(b"220 localhost ESMTP\r\n").unwrap();
-
-            let mut transcript = String::new();
-            let mut in_data = false;
-            let mut line = String::new();
-            while reader.read_line(&mut line).unwrap_or(0) > 0 {
-                transcript.push_str(&line);
-                if in_data {
-                    if line == ".\r\n" {
-                        in_data = false;
-                        writer.write_all(b"250 OK\r\n").unwrap();
-                    }
-                } else {
-                    let upper = line.to_ascii_uppercase();
-                    if upper.starts_with("EHLO") || upper.starts_with("HELO") {
-                        writer.write_all(b"250 localhost\r\n").unwrap();
-                    } else if upper.starts_with("MAIL FROM") || upper.starts_with("RCPT TO") {
-                        writer.write_all(b"250 OK\r\n").unwrap();
-                    } else if upper.starts_with("DATA") {
-                        in_data = true;
-                        writer.write_all(b"354 End data with <CR><LF>.<CR><LF>\r\n").unwrap();
-                    } else if upper.starts_with("QUIT") {
-                        writer.write_all(b"221 Bye\r\n").unwrap();
-                        break;
-                    } else {
-                        writer.write_all(b"250 OK\r\n").unwrap();
-                    }
-                }
-                line.clear();
-            }
-            transcript
+            serve_smtp_connection(stream, |_, _, _| {})
         });
 
         let database = Arc::new(test_database());
@@ -424,7 +642,7 @@ mod tests {
             smtp_port: port,
             smtp_user: None,
             smtp_password: None,
-            from_address: "examplemail@gmail.com".to_string(),
+            from_address: LAB_EMAIL_FROM.to_string(),
             smtp_tls: SmtpTlsMode::None,
         };
         let notifier = start_worker(config, Arc::clone(&database));
@@ -447,7 +665,7 @@ mod tests {
         notifier.wake();
 
         let transcript = smtp_server.join().unwrap();
-        assert!(transcript.contains("MAIL FROM:<examplemail@gmail.com>"), "{transcript}");
+        assert!(transcript.contains("MAIL FROM:<lma@fi.uba.ar>"), "{transcript}");
         assert!(transcript.contains("RCPT TO:<ana@fi.uba.ar>"), "{transcript}");
         assert!(transcript.contains("Recibimos tu solicitud LMA-"), "{transcript}");
 
@@ -459,5 +677,51 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         assert!(database.pending_notifications().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_start_worker_with_mock_smtp_marks_sent() {
+        let database = Arc::new(test_database());
+        let config = EmailConfig {
+            smtp_host: Some("mock".to_string()),
+            smtp_port: 587,
+            smtp_user: None,
+            smtp_password: None,
+            from_address: "lma@fi.uba.ar".to_string(),
+            smtp_tls: SmtpTlsMode::StartTls,
+        };
+        let notifier = start_worker(config, Arc::clone(&database));
+
+        database
+            .create_print_request_with_files(
+                &NewPrintRequest {
+                    name: "Martín".to_string(),
+                    email: "martin@fi.uba.ar".to_string(),
+                    description: "Impresión con acentos".to_string(),
+                    parameters: unknown_parameters(),
+                },
+                &[NewPrintFile {
+                    file_name: "pieza.stl".to_string(),
+                    bytes: b"solid a".to_vec(),
+                    copies: 1,
+                }],
+            )
+            .unwrap();
+        notifier.wake();
+
+        for _ in 0..50 {
+            if database.pending_notifications().unwrap().is_empty() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(database.pending_notifications().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_decode_body_formats() {
+        assert_eq!(decode_body("Hola=20Mart=C3=ADn=\n!", "quoted-printable"), "Hola Martín!");
+        assert_eq!(decode_body("SG9sYSBNYXJ0w61u", "base64"), "Hola Martín");
+        assert_eq!(decode_body("Texto plano", "7bit"), "Texto plano");
     }
 }

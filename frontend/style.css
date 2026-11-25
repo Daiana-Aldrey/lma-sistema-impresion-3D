@@ -835,6 +835,40 @@ footer {
   word-break: break-word;
 }
 
+/* Bandeja de correos */
+.email-card { display: flex; flex-direction: column; gap: 0.65rem; }
+.email-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem; }
+.email-kind {
+  padding: 0.15rem 0.6rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+.email-kind-recibida { background: var(--fiuba-blue-soft); color: var(--fiuba-blue-dark); }
+.email-kind-inicio { background: #e0f2fe; color: #0c4a6e; }
+.email-kind-listo { background: #dcfce7; color: #14532d; }
+.email-headers {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.25rem 0.9rem;
+  margin: 0;
+  font-size: 0.9rem;
+}
+.email-headers dt { color: var(--muted); font-weight: 600; }
+.email-headers dd { margin: 0; word-break: break-word; }
+.email-body {
+  margin: 0;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fbfcfd;
+  font-family: inherit;
+  font-size: 0.9rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.email-time { margin: 0; }
+
 @media (max-width: 820px) {
   .hero-inner { grid-template-columns: 1fr; padding: 3rem 1.25rem; gap: 2rem; }
   .printer { max-width: 280px; }

@@ -4,10 +4,24 @@
 use sqlx::SqliteConnection;
 
 use super::Database;
-use crate::models::agenda::{EmailSenderMode, PendingNotification};
+use crate::models::agenda::{EmailSenderMode, NotificationRecord, PendingNotification};
+use crate::models::print_request::ticket_code;
 use crate::utils::error::ApplicationError;
 
 type PendingRow = (i64, i64, String, Option<String>, String, String, String);
+type NotificationListRow = (
+    i64,
+    i64,
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+);
 
 /// Guarda una notificación si todavía no existía una del mismo tipo para esa solicitud.
 pub(super) async fn insert_notification(
@@ -114,6 +128,50 @@ impl Database {
                 .execute(&self.pool),
         )?;
         Ok(())
+    }
+
+    /// Historial de correos generados (del más nuevo al más viejo).
+    pub fn list_notifications(&self) -> Result<Vec<NotificationRecord>, ApplicationError> {
+        let rows: Vec<NotificationListRow> = self.runtime.block_on(
+            sqlx::query_as(
+                "SELECT n.id, n.print_request_id, r.created_at, r.name, n.kind, \
+                 n.sender_email, n.email, n.subject, n.body, n.created_at, n.sent_at \
+                 FROM notifications n \
+                 JOIN print_requests r ON r.id = n.print_request_id \
+                 ORDER BY n.id DESC",
+            )
+            .fetch_all(&self.pool),
+        )?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(
+                    id,
+                    print_request_id,
+                    request_created_at,
+                    requester,
+                    kind,
+                    sender_email,
+                    email,
+                    subject,
+                    body,
+                    created_at,
+                    sent_at,
+                )| NotificationRecord {
+                    id,
+                    print_request_id,
+                    ticket: ticket_code(print_request_id, &request_created_at),
+                    requester,
+                    kind,
+                    sender_email,
+                    email,
+                    subject,
+                    body,
+                    created_at,
+                    sent_at,
+                },
+            )
+            .collect())
     }
 
     #[cfg(test)]

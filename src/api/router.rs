@@ -2,6 +2,7 @@ use std::path::Path;
 use std::sync::mpsc::Sender;
 
 use super::agenda::{handle_agenda_request, is_agenda_path};
+use super::notifications;
 use super::print_requests::{self, PRINT_REQUEST_PREFIX};
 use super::stats::{self, STATS_PATH};
 use super::users::{self, OPERATORS_PREFIX};
@@ -95,6 +96,10 @@ pub fn handle_request(
         }
         ("PATCH", "/api/v1/email-settings") => {
             users::update_email_settings(&request, database, email_notifier).map(String::into_bytes)
+        }
+        ("GET", "/api/v1/notifications") => {
+            notifications::list_notifications(&request, database, email_notifier)
+                .map(String::into_bytes)
         }
 
         // Las atiende agenda.rs; acá solo se controla quién puede usarlas.
