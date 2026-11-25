@@ -55,6 +55,31 @@ pub fn shorten(text: &str, max_chars: usize) -> String {
     format!("{}…", cut.trim_end())
 }
 
+pub fn in_date_range(timestamp: &str, from: &str, to: &str) -> bool {
+    let local = utc_to_utc_minus_3(timestamp);
+    let date = local.get(..10).unwrap_or(&local);
+    (from.is_empty() || date >= from) && (to.is_empty() || date <= to)
+}
+
+pub fn matches_search(text: &str, query: &str) -> bool {
+    fold(text).contains(&fold(query.trim()))
+}
+
+fn fold(text: &str) -> String {
+    text.chars()
+        .flat_map(char::to_lowercase)
+        .map(|character| match character {
+            'á' | 'à' | 'ä' | 'â' => 'a',
+            'é' | 'è' | 'ë' | 'ê' => 'e',
+            'í' | 'ì' | 'ï' | 'î' => 'i',
+            'ó' | 'ò' | 'ö' | 'ô' => 'o',
+            'ú' | 'ù' | 'ü' | 'û' => 'u',
+            'ñ' => 'n',
+            other => other,
+        })
+        .collect()
+}
+
 pub fn percent(ratio: f64) -> String {
     format!("{:.0} %", ratio * 100.0)
 }
@@ -95,6 +120,31 @@ pub fn period_label(label: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_in_date_range_uses_argentina_date() {
+        assert!(in_date_range("2026-11-18 12:47:17", "", ""));
+        assert!(in_date_range("2026-11-18 12:47:17", "2026-11-18", "2026-11-18"));
+        assert!(!in_date_range("2026-11-18 12:47:17", "2026-11-19", ""));
+        assert!(!in_date_range("2026-11-18 12:47:17", "", "2026-11-17"));
+        assert!(in_date_range("2026-11-19 01:00:00", "", "2026-11-18"));
+        assert!(!in_date_range("2026-11-19 01:00:00", "2026-11-19", ""));
+    }
+
+    #[test]
+    fn test_matches_search_ignores_case_and_accents() {
+        assert!(matches_search("Lucía Martínez", "martinez"));
+        assert!(matches_search("Núñez", "NUNEZ"));
+        assert!(matches_search("LMA-2026-11-00045", "00045"));
+        assert!(matches_search("ana@fi.uba.ar", "  FI.UBA "));
+        assert!(!matches_search("Tomás Gómez", "martinez"));
+    }
+
+    #[test]
+    fn test_matches_search_with_empty_query_matches_everything() {
+        assert!(matches_search("Ana", ""));
+        assert!(matches_search("Ana", "   "));
+    }
 
     #[test]
     fn test_stats_numbers() {

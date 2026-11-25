@@ -5,6 +5,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use super::params_editor::{PARAMETER_COUNT, ParamsEditor, filled_count};
+use super::requesters::RequesterList;
 use crate::api::{self, Piece, PrintFile, PrintRequest, SlicingStatus};
 use crate::{calendar, format};
 
@@ -29,23 +30,179 @@ pub fn RequestList() -> impl IntoView {
         }
     });
 
+    let view_mode = RwSignal::new(RequestView::ByRequest);
+    let filter = RequestFilter::new();
+    let subtab = move |target: RequestView, label: &'static str| {
+        view! {
+            <button
+                type="button"
+                role="tab"
+                class="subtab"
+                class:active=move || view_mode.get() == target
+                aria-selected=move || (view_mode.get() == target).to_string()
+                on:click=move |_| view_mode.set(target)
+            >
+                {label}
+            </button>
+        }
+    };
+
     view! {
         {move || error.get().map(|message| view! { <p class="message error">{message}</p> })}
+        <div class="requests-toolbar">
+            <div class="subtabs" role="tablist" aria-label="Ver solicitudes">
+                {subtab(RequestView::ByRequest, "Por solicitud")}
+                {subtab(RequestView::ByRequester, "Por solicitante")}
+            </div>
+            {move || (view_mode.get() == RequestView::ByRequest).then(|| view! { <RequestFilterBar filter=filter /> })}
+        </div>
         {move || match is_empty.get() {
             None => view! { <p class="empty">"Cargando solicitudes..."</p> }.into_any(),
             Some(true) => view! { <p class="empty">"Todavía no hay solicitudes."</p> }.into_any(),
-            Some(false) => view! {
-                <div class="request-list">
-                    <For
-                        each=move || print_requests.get().unwrap_or_default()
-                        // La clave incluye todo lo que puede cambiar: si cambia, la tarjeta se redibuja.
-                        key=|request| request_key(request)
-                        children=move |request| view! { <RequestCard request=request on_change=reload /> }
-                    />
-                </div>
-            }
-            .into_any(),
+            Some(false) => match view_mode.get() {
+                RequestView::ByRequest => {
+                    view! { <RequestSearch print_requests=print_requests filter=filter on_change=reload /> }.into_any()
+                }
+                RequestView::ByRequester => {
+                    view! { <RequesterList print_requests=print_requests on_change=reload /> }.into_any()
+                }
+            },
         }}
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum RequestView {
+    ByRequest,
+    ByRequester,
+}
+
+#[component]
+fn RequestSearch(
+    print_requests: RwSignal<Option<Vec<PrintRequest>>>,
+    filter: RequestFilter,
+    on_change: Callback<()>,
+) -> impl IntoView {
+    let query = RwSignal::new(String::new());
+    let matching = Memo::new(move |_| {
+        let query = query.get();
+        print_requests
+            .get()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|request| format::matches_search(&request.ticket, &query) && filter.matches(request))
+            .collect::<Vec<_>>()
+    });
+    let result_count = move || {
+        let total = print_requests.with(|list| list.as_ref().map_or(0, Vec::len));
+        let filtering = !query.with(|query| query.trim().is_empty()) || filter.is_set();
+        filtering.then(|| format!("{} de {} solicitudes", matching.with(Vec::len), total))
+    };
+
+    view! {
+        <SearchBox id="request-search" label="Buscar por ticket" placeholder="N° de ticket (ej. 00042)" value=query />
+        {move || result_count().map(|text| view! { <p class="search-count">{text}</p> })}
+        {move || matching.with(Vec::is_empty).then(|| view! {
+            <p class="empty">"Ninguna solicitud coincide con la búsqueda."</p>
+        })}
+        <RequestCards requests=matching on_change=on_change />
+    }
+}
+
+#[component]
+pub(super) fn SearchBox(
+    id: &'static str,
+    label: &'static str,
+    placeholder: &'static str,
+    value: RwSignal<String>,
+) -> impl IntoView {
+    view! {
+        <div class="search">
+            <label for=id>{label}</label>
+            <input id=id type="text" autocomplete="off" placeholder=placeholder bind:value=value />
+        </div>
+    }
+}
+
+const STATUS_FILTERS: [(&str, &str); 4] = [
+    ("pendiente", "Pendientes"),
+    ("aprobada", "Aprobadas"),
+    ("en_ejecucion", "En ejecución"),
+    ("finalizada", "Finalizadas"),
+];
+
+#[derive(Clone, Copy)]
+struct RequestFilter {
+    status: RwSignal<String>,
+    from: RwSignal<String>,
+    to: RwSignal<String>,
+}
+
+impl RequestFilter {
+    fn new() -> Self {
+        Self {
+            status: RwSignal::new(String::new()),
+            from: RwSignal::new(String::new()),
+            to: RwSignal::new(String::new()),
+        }
+    }
+
+    fn matches(&self, request: &PrintRequest) -> bool {
+        let status_matches = self.status.with(|status| status.is_empty() || *status == request.status);
+        status_matches && self.from.with(|from| self.to.with(|to| format::in_date_range(&request.created_at, from, to)))
+    }
+
+    fn is_set(&self) -> bool {
+        [self.status, self.from, self.to].iter().any(|value| !value.with(String::is_empty))
+    }
+
+    fn clear(&self) {
+        self.status.set(String::new());
+        self.from.set(String::new());
+        self.to.set(String::new());
+    }
+}
+
+#[component]
+fn RequestFilterBar(filter: RequestFilter) -> impl IntoView {
+    view! {
+        <div class="filter-bar">
+            <div class="filter-field">
+                <label for="status-filter">"Estado"</label>
+                <select id="status-filter" bind:value=filter.status>
+                    <option value="">"Todas"</option>
+                    {STATUS_FILTERS
+                        .iter()
+                        .map(|(value, label)| view! { <option value=*value>{*label}</option> })
+                        .collect_view()}
+                </select>
+            </div>
+            <div class="filter-field">
+                <label for="date-from">"Desde"</label>
+                <input id="date-from" type="date" bind:value=filter.from />
+            </div>
+            <div class="filter-field">
+                <label for="date-to">"Hasta"</label>
+                <input id="date-to" type="date" bind:value=filter.to />
+            </div>
+            <button type="button" class="link-button" disabled=move || !filter.is_set() on:click=move |_| filter.clear()>
+                "Limpiar"
+            </button>
+        </div>
+    }
+}
+
+#[component]
+pub(super) fn RequestCards(requests: Memo<Vec<PrintRequest>>, on_change: Callback<()>) -> impl IntoView {
+    view! {
+        <div class="request-list">
+            <For
+                each=move || requests.get()
+                // La clave incluye todo lo que puede cambiar: si cambia, la tarjeta se redibuja.
+                key=|request| request_key(request)
+                children=move |request| view! { <RequestCard request=request on_change=on_change /> }
+            />
+        </div>
     }
 }
 
@@ -367,10 +524,10 @@ fn piece_status_label(status: &str) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn request_with_status(id: i64, status: Option<SlicingStatus>) -> PrintRequest {
+    pub(in crate::pages::staff) fn request_with_status(id: i64, status: Option<SlicingStatus>) -> PrintRequest {
         PrintRequest {
             id,
             ticket: format!("LMA-2026-10-{:05}", id),
