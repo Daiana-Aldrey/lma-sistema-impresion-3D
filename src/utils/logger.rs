@@ -2,11 +2,8 @@ use chrono::Utc;
 use std::sync::OnceLock;
 
 /// El orden de las variantes importa: `Ord` las compara así para filtrar por nivel.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum LogLevel {
-    Trace,
-    Debug,
     Info,
     Warn,
     Error,
@@ -15,8 +12,6 @@ pub enum LogLevel {
 impl LogLevel {
     fn as_str(&self) -> &'static str {
         match self {
-            LogLevel::Trace => "TRACE",
-            LogLevel::Debug => "DEBUG",
             LogLevel::Info => "INFO",
             LogLevel::Warn => "WARN",
             LogLevel::Error => "ERROR",

@@ -1,6 +1,5 @@
 use std::fmt;
 
-#[allow(dead_code)]
 #[derive(Debug)]
 pub enum ApplicationError {
     NotFound(String),

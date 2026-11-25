@@ -103,20 +103,10 @@ impl JobQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{TimeZone, Utc};
 
     fn make_job(id: i64, email: &str, duration_minutes: u32) -> JobRequest {
-        let now = Utc.with_ymd_and_hms(2026, 10, 26, 9, 0, 0).unwrap();
         JobRequest {
-            ticket: Ticket::new(
-                id,
-                "Test".to_string(),
-                email.to_string(),
-                None,
-                "Pieza".to_string(),
-                None,
-                now,
-            ),
+            ticket: Ticket::new(id),
             piece_number: 1,
             priority: Priority::from_email(email),
             duration_minutes,

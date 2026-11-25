@@ -27,13 +27,6 @@ impl ModelFormat {
         }
     }
 
-    pub fn content_type(self) -> &'static str {
-        match self {
-            ModelFormat::Stl => "model/stl",
-            ModelFormat::Obj => "model/obj",
-        }
-    }
-
     pub fn from_file_name(file_name: &str) -> Option<Self> {
         let (_, extension) = file_name.rsplit_once('.')?;
         [ModelFormat::Stl, ModelFormat::Obj]

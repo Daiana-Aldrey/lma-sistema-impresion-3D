@@ -69,9 +69,8 @@ pub fn find_available_slot(
     let first_day = current_time.date_naive();
     let latest_occupied_day = occupied_slots
         .iter()
-        .filter_map(|slot| match slot {
-            TimeRange::Absolute { end, .. } => Some(end.date_naive()),
-            TimeRange::WeeklyRecurring { .. } => None,
+        .map(|slot| match slot {
+            TimeRange::Absolute { end, .. } => end.date_naive(),
         })
         .max()
         .unwrap_or(first_day)
@@ -94,10 +93,6 @@ pub fn find_available_slot(
                         if candidate_start < *end && *start < candidate_end =>
                     {
                         Some(*end)
-                    }
-                    // Una impresión larga puede cruzar varios días: se mira cada uno.
-                    TimeRange::WeeklyRecurring { .. } => {
-                        slot.blocks_until(candidate_start, candidate_end)
                     }
                     _ => None,
                 });
@@ -187,25 +182,6 @@ mod tests {
     fn moves_candidate_past_overlapping_reservation() {
         let current = Utc.with_ymd_and_hms(2026, 10, 26, 9, 0, 0).unwrap();
         let occupied = [absolute(current, Utc.with_ymd_and_hms(2026, 10, 26, 11, 0, 0).unwrap())];
-        let slot = find_available_slot(current, 60, &weekday_hours(9, 17), &occupied).unwrap();
-
-        assert_eq!(
-            slot,
-            absolute(
-                Utc.with_ymd_and_hms(2026, 10, 26, 11, 0, 0).unwrap(),
-                Utc.with_ymd_and_hms(2026, 10, 26, 12, 0, 0).unwrap(),
-            )
-        );
-    }
-
-    #[test]
-    fn skips_weekly_recurring_reservation() {
-        let current = Utc.with_ymd_and_hms(2026, 10, 26, 9, 0, 0).unwrap();
-        let occupied = [TimeRange::WeeklyRecurring {
-            day: current.weekday(),
-            start_time: NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
-            end_time: NaiveTime::from_hms_opt(11, 0, 0).unwrap(),
-        }];
         let slot = find_available_slot(current, 60, &weekday_hours(9, 17), &occupied).unwrap();
 
         assert_eq!(

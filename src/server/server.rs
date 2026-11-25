@@ -54,16 +54,6 @@ impl Server {
         self.listener.local_addr()
     }
 
-    #[allow(dead_code)]
-    pub fn clients(&self) -> &Clients {
-        &self.clients
-    }
-
-    #[allow(dead_code)]
-    pub fn streams(&self) -> &Streams {
-        &self.streams
-    }
-
     /// Inicia el pipeline 3-stage (1 Recibidor -> 4 Workers -> 1 Respondedor).
     /// El handler recibe (id, client, request) y debe devolver la respuesta Vec<u8>.
     pub fn listen<F>(&self, handler: F) -> io::Result<()>
@@ -388,8 +378,7 @@ mod tests {
         let address = server.local_addr().unwrap();
 
         thread::spawn(move || {
-            let _ = server.listen(|id, client, _request| {
-                assert_eq!(id, client.id());
+            let _ = server.listen(|id, _client, _request| {
                 let body = format!("id={id}");
                 format!(
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",

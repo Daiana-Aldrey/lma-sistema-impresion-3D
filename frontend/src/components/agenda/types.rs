@@ -148,14 +148,6 @@ pub struct ToastNotification {
     pub kind: ToastKind,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct ApiLogEntry {
-    pub time: String,
-    pub endpoint: String,
-    pub status: u16,
-    pub message: String,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

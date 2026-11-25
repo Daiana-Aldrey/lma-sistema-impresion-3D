@@ -7,6 +7,7 @@ mod server;
 mod service;
 mod slicer;
 mod utils;
+mod protocol;
 
 use std::sync::Arc;
 
@@ -67,15 +68,17 @@ fn main() -> Result<(), ApplicationError> {
     if let Err(err) = agenda_service::refresh_suggestions(&database) {
         log_error(&format!("Could not refresh the agenda suggestions: {}", err));
     }
-
+    let transfers = Arc::new(protocol::TransferRegistry::new());
     {
         let database = Arc::clone(&database);
+        let transfers = Arc::clone(&transfers);
         let email_notifier = email_notifier.clone();
         std::thread::spawn(move || loop {
             std::thread::sleep(AUTO_START_INTERVAL);
             if let Err(err) = agenda_service::start_due(&database, &email_notifier) {
                 log_error(&format!("Could not start the due agenda entries: {}", err));
             }
+            transfers.reap_dead(std::time::Duration::from_secs(300));
         });
     }
 
@@ -88,7 +91,7 @@ fn main() -> Result<(), ApplicationError> {
     log_info(&format!("Server listening on http://{}", listening_address));
 
     let database = Arc::clone(&database);
-
+    let transfers = Arc::clone(&transfers);
     server
         .listen(move |_id, _client, request| {
             api::handle_request(
@@ -98,6 +101,7 @@ fn main() -> Result<(), ApplicationError> {
                 &email_notifier,
                 &auth_config,
                 &static_dir,
+                &transfers,
             )
         })
         .map_err(|err| {

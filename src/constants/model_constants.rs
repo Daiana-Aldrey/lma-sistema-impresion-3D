@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 /// Horario de atención del laboratorio por día, de lunes (0) a domingo (6), como
 /// (hora de apertura, hora de cierre). `None` = cerrado. Una impresión tiene que
 /// arrancar dentro de este horario (alguien la pone a imprimir a mano), pero puede
@@ -26,16 +25,6 @@ pub const POST_PROCESSING_MARGIN_MINUTES: f64 = 30.0;
 
 pub const TOTAL_MARGIN_MINUTES: f64 = SLICER_MARGIN_MINUTES + POST_PROCESSING_MARGIN_MINUTES;
 
-pub const MIN_JOB_DURATION_MINUTES: f64 = 5.0;
-
-pub const MAX_JOB_DURATION_MINUTES: f64 = 1440.0;
-
-/// Día de la semana para el inicio del laboratorio (lunes = 1)
-pub const WEEKDAY_START: i32 = 1;
-
-/// Día de la semana de cierre del laboratorio (domingo = 7)
-pub const WEEKDAY_END: i32 = 7;
-
-pub const MAX_FILES_PER_REQUEST: usize = 20;
+pub const MAX_FILES_PER_REQUEST: i64 = 20;
 
 pub const MAX_COPIES_PER_FILE: u32 = 20;

@@ -1,6 +1,5 @@
 
 pub mod api;
-pub mod console_drawer;
 pub mod job_card;
 pub mod modals;
 pub mod toasts;
@@ -17,9 +16,9 @@ use self::api::{
 use self::job_card::EntryCard;
 use self::modals::{EntryDetailModal, NewPrinterModal, OutsideHoursModal, PrinterStatusModal};
 use self::toasts::ToastContainer;
-pub use self::types::{AgendaEntry, ApiLogEntry, EntryState, Printer, ToastKind, ToastNotification, ViewMode};
+pub use self::types::{AgendaEntry, EntryState, Printer, ToastKind, ToastNotification, ViewMode};
 use self::week_view::WeekView;
-use crate::calendar::{CalendarDate, clock_label, format_date_time, js_sys, now_minutes};
+use crate::calendar::{CalendarDate, format_date_time, js_sys, now_minutes};
 
 // Horas visibles en la vista diaria. El horario del laboratorio cambia según el día
 // (LAB_HOURS en model_constants.rs del backend) y una impresión larga puede seguir
@@ -61,21 +60,9 @@ pub fn PrinterAgenda() -> impl IntoView {
 
     let is_refreshing = RwSignal::new(false);
     let toasts = RwSignal::new(Vec::<ToastNotification>::new());
-    let api_logs = RwSignal::new(Vec::<ApiLogEntry>::new());
 
     let dragged_job_id = RwSignal::new(Option::<i64>::None);
     let drag_over_slot = RwSignal::new(Option::<(i64, f64)>::None);
-
-    let log_api_call = move |endpoint: &str, status: u16, message: &str| {
-        api_logs.update(|list| {
-            list.push(ApiLogEntry {
-                time: clock_label(),
-                endpoint: endpoint.to_string(),
-                status,
-                message: message.to_string(),
-            });
-        });
-    };
 
     let show_toast = move |message: &str, kind: ToastKind| {
         let toast_id = js_sys::Math::random() as u64;
@@ -105,22 +92,14 @@ pub fn PrinterAgenda() -> impl IntoView {
         };
         spawn_local(async move {
             match fetch_backend_printers().await {
-                Ok(data) => {
-                    printers.set(data);
-                    log_api_call("GET /api/v1/printers", 200, "Impresoras actualizadas.");
-                }
+                Ok(data) => printers.set(data),
                 Err(err) => {
-                    log_api_call("GET /api/v1/printers", 0, &err);
                     show_toast(&format!("No se pudieron cargar las impresoras: {err}"), ToastKind::Error);
                 }
             }
             match fetch_agenda(from, to).await {
-                Ok(data) => {
-                    entries.set(data);
-                    log_api_call("GET /api/v1/agenda", 200, "Turnos actualizados.");
-                }
+                Ok(data) => entries.set(data),
                 Err(err) => {
-                    log_api_call("GET /api/v1/agenda", 0, &err);
                     show_toast(&format!("No se pudo cargar la agenda: {err}"), ToastKind::Error);
                 }
             }

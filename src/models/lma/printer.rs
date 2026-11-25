@@ -146,17 +146,8 @@ mod tests {
     use chrono::{Duration, TimeZone};
 
     fn sample_job(capacity: Option<u64>, material: Option<&str>) -> JobRequest {
-        let now = Utc.with_ymd_and_hms(2026, 10, 26, 9, 0, 0).unwrap();
         JobRequest {
-            ticket: Ticket::new(
-                1,
-                "Ana".to_string(),
-                "ana@fi.uba.ar".to_string(),
-                None,
-                "Pieza".to_string(),
-                None,
-                now,
-            ),
+            ticket: Ticket::new(1),
             piece_number: 1,
             priority: Priority::Fiuba,
             duration_minutes: 60,

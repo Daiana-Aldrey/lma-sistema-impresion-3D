@@ -19,11 +19,6 @@ pub struct SlicerConfig {
 }
 
 impl SlicerConfig {
-    #[allow(dead_code)]
-    pub fn load_from_environment_variables() -> Self {
-        Self::from_lookup(|name| env::var(name).ok())
-    }
-
     pub fn load_from_dotenv(dotenv: &HashMap<String, String>) -> Self {
         Self::from_lookup(|name| lookup_env(dotenv, name))
     }

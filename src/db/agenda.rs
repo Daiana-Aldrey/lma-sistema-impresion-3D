@@ -2,7 +2,7 @@
 //! y solicitudes que cambia con ellos. Cada operación es una transacción: el intento, la
 //! pieza, la solicitud y el mail cambian juntos o no cambia nada.
 
-use chrono::{DateTime, NaiveDateTime, Utc};
+use chrono::{DateTime, Utc};
 use sqlx::SqliteConnection;
 
 use super::Database;
@@ -109,17 +109,14 @@ fn scheduler_error(error: SchedulerError) -> ApplicationError {
 }
 
 /// Las piezas con lo que necesita el scheduler para armar su `JobRequest`.
-const JOB_SELECT: &str = "SELECT p.print_request_id, p.piece_number, r.name, r.email, r.description,      r.created_at, f.file_name, f.estimated_minutes      FROM pieces p      JOIN print_requests r ON r.id = p.print_request_id      JOIN print_files f ON f.print_request_id = p.print_request_id AND f.file_number = p.file_number";
+const JOB_SELECT: &str = "SELECT p.print_request_id, p.piece_number, r.email, f.estimated_minutes      FROM pieces p      JOIN print_requests r ON r.id = p.print_request_id      JOIN print_files f ON f.print_request_id = p.print_request_id AND f.file_number = p.file_number";
 
-/// (solicitud, pieza, nombre, email, descripción, creada, archivo, minutos estimados)
-type JobRow = (i64, i64, String, String, String, String, String, Option<f64>);
+/// (solicitud, pieza, email, minutos estimados)
+type JobRow = (i64, i64, String, Option<f64>);
 
-fn row_to_job((print_request_id, piece_number, name, email, description, created_at, file_name, estimated): JobRow) -> JobRequest {
-    let created_at = NaiveDateTime::parse_from_str(&created_at, "%Y-%m-%d %H:%M:%S")
-        .map(|created_at| created_at.and_utc())
-        .unwrap_or_default();
+fn row_to_job((print_request_id, piece_number, email, estimated): JobRow) -> JobRequest {
     JobRequest {
-        ticket: Ticket::new(print_request_id, name, email.clone(), None, description, Some(file_name), created_at),
+        ticket: Ticket::new(print_request_id),
         piece_number,
         priority: Priority::from_email(&email),
         duration_minutes: (estimated.unwrap_or(DEFAULT_PIECE_MINUTES) + TOTAL_MARGIN_MINUTES).ceil() as u32,

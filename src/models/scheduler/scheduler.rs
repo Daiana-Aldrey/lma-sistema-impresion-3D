@@ -205,7 +205,6 @@ impl Scheduler {
 pub fn slot_bounds(slot: &TimeRange) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
     match slot {
         TimeRange::Absolute { start, end } => Some((*start, *end)),
-        TimeRange::WeeklyRecurring { .. } => None,
     }
 }
 
@@ -219,15 +218,7 @@ mod tests {
 
     fn job(ticket_id: i64, email: &str, duration_minutes: u32) -> JobRequest {
         JobRequest {
-            ticket: Ticket::new(
-                ticket_id,
-                "Test User".to_string(),
-                email.to_string(),
-                Some("555-0100".to_string()),
-                "Test print".to_string(),
-                Some("test.stl".to_string()),
-                Utc.with_ymd_and_hms(2026, 10, 26, 9, 0, 0).unwrap(),
-            ),
+            ticket: Ticket::new(ticket_id),
             piece_number: 1,
             priority: Priority::from_email(email),
             duration_minutes,
@@ -277,7 +268,7 @@ mod tests {
 
         assert_eq!(scheduled[0].printer_id, 2);
         assert_eq!(scheduled[0].job.status, JobStatus::Scheduled);
-        assert_eq!(scheduled[0].job.ticket.label, "LMA-2026-10-00025");
+        assert_eq!(scheduled[0].job.ticket.id, 25);
     }
 
     #[test]

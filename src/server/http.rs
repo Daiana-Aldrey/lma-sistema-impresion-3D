@@ -91,18 +91,6 @@ pub fn json_error(status: u16, message: &str) -> String {
     )
 }
 
-pub fn file_response(content_type: &str, file_name: &str, body: &[u8]) -> Vec<u8> {
-    let head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Disposition: attachment; filename=\"{}\"\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
-        content_type,
-        file_name,
-        body.len()
-    );
-    let mut response = head.into_bytes();
-    response.extend_from_slice(body);
-    response
-}
-
 pub fn static_response(content_type: &str, cache_control: &str, body: &[u8]) -> Vec<u8> {
     let head = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: {}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
@@ -279,14 +267,4 @@ mod tests {
         assert!(response.ends_with("\r\n\r\nhola"));
     }
 
-    #[test]
-    fn test_file_response_keeps_binary_body() {
-        let body = [0x00, 0xFF, 0x80, b'a'];
-        let response = file_response("model/stl", "pieza.stl", &body);
-        let head = String::from_utf8_lossy(&response[..response.len() - body.len()]);
-        assert!(head.contains("Content-Type: model/stl\r\n"));
-        assert!(head.contains("Content-Disposition: attachment; filename=\"pieza.stl\"\r\n"));
-        assert!(head.contains("Content-Length: 4\r\n"));
-        assert!(response.ends_with(&body));
-    }
 }

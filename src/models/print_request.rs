@@ -2,8 +2,7 @@ use std::collections::HashMap;
 
 use crate::constants::model_constants::{MAX_COPIES_PER_FILE, MAX_FILES_PER_REQUEST};
 use crate::server::http::json_escape;
-use crate::server::multipart::UploadedFile;
-use crate::slicer::stl_file::{StlFile, validate_stl};
+use crate::slicer::stl_file::StlFile;
 use crate::utils::error::ApplicationError;
 
 const MAX_NAME: usize = 100;
@@ -207,66 +206,29 @@ impl Piece {
 
 /// Un STL que llega con una solicitud nueva, con la cantidad de copias pedidas.
 /// Se guarda una vez y se crea una pieza por cada copia.
+#[cfg(test)]
 #[derive(Debug, PartialEq)]
 pub struct NewPrintFile {
     pub file_name: String,
     pub bytes: Vec<u8>,
     pub copies: u32,
 }
-
-impl NewPrintFile {
-    /// Toma los archivos del formulario: "stl_1", "stl_2", … cada uno con su cantidad
-    /// en "quantity_1", "quantity_2", … (si falta, es 1). Valida cada STL.
-    pub fn from_multipart(
-        files: &mut HashMap<String, UploadedFile>,
-        fields: &HashMap<String, String>,
-    ) -> Result<Vec<Self>, ApplicationError> {
-        let mut result = Vec::new();
-        while let Some(file) = files.remove(&format!("stl_{}", result.len() + 1)) {
-            let number = result.len() + 1;
-            if number > MAX_FILES_PER_REQUEST {
-                return Err(ApplicationError::BadRequest(format!(
-                    "se pueden subir hasta {} archivos por solicitud",
-                    MAX_FILES_PER_REQUEST
-                )));
-            }
-            validate_stl(&file.file_name, &file.bytes).map_err(|err| match err {
-                ApplicationError::BadRequest(reason) => {
-                    ApplicationError::BadRequest(format!("{}: {}", file.file_name, reason))
-                }
-                other => other,
-            })?;
-            let copies = copies_field(fields, number)?;
-            result.push(Self {
-                file_name: file.file_name,
-                bytes: file.bytes,
-                copies,
-            });
-        }
-
-        if result.is_empty() {
-            return Err(ApplicationError::BadRequest("falta el archivo STL".to_string()));
-        }
-        if !files.is_empty() {
-            return Err(ApplicationError::BadRequest(
-                "los archivos tienen que llamarse stl_1, stl_2, … sin saltear números".to_string(),
-            ));
-        }
-        Ok(result)
+/// Una solicitud puede recibir un archivo más mientras no llegue al máximo de archivos,
+/// y cada archivo pide entre 1 y el máximo de copias.
+pub fn validate_new_file(existing_files: i64, copies: u32) -> Result<(), ApplicationError> {
+    if existing_files >= MAX_FILES_PER_REQUEST {
+        return Err(ApplicationError::BadRequest(format!(
+            "se pueden subir hasta {} archivos por solicitud",
+            MAX_FILES_PER_REQUEST
+        )));
     }
-}
-
-fn copies_field(fields: &HashMap<String, String>, number: usize) -> Result<u32, ApplicationError> {
-    let Some(text) = fields.get(&format!("quantity_{}", number)) else {
-        return Ok(1);
-    };
-    match text.trim().parse::<u32>() {
-        Ok(copies) if (1..=MAX_COPIES_PER_FILE).contains(&copies) => Ok(copies),
-        _ => Err(ApplicationError::BadRequest(format!(
-            "la cantidad del archivo {} tiene que ser un número entre 1 y {}",
-            number, MAX_COPIES_PER_FILE
-        ))),
+    if !(1..=MAX_COPIES_PER_FILE).contains(&copies) {
+        return Err(ApplicationError::BadRequest(format!(
+            "la cantidad de copias tiene que ser un número entre 1 y {}",
+            MAX_COPIES_PER_FILE
+        )));
     }
+    Ok(())
 }
 
 /// Una solicitud con sus archivos y piezas, como la lista la devuelve.
@@ -735,100 +697,12 @@ mod tests {
         );
     }
 
-    /// Un STL ASCII válido: un tetraedro de 10 mm.
-    const TETRAHEDRON: &[u8] = b"solid t
-facet normal 0 0 0
- outer loop
-  vertex 0 0 0
-  vertex 0 10 0
-  vertex 10 0 0
- endloop
-endfacet
-facet normal 0 0 0
- outer loop
-  vertex 0 0 0
-  vertex 10 0 0
-  vertex 0 0 10
- endloop
-endfacet
-facet normal 0 0 0
- outer loop
-  vertex 10 0 0
-  vertex 0 10 0
-  vertex 0 0 10
- endloop
-endfacet
-facet normal 0 0 0
- outer loop
-  vertex 0 0 0
-  vertex 0 0 10
-  vertex 0 10 0
- endloop
-endfacet
-endsolid t
-";
-
-    fn uploads(names: &[&str]) -> HashMap<String, UploadedFile> {
-        names
-            .iter()
-            .enumerate()
-            .map(|(index, name)| {
-                (
-                    format!("stl_{}", index + 1),
-                    UploadedFile {
-                        file_name: name.to_string(),
-                        bytes: TETRAHEDRON.to_vec(),
-                    },
-                )
-            })
-            .collect()
-    }
-
     #[test]
-    fn test_files_from_multipart_with_quantities() {
-        let mut files = uploads(&["fuselaje.stl", "ala.stl"]);
-        let fields = form(&[("quantity_2", "2")]);
-
-        let parsed = NewPrintFile::from_multipart(&mut files, &fields).unwrap();
-        let summary: Vec<(&str, u32)> = parsed
-            .iter()
-            .map(|file| (file.file_name.as_str(), file.copies))
-            .collect();
-        assert_eq!(summary, vec![("fuselaje.stl", 1), ("ala.stl", 2)]);
-    }
-
-    #[test]
-    fn test_files_from_multipart_errors() {
-        let no_files = NewPrintFile::from_multipart(&mut HashMap::new(), &form(&[]));
-        assert!(no_files.is_err());
-
-        for quantity in ["0", "-1", "dos", "21"] {
-            let result =
-                NewPrintFile::from_multipart(&mut uploads(&["a.stl"]), &form(&[("quantity_1", quantity)]));
-            assert!(result.is_err(), "la cantidad '{}' debería fallar", quantity);
-        }
-
-        // Un número salteado (stl_1 y stl_3) o el nombre viejo "stl" no se aceptan.
-        let mut skipped = uploads(&["a.stl", "b.stl", "c.stl"]);
-        skipped.remove("stl_2");
-        assert!(NewPrintFile::from_multipart(&mut skipped, &form(&[])).is_err());
-
-        let mut invalid = uploads(&["bien.stl"]);
-        invalid.insert(
-            "stl_2".to_string(),
-            UploadedFile {
-                file_name: "roto.stl".to_string(),
-                bytes: b"hola".to_vec(),
-            },
-        );
-        let error = NewPrintFile::from_multipart(&mut invalid, &form(&[])).unwrap_err();
-        assert!(matches!(error, ApplicationError::BadRequest(reason) if reason.starts_with("roto.stl:")));
-    }
-
-    #[test]
-    fn test_too_many_files() {
-        let names: Vec<String> = (1..=MAX_FILES_PER_REQUEST + 1).map(|n| format!("{}.stl", n)).collect();
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        assert!(NewPrintFile::from_multipart(&mut uploads(&names), &form(&[])).is_err());
+    fn test_validate_new_file_limits() {
+        assert!(validate_new_file(0, 1).is_ok());
+        assert!(validate_new_file(MAX_FILES_PER_REQUEST - 1, MAX_COPIES_PER_FILE).is_ok());
+        assert!(validate_new_file(MAX_FILES_PER_REQUEST, 1).is_err());
+        assert!(validate_new_file(0, 0).is_err());
+        assert!(validate_new_file(0, MAX_COPIES_PER_FILE + 1).is_err());
     }
 }

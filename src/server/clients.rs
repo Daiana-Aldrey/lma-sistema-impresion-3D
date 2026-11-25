@@ -32,7 +32,7 @@ impl Clients {
     // y devuelve (new_id, Client)
     pub fn create_new(&self) -> Result<(u64, Client), ApplicationError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let client = Client::new(id);
+        let client = Client::new();
         let mut map = self.sessions.write().map_err(|_| {
             ApplicationError::InternalServerError("poisoned clients write lock".to_string())
         })?;
@@ -62,16 +62,6 @@ impl Clients {
         Ok(map.get(&id).cloned())
     }
 
-    // falta acompañar con un flag process_active
-    // para que el servidor sepa que un hilo está trabajando con ese cliente
-    #[allow(dead_code)]
-    pub fn touch(&self, id: u64) -> bool {
-        let Ok(Some(client)) = self.get(id) else {
-            return false;
-        };
-        client.touch().is_ok()
-    }
-
     // elimina del map a todos los clientes que hayan hecho timeout
     // y remueve su TcpStream asociado de Streams
     pub fn clear_expired(&self, max_idle_secs: u64, streams: &Streams) {
@@ -88,14 +78,9 @@ impl Clients {
         }
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.sessions.read().map(|map| map.len()).unwrap_or(0)
-    }
-
-    #[allow(dead_code)]
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
     }
 }
 
@@ -108,22 +93,17 @@ impl Default for Clients {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::file_service::{self, tests::MemoryStorage};
     use std::net::{TcpListener, TcpStream};
-    use std::sync::mpsc;
-    use std::thread;
 
     #[test]
     fn test_clients_get_or_create_assigns_server_ids_and_reuses_existing() {
         let clients = Clients::new();
-        let (id1, client1) = clients.get_or_create(0).unwrap();
-        let (id2, client2) = clients.get_or_create(999).unwrap();
+        let (id1, _) = clients.get_or_create(0).unwrap();
+        let (id2, _) = clients.get_or_create(999).unwrap();
 
         assert_eq!(id1, 1);
-        assert_eq!(client1.id(), 1);
         // Un id inexistente (999) no es aceptado: el servidor asigna el siguiente id (2)
         assert_eq!(id2, 2);
-        assert_eq!(client2.id(), 2);
         assert_eq!(clients.len(), 2);
 
         // Si el id ya existe, devuelve esa misma sesión
@@ -156,47 +136,5 @@ mod tests {
         clients.clear_expired(0, &streams);
         assert_eq!(clients.len(), 0);
         assert_eq!(streams.len(), 0);
-    }
-
-    #[test]
-    fn test_receiver_enqueues_id_and_client_tuple_to_workers() {
-        let clients = Clients::new();
-        let storage = Arc::new(MemoryStorage::new(16));
-
-        let (assigned_id, initial_client) = clients.get_or_create(0).unwrap();
-        file_service::init_upload(&initial_client, 100, 16, 4, storage.clone()).unwrap();
-
-        let (tx, rx) = mpsc::channel::<(u64, Client, usize, &'static [u8])>();
-        let rx = Arc::new(std::sync::Mutex::new(rx));
-
-        let mut workers = Vec::new();
-        for _ in 0..4 {
-            let rx_clone = Arc::clone(&rx);
-            workers.push(thread::spawn(move || {
-                let mut completed_any = false;
-                while let Ok((id, client, seq, payload)) = rx_clone.lock().unwrap().recv() {
-                    assert_eq!(id, client.id());
-                    if file_service::write_chunk(&client, seq, payload, 4).unwrap() {
-                        completed_any = true;
-                    }
-                }
-                completed_any
-            }));
-        }
-
-        for (seq, payload) in [
-            (0, &b"AAAA"[..]),
-            (1, &b"BBBB"[..]),
-            (2, &b"CCCC"[..]),
-            (3, &b"DDDD"[..]),
-        ] {
-            let (id, client) = clients.get_or_create(assigned_id).unwrap();
-            tx.send((id, client, seq, payload)).unwrap();
-        }
-        drop(tx);
-
-        let completions: Vec<bool> = workers.into_iter().map(|w| w.join().unwrap()).collect();
-        assert_eq!(completions.iter().filter(|&&c| c).count(), 1);
-        assert_eq!(storage.contents(), b"AAAABBBBCCCCDDDD");
     }
 }

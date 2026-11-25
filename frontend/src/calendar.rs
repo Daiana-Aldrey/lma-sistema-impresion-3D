@@ -2,7 +2,6 @@
 //! gregoriano, así que se puede testear con `cargo test`. Solo `today` y
 //! `now_minutes` consultan el reloj del navegador.
 
-#![allow(dead_code)]
 
 pub mod js_sys {
     use wasm_bindgen::prelude::*;
@@ -196,16 +195,6 @@ fn capitalize(text: &str) -> String {
 pub fn now_minutes() -> u32 {
     let now = js_sys::Date::new_0();
     now.get_hours() * 60 + now.get_minutes()
-}
-
-pub fn clock_label() -> String {
-    let now = js_sys::Date::new_0();
-    format!(
-        "{:02}:{:02}:{:02}",
-        now.get_hours(),
-        now.get_minutes(),
-        now.get_seconds()
-    )
 }
 
 // Lee "AAAA-MM-DDTHH:MM", el formato que usa la API de la agenda.

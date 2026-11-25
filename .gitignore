@@ -21,3 +21,6 @@ Cargo.lock
 .env
 *.db*
 dist/
+
+# Archivos subidos por el servidor
+uploads/
