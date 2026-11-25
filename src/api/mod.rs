@@ -3,5 +3,6 @@ mod notifications;
 mod print_requests;
 mod router;
 mod users;
+mod stats;
 
 pub use router::handle_request;

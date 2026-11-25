@@ -143,9 +143,9 @@ pub fn PrinterAgenda() -> impl IntoView {
     // Las acciones sobre un turno se guardan en el servidor y después se recarga la
     // agenda, porque una acción puede cambiar otros turnos (por ejemplo, una falla crea
     // una sugerencia nueva).
-    let run_action = move |entry_id: i64, action: &'static str| {
+    let run_action = move |entry_id: i64, action: &'static str, notes: String| {
         spawn_local(async move {
-            match send_entry_action(entry_id, action).await {
+            match send_entry_action(entry_id, action, &notes).await {
                 Ok(()) => {
                     selected_entry.set(None);
                     show_toast(action_message(action), ToastKind::Success);
@@ -511,7 +511,7 @@ pub fn PrinterAgenda() -> impl IntoView {
                                                                                 slot_height=SLOT_HEIGHT
                                                                                 on_select=move |selected| selected_entry.set(Some(selected))
                                                                                 on_drag_start=move |id| dragged_job_id.set(Some(id))
-                                                                                on_confirm=move |id| run_action(id, "confirm")
+                                                                                on_confirm=move |id| run_action(id, "confirm", String::new())
                                                                             />
                                                                         }
                                                                     })

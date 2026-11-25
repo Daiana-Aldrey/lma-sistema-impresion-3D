@@ -118,7 +118,7 @@ pub fn start(
     id: i64,
     email_notifier: &EmailNotifier,
 ) -> Result<(), ApplicationError> {
-    let notification = locked(|| database.start_entry(id))?;
+    let notification = locked(|| database.start_entry(id, lab_now()))?;
     notify(notification, email_notifier);
     Ok(())
 }
@@ -128,10 +128,11 @@ pub fn finish(
     database: &Database,
     id: i64,
     succeeded: bool,
+    notes: Option<&str>,
     email_notifier: &EmailNotifier,
 ) -> Result<(), ApplicationError> {
     let notification = locked(|| {
-        let notification = database.finish_entry(id, succeeded)?;
+        let notification = database.finish_entry(id, succeeded, notes, lab_now())?;
         if !succeeded {
             replan(database)?;
         }
