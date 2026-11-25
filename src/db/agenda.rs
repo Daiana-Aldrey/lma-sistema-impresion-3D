@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 use sqlx::SqliteConnection;
 
 use super::Database;
+use super::file_store::FileStore;
 use super::notifications::{insert_notification, resolve_operator_sender_email};
 use crate::constants::model_constants::TOTAL_MARGIN_MINUTES;
 use crate::models::agenda::{AgendaEntry, Notification};
@@ -538,19 +539,21 @@ impl Database {
                 ));
             }
 
+            let gcode_path = FileStore::gcode_path(key);
             sqlx::query(
-                "UPDATE print_files SET gcode = ?, gcode_origin = 'operador', \
+                "UPDATE print_files SET gcode_path = ?, gcode_origin = 'operador', \
                         estimated_minutes = COALESCE(?, estimated_minutes), filament_mm = ?, \
                         slicing_status = 'done', slicing_error = NULL \
                  WHERE print_request_id = ? AND file_number = ?",
             )
-            .bind(gcode)
+            .bind(&gcode_path)
             .bind(estimated_minutes)
             .bind(filament_mm(gcode))
             .bind(key.print_request_id)
             .bind(key.file_number)
             .execute(&mut *transaction)
             .await?;
+            self.files.write(&gcode_path, gcode.as_bytes())?;
             sqlx::query(
                 "DELETE FROM agenda_entries WHERE result IS NULL AND print_request_id = ?1 AND piece_number IN \
                      (SELECT piece_number FROM pieces WHERE print_request_id = ?1 AND file_number = ?2)",

@@ -37,12 +37,13 @@ fn main() -> Result<(), ApplicationError> {
     let static_dir = configuration.static_dir.clone();
     log_info(&format!("Serving the web page from {}", static_dir.display()));
 
-    let database = Database::connect(&configuration.database_url).map_err(|err| {
+    let database = Database::connect(&configuration.database_url, &configuration.files_dir).map_err(|err| {
         log_error(&format!("Could not connect to the database: {}", err));
         err
     })?;
     let database = Arc::new(database);
     log_info("Connected to the database and migrations applied");
+    log_info(&format!("Storing the files in {}", configuration.files_dir.display()));
 
     auth_service::ensure_superadmin(&database, &auth_config).map_err(|err| {
         log_error(&format!("Could not create the initial superadmin: {}", err));

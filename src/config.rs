@@ -57,6 +57,7 @@ pub struct ServerConfiguration {
     pub port: u16,
     pub database_url: String,
     pub static_dir: PathBuf,
+    pub files_dir: PathBuf,
 }
 
 impl ServerConfiguration {
@@ -82,11 +83,14 @@ impl ServerConfiguration {
 
         let static_dir = get("STATIC_DIR").unwrap_or_else(|| "frontend/dist".to_string());
 
+        let files_dir = get("FILES_DIR").unwrap_or_else(|| "data/files".to_string());
+
         ServerConfiguration {
             host,
             port,
             database_url,
             static_dir: PathBuf::from(static_dir),
+            files_dir: PathBuf::from(files_dir),
         }
     }
 
@@ -236,6 +240,7 @@ mod tests {
         assert_eq!(config.port, 8080);
         assert_eq!(config.database_url, "sqlite://lma.db");
         assert_eq!(config.static_dir, PathBuf::from("frontend/dist"));
+        assert_eq!(config.files_dir, PathBuf::from("data/files"));
     }
 
     #[test]
@@ -285,6 +290,7 @@ mod tests {
             port: 3000,
             database_url: "sqlite://test.db".to_string(),
             static_dir: PathBuf::from("frontend/dist"),
+            files_dir: PathBuf::from("data/files"),
         };
         assert_eq!(config.get_address(), "127.0.0.1:3000")
     }

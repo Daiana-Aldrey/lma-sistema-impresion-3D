@@ -4,7 +4,10 @@ use sqlx::query::QueryAs;
 use sqlx::sqlite::SqliteArguments;
 use sqlx::{AssertSqlSafe, Sqlite, SqliteConnection};
 
+use std::path::PathBuf;
+
 use super::Database;
+use super::file_store::FileStore;
 use super::notifications::insert_notification;
 use crate::slicer::stl_file::{ FileKey, StlFile};
 use crate::models::print_request::{ticket_code, NewPrintRequest, Piece, PrintParameters, PrintRequest, PrintRequestDetail, UpdatedParameters};
@@ -15,26 +18,6 @@ use crate::slicer::gcode_info::{estimated_minutes, filament_mm};
 use crate::slicer::slicer::SlicingParameters;
 use crate::utils::error::ApplicationError;
 
-use std::ffi::{c_char, c_int, c_void};
-// Externo usado para el cargado de datos eficiente
-unsafe extern "C" {
-    fn sqlite3_blob_open(
-        db: *mut c_void,
-        z_db: *const c_char,
-        z_table: *const c_char,
-        z_column: *const c_char,
-        i_row: i64,
-        flags: c_int,
-        pp_blob: *mut *mut c_void,
-    ) -> c_int;
-    fn sqlite3_blob_write(
-        blob: *mut c_void,
-        z: *const c_void,
-        n: c_int,
-        i_offset: c_int,
-    ) -> c_int;
-    fn sqlite3_blob_close(blob: *mut c_void) -> c_int;
-}
 /// Columnas que se insertan al crear una solicitud (sin id ni created_at, que los pone SQLite).
 const INSERT_COLUMNS: &str = "name, email, description, material, layer_height, \
      infill_percent, infill_pattern, supports, orientation, quality, params_unknown";
@@ -123,9 +106,8 @@ fn bind_new_request<'q, O>(
         .bind(parameters.params_unknown)
 }
 
-/// Columnas que se leen de un archivo, en el orden de `StlFileRow`. El STL no se trae:
-/// solo su tamaño, para no cargar los bytes cuando no hacen falta.
-pub(super) const FILE_COLUMNS: &str = "print_request_id, file_number, file_name, length(stl), \
+/// Columnas que se leen de un archivo, en el orden de `StlFileRow`.
+pub(super) const FILE_COLUMNS: &str = "print_request_id, file_number, file_name, size_bytes, \
      created_at, slicing_status, slicing_error, gcode_origin, estimated_minutes";
 
 type StlFileRow = (
@@ -303,8 +285,7 @@ impl Database {
     }
 
     /// Solo para los tests: agrega un archivo, con el número siguiente, a una solicitud
-    /// ya creada. En la aplicación los archivos se guardan junto con la solicitud
-    /// (ver `create_print_request_with_files`).
+    /// ya creada. En la aplicación los archivos llegan por la transferencia por chunks.
     #[cfg(test)]
     pub fn save_stl(
         &self,
@@ -312,20 +293,43 @@ impl Database {
         file_name: &str,
         bytes: &[u8],
     ) -> Result<StlFile, ApplicationError> {
+        self.runtime.block_on(async {
+            let mut transaction = self.pool.begin().await?;
+            let (file_number,): (i64,) = sqlx::query_as(
+                "SELECT COALESCE(MAX(file_number), 0) + 1 FROM print_files WHERE print_request_id = ?",
+            )
+            .bind(print_request_id)
+            .fetch_one(&mut *transaction)
+            .await?;
+            let key = FileKey { print_request_id, file_number };
+            let row = self.insert_test_file(&mut transaction, key, file_name, bytes).await?;
+            transaction.commit().await?;
+            Ok(row_to_stl_file(row))
+        })
+    }
+
+    #[cfg(test)]
+    async fn insert_test_file(
+        &self,
+        connection: &mut SqliteConnection,
+        key: FileKey,
+        file_name: &str,
+        bytes: &[u8],
+    ) -> Result<StlFileRow, ApplicationError> {
+        let model_path = FileStore::model_path(key, file_name);
+        self.files.write(&model_path, bytes)?;
         let query = format!(
-            "INSERT INTO print_files (print_request_id, file_number, file_name, stl) \
-             VALUES (?1, (SELECT COALESCE(MAX(file_number), 0) + 1 FROM print_files \
-                          WHERE print_request_id = ?1), ?2, ?3) \
-             RETURNING {FILE_COLUMNS}"
+            "INSERT INTO print_files (print_request_id, file_number, file_name, model_path, size_bytes) \
+             VALUES (?, ?, ?, ?, ?) RETURNING {FILE_COLUMNS}"
         );
-        let row: StlFileRow = self.runtime.block_on(
-            sqlx::query_as(AssertSqlSafe(query))
-                .bind(print_request_id)
-                .bind(file_name)
-                .bind(bytes)
-                .fetch_one(&self.pool),
-        )?;
-        Ok(row_to_stl_file(row))
+        Ok(sqlx::query_as(AssertSqlSafe(query))
+            .bind(key.print_request_id)
+            .bind(key.file_number)
+            .bind(file_name)
+            .bind(&model_path)
+            .bind(bytes.len() as i64)
+            .fetch_one(&mut *connection)
+            .await?)
     }
 
     pub fn get_file(&self, key: FileKey) -> Result<Option<StlFile>, ApplicationError> {
@@ -341,29 +345,40 @@ impl Database {
         Ok(row.map(row_to_stl_file))
     }
 
-    pub fn get_stl(&self, key: FileKey) -> Result<Option<Vec<u8>>, ApplicationError> {
-        let row: Option<(Vec<u8>,)> = self.runtime.block_on(
+    fn file_paths(&self, key: FileKey) -> Result<Option<(String, Option<String>)>, ApplicationError> {
+        Ok(self.runtime.block_on(
             sqlx::query_as(
-                "SELECT stl FROM print_files WHERE print_request_id = ? AND file_number = ?",
+                "SELECT model_path, gcode_path FROM print_files WHERE print_request_id = ? AND file_number = ?",
             )
             .bind(key.print_request_id)
             .bind(key.file_number)
             .fetch_optional(&self.pool),
-        )?;
-        Ok(row.map(|(stl,)| stl))
+        )?)
+    }
+
+    pub fn get_stl(&self, key: FileKey) -> Result<Option<Vec<u8>>, ApplicationError> {
+        match self.file_paths(key)? {
+            Some((model_path, _)) => Ok(Some(self.files.read(&model_path)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Dónde está el modelo en disco, para que el slicer lo lea sin copiarlo.
+    pub fn model_location(&self, key: FileKey) -> Result<Option<PathBuf>, ApplicationError> {
+        Ok(self
+            .file_paths(key)?
+            .map(|(model_path, _)| self.files.absolute(&model_path)))
     }
 
     #[cfg(test)]
     pub fn get_gcode(&self, key: FileKey) -> Result<Option<String>, ApplicationError> {
-        let row: Option<(Option<String>,)> = self.runtime.block_on(
-            sqlx::query_as(
-                "SELECT gcode FROM print_files WHERE print_request_id = ? AND file_number = ?",
-            )
-            .bind(key.print_request_id)
-            .bind(key.file_number)
-            .fetch_optional(&self.pool),
-        )?;
-        Ok(row.and_then(|(gcode,)| gcode))
+        match self.file_paths(key)? {
+            Some((_, Some(gcode_path))) => {
+                let bytes = self.files.read(&gcode_path)?;
+                Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+            }
+            _ => Ok(None),
+        }
     }
 
     /// Guarda el G-code que generó el slicer, con la duración que trae escrita. Si mientras
@@ -372,14 +387,15 @@ impl Database {
     /// Las sugerencias sin confirmar de ese archivo se descartan, porque se calcularon sin
     /// saber cuánto dura: la agenda las vuelve a proponer con la duración real.
     pub fn save_gcode(&self, key: FileKey, gcode: &str) -> Result<(), ApplicationError> {
+        let gcode_path = FileStore::gcode_path(key);
         self.runtime.block_on(async {
             let mut transaction = self.pool.begin().await?;
             let updated = sqlx::query(
                 "UPDATE print_files \
-                    SET gcode = ?, estimated_minutes = ?, filament_mm = ?, slicing_status = 'done', slicing_error = NULL \
+                    SET gcode_path = ?, estimated_minutes = ?, filament_mm = ?, slicing_status = 'done', slicing_error = NULL \
                     WHERE print_request_id = ? AND file_number = ? AND gcode_origin = 'auto'",
             )
-            .bind(gcode)
+            .bind(&gcode_path)
             .bind(estimated_minutes(gcode))
             .bind(filament_mm(gcode))
             .bind(key.print_request_id)
@@ -387,6 +403,7 @@ impl Database {
             .execute(&mut *transaction)
             .await?;
             if updated.rows_affected() > 0 {
+                self.files.write(&gcode_path, gcode.as_bytes())?;
                 sqlx::query(
                     "DELETE FROM agenda_entries \
                      WHERE result IS NULL AND confirmed_at IS NULL AND print_request_id = ?1 \
@@ -399,9 +416,8 @@ impl Database {
                 .await?;
             }
             transaction.commit().await?;
-            Ok::<_, sqlx::Error>(())
-        })?;
-        Ok(())
+            Ok::<_, ApplicationError>(())
+        })
     }
 
     pub fn save_slicing_error(&self, key: FileKey, message: &str) -> Result<(), ApplicationError> {
@@ -477,9 +493,8 @@ impl Database {
         Ok(row_to_print_request(request_row))
     }
 
-    /// Creates a row in `print_files` for the upload
-    /// Crea la fila en `print_files` pre-alocando `total_size` bytes con `zeroblob`
-    /// y sus `copies` piezas en una transacción.
+    /// Crea la fila en `print_files`, el archivo vacío en disco con su tamaño final y las
+    /// `copies` piezas, en una transacción. Los chunks después se escriben en su lugar.
     pub fn create_empty_stl_file(
         &self,
         print_request_id: i64,
@@ -490,21 +505,33 @@ impl Database {
         self.runtime.block_on(async {
             let mut tx = self.pool.begin().await?;
 
-            let row: Option<(i64, i64)> = sqlx::query_as(
-                "INSERT INTO print_files (print_request_id, file_number, file_name, stl) \
-                 SELECT ?1, COALESCE((SELECT MAX(file_number) FROM print_files WHERE print_request_id = ?1), 0) + 1, ?2, zeroblob(?3) \
-                 WHERE EXISTS (SELECT 1 FROM print_requests WHERE id = ?1) \
-                 RETURNING rowid, file_number",
+            let next: Option<(i64,)> = sqlx::query_as(
+                "SELECT COALESCE((SELECT MAX(file_number) FROM print_files WHERE print_request_id = ?1), 0) + 1 \
+                 FROM print_requests WHERE id = ?1",
             )
                 .bind(print_request_id)
-                .bind(file_name)
-                .bind(i64::from(total_size))
                 .fetch_optional(&mut *tx)
                 .await?;
-
-            let (rowid, file_number) = row.ok_or_else(|| {
+            let (file_number,) = next.ok_or_else(|| {
                 ApplicationError::NotFound(format!("la solicitud {}", print_request_id))
             })?;
+            let key = FileKey {
+                print_request_id,
+                file_number,
+            };
+            let model_path = FileStore::model_path(key, file_name);
+
+            let (rowid,): (i64,) = sqlx::query_as(
+                "INSERT INTO print_files (print_request_id, file_number, file_name, model_path, size_bytes) \
+                 VALUES (?, ?, ?, ?, ?) RETURNING rowid",
+            )
+                .bind(print_request_id)
+                .bind(file_number)
+                .bind(file_name)
+                .bind(&model_path)
+                .bind(i64::from(total_size))
+                .fetch_one(&mut *tx)
+                .await?;
 
             for _ in 0..copies.max(1) {
                 sqlx::query(
@@ -518,84 +545,74 @@ impl Database {
                     .await?;
             }
 
+            self.files.create(&model_path, u64::from(total_size))?;
             tx.commit().await?;
-            Ok((
-                rowid,
-                FileKey {
-                    print_request_id,
-                    file_number,
-                },
-            ))
+            Ok((rowid, key))
         })
     }
 
-    /// Escribe `chunk` en `offset` in-place usando SQLite Incremental BLOB I/O (O(1)).
+    fn paths_by_rowid(&self, rowid: i64) -> Result<(String, Option<String>), ApplicationError> {
+        let row: Option<(String, Option<String>)> = self.runtime.block_on(
+            sqlx::query_as("SELECT model_path, gcode_path FROM print_files WHERE rowid = ?")
+                .bind(rowid)
+                .fetch_optional(&self.pool),
+        )?;
+        row.ok_or_else(|| ApplicationError::NotFound(format!("el archivo {}", rowid)))
+    }
+
+    /// Escribe `chunk` en `offset` del archivo en disco, sin tocar el resto. No deja
+    /// escribir más allá del tamaño que se declaró al crear el archivo.
     pub fn append_stl_chunk(
         &self,
         rowid: i64,
         offset: u64,
         chunk: &[u8],
     ) -> Result<(), ApplicationError> {
-        let n = c_int::try_from(chunk.len())
-            .map_err(|_| ApplicationError::BadRequest("chunk demasiado grande".into()))?;
-        let off = c_int::try_from(offset)
-            .map_err(|_| ApplicationError::BadRequest("offset fuera de rango".into()))?;
-
-        self.runtime.block_on(async {
-            let mut conn = self.pool.acquire().await?;
-            let mut handle = conn.lock_handle().await?;
-            let db = handle.as_raw_handle().as_ptr().cast::<c_void>();
-
-            let mut blob: *mut c_void = std::ptr::null_mut();
-            let rc_open = unsafe {
-                sqlite3_blob_open(
-                    db,
-                    c"main".as_ptr(),
-                    c"print_files".as_ptr(),
-                    c"stl".as_ptr(),
-                    rowid,
-                    1,
-                    &mut blob,
-                )
-            };
-            if rc_open != 0 || blob.is_null() {
-                return Err(ApplicationError::NotFound(format!("el archivo {}", rowid)));
-            }
-
-            let rc_write =
-                unsafe { sqlite3_blob_write(blob, chunk.as_ptr().cast::<c_void>(), n, off) };
-            unsafe { sqlite3_blob_close(blob) };
-
-            if rc_write != 0 {
-                return Err(ApplicationError::BadRequest(format!(
-                    "error escribiendo en archivo {} offset {} (código SQLite {})",
-                    rowid, offset, rc_write
-                )));
-            }
-            Ok(())
-        })
+        let row: Option<(String, i64)> = self.runtime.block_on(
+            sqlx::query_as("SELECT model_path, size_bytes FROM print_files WHERE rowid = ?")
+                .bind(rowid)
+                .fetch_optional(&self.pool),
+        )?;
+        let (model_path, size_bytes) =
+            row.ok_or_else(|| ApplicationError::NotFound(format!("el archivo {}", rowid)))?;
+        if offset + chunk.len() as u64 > size_bytes as u64 {
+            return Err(ApplicationError::BadRequest(format!(
+                "el chunk en {} se pasa del tamaño del archivo {}",
+                offset, rowid
+            )));
+        }
+        Ok(self.files.write_at(&model_path, offset, chunk)?)
     }
+
     pub fn get_transfer_download_info(
         &self,
         key: FileKey,
         is_gcode: bool,
     ) -> Result<Option<(i64, String, i64)>, ApplicationError> {
-        let query = if is_gcode {
-            "SELECT rowid, file_name, length(CAST(gcode AS BLOB)) FROM print_files \
-             WHERE print_request_id = ? AND file_number = ? AND gcode IS NOT NULL"
-        } else {
-            "SELECT rowid, file_name, length(stl) FROM print_files \
-             WHERE print_request_id = ? AND file_number = ?"
-        };
-
-        let row: Option<(i64, String, Option<i64>)> = self.runtime.block_on(
-            sqlx::query_as(query)
+        let row: Option<(i64, String, i64, Option<String>)> = self.runtime.block_on(
+            sqlx::query_as(
+                "SELECT rowid, file_name, size_bytes, gcode_path FROM print_files \
+                 WHERE print_request_id = ? AND file_number = ?",
+            )
                 .bind(key.print_request_id)
                 .bind(key.file_number)
                 .fetch_optional(&self.pool),
         )?;
-
-        Ok(row.and_then(|(id, name, len)| len.map(|l| (id, name, l))))
+        let Some((rowid, file_name, size_bytes, gcode_path)) = row else {
+            return Ok(None);
+        };
+        if !is_gcode {
+            return Ok(Some((rowid, file_name, size_bytes)));
+        }
+        match gcode_path {
+            Some(gcode_path) => {
+                let size = i64::try_from(self.files.len(&gcode_path)?).map_err(|_| {
+                    ApplicationError::InternalServerError(format!("el G-code {} es demasiado grande", key))
+                })?;
+                Ok(Some((rowid, file_name, size)))
+            }
+            None => Ok(None),
+        }
     }
 
     pub fn get_transfer_chunk(
@@ -605,21 +622,13 @@ impl Database {
         offset: u64,
         len: usize,
     ) -> Result<Vec<u8>, ApplicationError> {
-        let query = if is_gcode {
-            "SELECT substr(CAST(gcode AS BLOB), ?, ?) FROM print_files WHERE rowid = ?"
+        let (model_path, gcode_path) = self.paths_by_rowid(rowid)?;
+        let path = if is_gcode {
+            gcode_path.ok_or_else(|| ApplicationError::NotFound(format!("el G-code del archivo {}", rowid)))?
         } else {
-            "SELECT substr(stl, ?, ?) FROM print_files WHERE rowid = ?"
+            model_path
         };
-
-        let row: Option<(Vec<u8>,)> = self.runtime.block_on(
-            sqlx::query_as(query)
-                .bind(offset as i64 + 1)
-                .bind(len as i64)
-                .bind(rowid)
-                .fetch_optional(&self.pool),
-        )?;
-        row.map(|(bytes,)| bytes)
-            .ok_or_else(|| ApplicationError::NotFound(format!("el archivo {}", rowid)))
+        Ok(self.files.read_at(&path, offset, len)?)
     }
     ///Indicates the state of the file for the slicer
     pub fn mark_stl_ready(&self, rowid: i64) -> Result<Option<FileKey>, ApplicationError> {
@@ -671,10 +680,6 @@ impl Database {
                     .await?;
             let request_id = request_row.id;
 
-            let insert_file = format!(
-                "INSERT INTO print_files (print_request_id, file_number, file_name, stl) \
-                 VALUES (?, ?, ?, ?) RETURNING {FILE_COLUMNS}"
-            );
             let insert_piece = format!(
                 "INSERT INTO pieces (print_request_id, piece_number, file_number) \
                  VALUES (?, ?, ?) RETURNING {PIECE_COLUMNS}"
@@ -683,13 +688,12 @@ impl Database {
             let mut piece_rows: Vec<PieceRow> = Vec::new();
             for (index, file) in files.iter().enumerate() {
                 let file_number = index as i64 + 1;
+                let key = FileKey {
+                    print_request_id: request_id,
+                    file_number,
+                };
                 file_rows.push(
-                    sqlx::query_as(AssertSqlSafe(insert_file.as_str()))
-                        .bind(request_id)
-                        .bind(file_number)
-                        .bind(&file.file_name)
-                        .bind(&file.bytes)
-                        .fetch_one(&mut *transaction)
+                    self.insert_test_file(&mut transaction, key, &file.file_name, &file.bytes)
                         .await?,
                 );
                 for _ in 0..file.copies {
@@ -727,7 +731,7 @@ impl Database {
                 .await?;
 
             transaction.commit().await?;
-            Ok::<_, sqlx::Error>((request_row, file_rows, piece_rows))
+            Ok::<_, ApplicationError>((request_row, file_rows, piece_rows))
         })?;
         Ok((
             row_to_print_request(request_row),
@@ -1078,18 +1082,7 @@ mod tests {
         let database = test_database();
         let request = create_test_request(&database);
         let file = database.save_stl(request.id, "pieza.stl", b"solid a").unwrap().key();
-        database
-            .runtime
-            .block_on(
-                sqlx::query(
-                    "UPDATE print_files SET gcode = 'G1 operador', gcode_origin = 'operador' \
-                     WHERE print_request_id = ? AND file_number = ?",
-                )
-                .bind(file.print_request_id)
-                .bind(file.file_number)
-                .execute(&database.pool),
-            )
-            .unwrap();
+        database.replace_gcode(file, "G1 operador", None).unwrap();
 
         database.save_gcode(file, "G1 slicer").unwrap();
         database.save_slicing_error(file, "falló").unwrap();
@@ -1181,5 +1174,40 @@ mod tests {
             database.get_transfer_chunk(g_rowid, true, 0, g_size as usize).unwrap(),
             b"G28\nG1 X10\n"
         );
+    }
+    #[test]
+    fn test_models_and_gcode_live_on_disk_and_the_database_keeps_their_paths() {
+        let database = test_database();
+        let request = database.create_empty_print_request(&new_request()).unwrap();
+        let (rowid, file_key) = database.create_empty_stl_file(request.id, "Avión.STL", 7, 1).unwrap();
+        database.append_stl_chunk(rowid, 0, b"solid a").unwrap();
+        database.save_gcode(file_key, "G28\n").unwrap();
+
+        let (model_path, gcode_path): (String, Option<String>) = database
+            .runtime
+            .block_on(
+                sqlx::query_as("SELECT model_path, gcode_path FROM print_files WHERE rowid = ?")
+                    .bind(rowid)
+                    .fetch_one(&database.pool),
+            )
+            .unwrap();
+        assert_eq!(model_path, format!("{}/1.stl", request.id));
+        assert_eq!(gcode_path, Some(format!("{}/1.gcode", request.id)));
+        assert_eq!(std::fs::read(database.files.absolute(&model_path)).unwrap(), b"solid a");
+        assert_eq!(
+            database.model_location(file_key).unwrap(),
+            Some(database.files.absolute(&model_path))
+        );
+        assert_eq!(
+            std::fs::read(database.files.absolute(&gcode_path.unwrap())).unwrap(),
+            b"G28\n"
+        );
+
+        let columns: Vec<(String,)> = database
+            .runtime
+            .block_on(sqlx::query_as("SELECT name FROM pragma_table_info('print_files')").fetch_all(&database.pool))
+            .unwrap();
+        let columns: Vec<&str> = columns.iter().map(|(name,)| name.as_str()).collect();
+        assert!(!columns.contains(&"stl") && !columns.contains(&"gcode"), "{columns:?}");
     }
 }

@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -5,6 +6,7 @@ use sqlx::SqlitePool;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use tokio::runtime::Runtime;
 
+use super::file_store::FileStore;
 use crate::utils::error::ApplicationError;
 
 const MAX_CONNECTIONS: u32 = 5;
@@ -14,10 +16,12 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct Database {
     pub(super) runtime: Runtime,
     pub(super) pool: SqlitePool,
+    pub(super) files: FileStore,
 }
 
 impl Database {
-    pub fn connect(database_url: &str) -> Result<Self, ApplicationError> {
+    pub fn connect(database_url: &str, files_dir: &Path) -> Result<Self, ApplicationError> {
+        let files = FileStore::new(files_dir)?;
         let runtime = Runtime::new()?;
 
         let options = SqliteConnectOptions::from_str(database_url)?
@@ -34,7 +38,7 @@ impl Database {
 
         runtime.block_on(sqlx::migrate!("./migrations").run(&pool))?;
 
-        Ok(Self { runtime, pool })
+        Ok(Self { runtime, pool, files })
     }
 
     pub fn is_healthy(&self) -> bool {
@@ -71,8 +75,11 @@ pub mod test_support {
         let number = COUNTER.fetch_add(1, Ordering::SeqCst);
         let path =
             std::env::temp_dir().join(format!("lma-test-{}-{}.db", std::process::id(), number));
+        let files_dir =
+            std::env::temp_dir().join(format!("lma-test-{}-{}-files", std::process::id(), number));
         let _ = std::fs::remove_file(&path);
-        Database::connect(&format!("sqlite://{}", path.display())).unwrap()
+        let _ = std::fs::remove_dir_all(&files_dir);
+        Database::connect(&format!("sqlite://{}", path.display()), &files_dir).unwrap()
     }
 
     pub fn create_test_request(database: &Database) -> PrintRequest {
