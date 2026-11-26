@@ -40,7 +40,7 @@ Para encontrar el código muerto saqué todos los `#[allow(dead_code)]` y `#[all
   - el archivo vacío `models/lma/lma.rs`.
 - **Del código de Felipe:** `NewPrintFile::from_multipart`, que había quedado marcado como `#[cfg(test)]` y solo lo usaban sus propios tests, y un `mut` que sobraba en el front.
 - **Front:** el componente `ApiConsoleDrawer`, que no estaba en ninguna pantalla, y el registro de pedidos de la agenda que lo alimentaba, que se llenaba y nadie leía.
-- **Archivos de prueba:** saqué `ejemplos/Moleculas` (22 MB), que Felipe había subido para probar con Wireshark. Dejé los del avión, que son chicos.
+- **Archivos de prueba:** saqué `ejemplos/Moleculas` (22 MB), que Felipe había subido para probar con Wireshark. Los del avión también los saqué de esta rama para no inflar el diff; quedaron en la rama `file-example`.
 - **`.gitignore`:** agregué `uploads/`, que había quedado de correr la rama `arch`.
 
 ### Decisiones
