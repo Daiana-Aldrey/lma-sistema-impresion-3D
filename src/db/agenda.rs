@@ -11,7 +11,8 @@ use super::database::Transaction;
 use super::file_store::FileStore;
 use crate::models::agenda::{AgendaEntry, EntryState, PieceCounts, RequestSummary, WaitingPiece};
 use crate::models::lma::{Printer, PrinterStatus};
-use crate::models::scheduler::agenda_json::{format_agenda_date_time as format_time, parse_agenda_date_time};
+use crate::models::status::{PieceStatus, PrintRequestStatus};
+use crate::models::scheduler::agenda_time::{format_agenda_date_time as format_time, parse_agenda_date_time};
 use crate::models::scheduler::TimeRange;
 use crate::models::print_file::{FileKey, Gcode};
 use crate::utils::error::ApplicationError;
@@ -67,8 +68,8 @@ fn row_to_entry(
         piece_status,
         gcode_source,
     ): EntryRow,
-) -> AgendaEntry {
-    AgendaEntry {
+) -> Result<AgendaEntry, ApplicationError> {
+    Ok(AgendaEntry {
         id,
         print_request_id,
         piece_number,
@@ -82,9 +83,9 @@ fn row_to_entry(
         end,
         confirmed,
         result,
-        piece_status,
+        piece_status: PieceStatus::parse(&piece_status)?,
         gcode_source,
-    }
+    })
 }
 
 /// Las piezas con lo que necesita el scheduler para ordenarlas.
@@ -174,7 +175,10 @@ impl Database {
                 .bind(from)
                 .fetch_all(&self.pool),
         )?;
-        Ok(rows.into_iter().map(row_to_entry).collect())
+        rows
+            .into_iter()
+            .map(row_to_entry)
+            .collect::<Result<Vec<AgendaEntry>, ApplicationError>>()
     }
 
     pub fn get_agenda_entry(&self, id: i64) -> Result<AgendaEntry, ApplicationError> {
@@ -185,6 +189,7 @@ impl Database {
                 .fetch_optional(&self.pool),
         )?;
         row.map(row_to_entry)
+            .transpose()?
             .ok_or_else(|| ApplicationError::NotFound(format!("el turno {}", id)))
     }
 
@@ -215,7 +220,7 @@ impl Transaction<'_> {
             piece_number,
             confirmed,
             active,
-            piece_status,
+            piece_status: PieceStatus::parse(&piece_status)?,
             has_gcode,
             printer_id,
             start_at,
@@ -338,13 +343,18 @@ impl Transaction<'_> {
             .bind(print_request_id)
             .fetch_optional(&mut *self.connection),
         )?;
-        Ok(row.map(|(status, name, email, created_at, approved_by_user_id)| RequestSummary {
-            status,
-            name,
-            email,
-            created_at,
-            approved_by_user_id,
-        }))
+        row.map(
+            |(status, name, email, created_at, approved_by_user_id)| -> Result<RequestSummary, ApplicationError> {
+                Ok(RequestSummary {
+                    status: PrintRequestStatus::parse(&status)?,
+                    name,
+                    email,
+                    created_at,
+                    approved_by_user_id,
+                })
+            },
+        )
+        .transpose()
     }
 
     pub fn piece_counts(&mut self, print_request_id: i64) -> Result<PieceCounts, ApplicationError> {

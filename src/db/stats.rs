@@ -6,7 +6,8 @@ use chrono::{DateTime, Local, NaiveDateTime, Utc};
 use super::Database;
 use crate::models::print_run::PrintRun;
 use crate::models::print_stats::{BusyPeriod, PieceRow, PrinterInfo, RequestRow};
-use crate::models::scheduler::agenda_json::parse_agenda_date_time;
+use crate::models::scheduler::agenda_time::parse_agenda_date_time;
+use crate::models::status::PieceStatus;
 use crate::utils::error::ApplicationError;
 
 /// (id, solicitud, pieza, impresora, inicio real, fin real, turno desde, turno hasta,
@@ -148,10 +149,15 @@ impl Database {
         let rows: Vec<(i64, String)> = self.runtime.block_on(
             sqlx::query_as("SELECT print_request_id, status FROM pieces").fetch_all(&self.pool),
         )?;
-        Ok(rows
+        rows
             .into_iter()
-            .map(|(print_request_id, status)| PieceRow { print_request_id, status })
-            .collect())
+            .map(|(print_request_id, status)| {
+                Ok(PieceRow {
+                    print_request_id,
+                    status: PieceStatus::parse(&status)?,
+                })
+            })
+            .collect::<Result<Vec<PieceRow>, ApplicationError>>()
     }
 
     pub fn list_printers_for_stats(&self) -> Result<Vec<PrinterInfo>, ApplicationError> {
@@ -176,6 +182,7 @@ mod tests {
     use crate::models::print_request::{NewPrintFile, NewPrintRequest};
     use crate::models::scheduler::LabHours;
     use crate::models::print_file::FileKey;
+    use crate::models::status::PieceStatus;
 
     const FROM: &str = "2000-01-01T00:00";
     const TO: &str = "2100-01-01T00:00";
@@ -437,7 +444,7 @@ mod tests {
         let now = Local::now().naive_local().and_utc();
         assert!((now - requests[0].created_at).num_minutes().abs() < 5);
         assert_eq!(pieces.len(), 1);
-        assert_eq!(pieces[0].status, "pendiente");
+        assert_eq!(pieces[0].status, PieceStatus::Pendiente);
         // las dos impresoras que crea la migración
         assert_eq!(printers.len(), 2);
         assert!(printers.iter().all(|printer| printer.active));
