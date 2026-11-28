@@ -357,6 +357,18 @@ impl Transaction<'_> {
         .transpose()
     }
 
+    pub fn latest_planned_end(
+        &mut self,
+        print_request_id: i64,
+    ) -> Result<Option<DateTime<Utc>>, ApplicationError> {
+        let (end,): (Option<String>,) = self.runtime.block_on(
+            sqlx::query_as("SELECT MAX(end_at) FROM agenda_entries WHERE print_request_id = ? AND result IS NULL")
+                .bind(print_request_id)
+                .fetch_one(&mut *self.connection),
+        )?;
+        Ok(end.as_deref().and_then(parse_agenda_date_time))
+    }
+
     pub fn piece_counts(&mut self, print_request_id: i64) -> Result<PieceCounts, ApplicationError> {
         let (pieces, started, finished): (i64, i64, i64) = self.runtime.block_on(
             sqlx::query_as(

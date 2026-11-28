@@ -123,6 +123,21 @@ impl PrintRequest {
             .iter()
             .filter(move |piece| piece.file_number == file_number)
     }
+
+    /// Suma lo que estima el G-code de cada pieza no cancelada. `None` mientras algún
+    /// archivo no tenga estimación (por ejemplo, con el G-code todavía generándose).
+    pub fn estimated_minutes(&self) -> Option<i64> {
+        self.pieces
+            .iter()
+            .filter(|piece| piece.status != "cancelada")
+            .map(|piece| {
+                self.files
+                    .iter()
+                    .find(|file| file.file_number == piece.file_number)
+                    .and_then(|file| file.estimated_minutes)
+            })
+            .sum()
+    }
 }
 
 impl PrintFile {
@@ -1233,6 +1248,24 @@ mod tests {
         assert_eq!(request.ticket, "LMA-2026-10-00007");
         assert!(request.files.is_empty());
         assert!(request.pieces.is_empty());
+    }
+
+    #[test]
+    fn test_estimated_minutes_sums_every_piece_but_cancelled() {
+        let value = json::parse(
+            r#"{"id":42,"ticket":"LMA-2026-11-00042","name":"Ana","email":"ana@fi.uba.ar","description":"Avión","created_at":"x","status":"aprobada",
+                "files":[{"file_number":1,"file_name":"fuselaje.stl","size_bytes":10,"created_at":"x","slicing_status":"done","slicing_error":null,"estimated_minutes":90},
+                         {"file_number":2,"file_name":"ala.stl","size_bytes":20,"created_at":"x","slicing_status":"done","slicing_error":null,"estimated_minutes":30}],
+                "pieces":[{"piece_number":1,"code":"a","file_number":1,"status":"pendiente"},
+                          {"piece_number":2,"code":"b","file_number":2,"status":"finalizada"},
+                          {"piece_number":3,"code":"c","file_number":2,"status":"programada"},
+                          {"piece_number":4,"code":"d","file_number":2,"status":"cancelada"}]}"#,
+        )
+        .unwrap();
+        let mut request = PrintRequest::from_json(&value).unwrap();
+        assert_eq!(request.estimated_minutes(), Some(150));
+        request.files[1].estimated_minutes = None;
+        assert_eq!(request.estimated_minutes(), None);
     }
 
     #[test]

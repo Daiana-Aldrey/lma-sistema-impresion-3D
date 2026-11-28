@@ -1,4 +1,5 @@
-use crate::calendar::{CalendarDate, format_duration, format_time};
+use crate::calendar::{CalendarDate, format_time};
+use crate::format;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Printer {
@@ -103,7 +104,7 @@ impl AgendaEntry {
     }
 
     pub fn duration_str(&self) -> String {
-        format_duration(self.duration_minutes)
+        format::duration(self.duration_minutes as f64)
     }
 
     /// Se puede confirmar con cualquier G-code: el del operador o el automático.
@@ -186,7 +187,7 @@ mod tests {
         let entry = entry(false, None, "pendiente");
         assert_eq!(entry.start_time_str(), "13:30");
         assert_eq!(entry.end_time_str(), "16:00");
-        assert_eq!(entry.duration_str(), "2h 30m");
+        assert_eq!(entry.duration_str(), "2 h 30 min");
         assert_eq!(entry.start_hour(), 13.5);
     }
 

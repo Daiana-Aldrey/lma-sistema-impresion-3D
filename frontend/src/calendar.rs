@@ -222,14 +222,6 @@ pub fn format_time(minutes: u32) -> String {
 }
 
 // 150 -> "2h 30m", 120 -> "2h", 45 -> "45m".
-pub fn format_duration(minutes: u32) -> String {
-    match (minutes / 60, minutes % 60) {
-        (0, rest) => format!("{rest}m"),
-        (hours, 0) => format!("{hours}h"),
-        (hours, rest) => format!("{hours}h {rest}m"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -277,9 +269,6 @@ mod tests {
         assert_eq!(parse_time("09:30"), Some(570));
         assert_eq!(parse_time("24:00"), None);
         assert_eq!(format_time(570), "09:30");
-        assert_eq!(format_duration(150), "2h 30m");
-        assert_eq!(format_duration(120), "2h");
-        assert_eq!(format_duration(45), "45m");
     }
 
     #[test]

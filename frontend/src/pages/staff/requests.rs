@@ -7,7 +7,7 @@ use leptos::task::spawn_local;
 use super::params_editor::{PARAMETER_COUNT, ParamsEditor, filled_count};
 use super::requesters::RequesterList;
 use crate::api::{self, Piece, PrintFile, PrintRequest, SlicingStatus};
-use crate::{calendar, format};
+use crate::format;
 
 /// Cada cuánto se vuelve a pedir la lista mientras haya algún G-code generándose.
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
@@ -280,6 +280,15 @@ fn RequestCard(request: PrintRequest, on_change: Callback<()>) -> impl IntoView 
     let working = RwSignal::new(false);
     let request_id = request.id;
     let (status_label, status_class) = request_status_label(&request.status);
+    let estimate = request
+        .estimated_minutes()
+        .filter(|minutes| *minutes > 0)
+        .map(|minutes| {
+            format!(
+                " · Tiempo estimado de impresión: {}",
+                format::duration(minutes as f64)
+            )
+        });
 
     let on_approve = move |_| {
         working.set(true);
@@ -350,6 +359,7 @@ fn RequestCard(request: PrintRequest, on_change: Callback<()>) -> impl IntoView 
                 <a href=mailto>{request.email}</a>
                 " · "
                 {format::utc_to_utc_minus_3(&request.created_at)}
+                {estimate}
             </div>
             <p class="request-description">{request.description}</p>
             {(request.status == "pendiente").then(|| view! {
@@ -481,7 +491,7 @@ fn FileStatus(
 
     let estimate = file
         .estimated_minutes
-        .map(|minutes| format!(" · {}", calendar::format_duration(minutes.max(0) as u32)))
+        .map(|minutes| format!(" · {}", format::duration(minutes as f64)))
         .unwrap_or_default();
 
     let gcode = if file.operator_gcode {

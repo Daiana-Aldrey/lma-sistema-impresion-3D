@@ -336,7 +336,7 @@ mod tests {
         agenda_operations::plan_suggestions(&database, monday(13, 0), &LabHours::standard()).unwrap();
         let id = database.list_agenda(FROM, TO).unwrap()[0].id;
 
-        agenda_operations::cancel_entry(&database, id).unwrap();
+        agenda_operations::cancel_entry(&database, id, monday(13, 0)).unwrap();
 
         assert!(runs(&database).is_empty());
     }

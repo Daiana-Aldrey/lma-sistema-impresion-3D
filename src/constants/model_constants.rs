@@ -25,6 +25,9 @@ pub const POST_PROCESSING_MARGIN_MINUTES: f64 = 30.0;
 
 pub const TOTAL_MARGIN_MINUTES: f64 = SLICER_MARGIN_MINUTES + POST_PROCESSING_MARGIN_MINUTES;
 
+/// días de margen que se suman a la fecha estimada de finalización que se le informa al solicitante
+pub const READY_MARGIN_DAYS: i64 = 1;
+
 pub const MAX_FILES_PER_REQUEST: i64 = 20;
 
 pub const MAX_COPIES_PER_FILE: u32 = 20;

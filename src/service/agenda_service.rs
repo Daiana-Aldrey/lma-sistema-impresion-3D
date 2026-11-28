@@ -149,7 +149,7 @@ pub fn cancel(
     id: i64,
     email_notifier: &EmailNotifier,
 ) -> Result<(), ApplicationError> {
-    let notification = locked(|| agenda_operations::cancel_entry(database, id))?;
+    let notification = locked(|| agenda_operations::cancel_entry(database, id, lab_now()))?;
     notify(notification, email_notifier);
     Ok(())
 }

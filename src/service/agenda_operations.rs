@@ -2,9 +2,9 @@
 //! la pieza, la solicitud y el mail cambian juntos o no cambia nada. `agenda_service`
 //! las usa de a una (con su lock) y después vuelve a calcular las sugerencias.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Days, NaiveDate, Utc};
 
-use crate::constants::model_constants::TOTAL_MARGIN_MINUTES;
+use crate::constants::model_constants::{LAB_HOURS, READY_MARGIN_DAYS, TOTAL_MARGIN_MINUTES};
 use crate::db::{Database, Transaction};
 use crate::models::agenda::{EmailSenderMode, EntryState, NewNotification, Notification, PieceCounts, WaitingPiece};
 use crate::models::lma::Ticket;
@@ -214,13 +214,17 @@ pub fn finish_entry(
     let notes = notes.map(str::trim).filter(|notes| !notes.is_empty());
     transaction.record_finish(id, result, now, notes)?;
     transaction.set_piece_status(state.print_request_id, state.piece_number, piece_status)?;
-    let notification = refresh_request_status(&mut transaction, state.print_request_id)?;
+    let notification = refresh_request_status(&mut transaction, state.print_request_id, now)?;
     transaction.commit()?;
     Ok(notification)
 }
 
 /// La pieza no se va a imprimir. Si se está imprimiendo, hay que marcarla como fallida.
-pub fn cancel_entry(database: &Database, id: i64) -> Result<Option<Notification>, ApplicationError> {
+pub fn cancel_entry(
+    database: &Database,
+    id: i64,
+    now: DateTime<Utc>,
+) -> Result<Option<Notification>, ApplicationError> {
     let mut transaction = database.begin()?;
     let state = transaction.entry_state(id)?;
     require_active(&state)?;
@@ -229,7 +233,7 @@ pub fn cancel_entry(database: &Database, id: i64) -> Result<Option<Notification>
     }
     transaction.set_entry_result(id, "cancelada")?;
     transaction.set_piece_status(state.print_request_id, state.piece_number, "cancelada")?;
-    let notification = refresh_request_status(&mut transaction, state.print_request_id)?;
+    let notification = refresh_request_status(&mut transaction, state.print_request_id, now)?;
     transaction.commit()?;
     Ok(notification)
 }
@@ -311,7 +315,7 @@ fn start_printing(
 ) -> Result<Option<Notification>, ApplicationError> {
     transaction.set_piece_status(state.print_request_id, state.piece_number, "en_ejecucion")?;
     transaction.record_start(entry_id, state.print_request_id, state.piece_number, now)?;
-    refresh_request_status(transaction, state.print_request_id)
+    refresh_request_status(transaction, state.print_request_id, now)
 }
 
 fn status_rank(status: &str) -> u8 {
@@ -340,6 +344,7 @@ fn request_status_from(counts: PieceCounts) -> &'static str {
 fn refresh_request_status(
     transaction: &mut Transaction,
     print_request_id: i64,
+    now: DateTime<Utc>,
 ) -> Result<Option<Notification>, ApplicationError> {
     let request = transaction
         .request_summary(print_request_id)?
@@ -355,22 +360,31 @@ fn refresh_request_status(
 
     let ticket = ticket_code(print_request_id, &request.created_at);
     let (kind, subject, body) = match computed {
-        "en_ejecucion" => (
-            "inicio",
-            format!("Tu pedido {} empezó a imprimirse", ticket),
-            format!(
-                "Hola {}: empezamos a imprimir tu pedido {}. Te vamos a avisar cuando esté \
-                 todo listo para retirar.",
-                request.name, ticket
-            ),
-        ),
+        "en_ejecucion" => {
+            let finish = transaction.latest_planned_end(print_request_id)?;
+            (
+                "inicio",
+                format!("Tu pedido {} empezó a imprimirse", ticket),
+                format!(
+                    "Hola {}: empezamos a imprimir tu pedido {}. {}Cuando todas las piezas \
+                     estén terminadas te vamos a mandar otro mail para que pases a retirarlo; \
+                     hasta que no te llegue ese mail, las piezas no están listas para retirar.",
+                    request.name,
+                    ticket,
+                    ready_estimate(now.date_naive(), finish.map(|end| end.date_naive())),
+                ),
+            )
+        }
         "finalizada" => (
             "listo",
             format!("Tu pedido {} está listo para retirar", ticket),
             format!(
                 "Hola {}: ya imprimimos todas las piezas de tu pedido {}. Podés pasar a \
-                 retirarlo por el Laboratorio de Manufactura Aditiva, Av. Paseo Colón 850.",
-                request.name, ticket
+                 retirarlo por el Laboratorio de Manufactura Aditiva, Av. Paseo Colón 850. \
+                 Horario de atención: {}.",
+                request.name,
+                ticket,
+                lab_hours_text()
             ),
         ),
         _ => return Ok(None),
@@ -388,6 +402,56 @@ fn refresh_request_status(
         email: request.email,
         subject,
     }))
+}
+
+/// Cuándo estaría listo el pedido según el último turno de la agenda (confirmado o
+/// sugerido), con `READY_MARGIN_DAYS` de margen. Vacío si no tiene turnos.
+fn ready_estimate(today: NaiveDate, last_day: Option<NaiveDate>) -> String {
+    let Some(ready) =
+        last_day.and_then(|day| day.checked_add_days(Days::new(READY_MARGIN_DAYS as u64)))
+    else {
+        return String::new();
+    };
+    let days = (ready - today).num_days().max(1);
+    let when = if days == 1 {
+        format!("mañana ({})", ready.format("%d/%m"))
+    } else {
+        format!(
+            "en aproximadamente {} días (alrededor del {})",
+            days,
+            ready.format("%d/%m")
+        )
+    };
+    format!(
+        "Estimamos que va a estar listo {}. Es un tiempo aproximado y puede cambiar según la \
+         agenda del laboratorio. ",
+        when
+    )
+}
+
+/// El horario de `LAB_HOURS` en palabras: "lunes de 13 a 22 h, martes de 14 a 20 h y ...".
+fn lab_hours_text() -> String {
+    const DAYS: [&str; 7] = [
+        "lunes",
+        "martes",
+        "miércoles",
+        "jueves",
+        "viernes",
+        "sábados",
+        "domingos",
+    ];
+    let days: Vec<String> = DAYS
+        .iter()
+        .zip(LAB_HOURS)
+        .filter_map(|(day, hours)| {
+            hours.map(|(open, close)| format!("{} de {} a {} h", day, open, close))
+        })
+        .collect();
+    match days.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} y {}", rest.join(", "), last),
+        Some((last, _)) => last.clone(),
+        None => String::new(),
+    }
 }
 
 /// Si el modo activo es por operador y la solicitud la aprobó un usuario, su email es el
@@ -609,6 +673,65 @@ mod tests {
     }
 
     #[test]
+    fn ready_estimate_adds_the_margin_day() {
+        let today = NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
+        assert!(ready_estimate(today, Some(today)).contains("listo mañana (08/01)"));
+        assert!(
+            ready_estimate(today, Some(NaiveDate::from_ymd_opt(2030, 1, 9).unwrap()))
+                .contains("listo en aproximadamente 3 días (alrededor del 10/01)")
+        );
+        assert_eq!(ready_estimate(today, None), "");
+    }
+
+    #[test]
+    fn start_email_estimates_from_the_last_planned_entry() {
+        let database = test_database();
+        let request = approved_request(&database, "a@fi.uba.ar", 3, 300);
+        plan(&database, monday(13, 0));
+        let entries = active_entries(&database);
+        let last_day = entries
+            .iter()
+            .map(|entry| parse_agenda_date_time(&entry.end).unwrap())
+            .max()
+            .unwrap()
+            .date_naive();
+
+        confirm_entry(&database, entries[0].id).unwrap();
+        start_entry(&database, entries[0].id, monday(13, 0)).unwrap();
+
+        let notification = database
+            .list_notifications()
+            .unwrap()
+            .into_iter()
+            .find(|notification| {
+                notification.print_request_id == request && notification.kind == "inicio"
+            })
+            .unwrap();
+        assert!(
+            notification
+                .body
+                .contains(&ready_estimate(monday(13, 0).date_naive(), Some(last_day))),
+            "{}",
+            notification.body
+        );
+        assert!(notification.body.contains("Estimamos que va a estar listo"));
+        assert!(
+            notification.body.contains(
+                "hasta que no te llegue ese mail, las piezas no están listas para retirar"
+            )
+        );
+    }
+
+    #[test]
+    fn lab_hours_text_lists_the_open_days() {
+        assert_eq!(
+            lab_hours_text(),
+            "lunes de 13 a 22 h, martes de 14 a 20 h, miércoles de 13 a 22 h, jueves de 13 a 20 h \
+             y viernes de 14 a 20 h"
+        );
+    }
+
+    #[test]
     fn cancel_and_complete_release_the_printer() {
         let database = test_database();
         approved_request(&database, "a@fi.uba.ar", 2, 60);
@@ -616,7 +739,7 @@ mod tests {
         let entries = active_entries(&database);
         let (cancelled, completed) = (entries[0].id, entries[1].id);
 
-        cancel_entry(&database, cancelled).unwrap();
+        cancel_entry(&database, cancelled, monday(13, 0)).unwrap();
         confirm_entry(&database, completed).unwrap();
         start_entry(&database, completed, monday(13, 0)).unwrap();
         finish_entry(&database, completed, true, None, monday(14, 0)).unwrap();
