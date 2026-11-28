@@ -3,8 +3,8 @@
 
 use crate::models::print_request::{piece_code, ticket_code};
 use crate::models::scheduler::Priority;
-use crate::models::scheduler::agenda_json::parse_agenda_date_time;
-use crate::utils::json::json_escape;
+use crate::models::scheduler::agenda_time::parse_agenda_date_time;
+use crate::models::status::{PieceStatus, PrintRequestStatus};
 
 /// Un intento de imprimir una pieza, con lo necesario para dibujarlo en la agenda.
 #[derive(Debug, Clone, PartialEq)]
@@ -27,7 +27,7 @@ pub struct AgendaEntry {
     /// None mientras el intento está activo; si no, 'finalizada', 'fallida' o 'cancelada'.
     pub result: Option<String>,
     /// El estado actual de la pieza (puede haber cambiado en un intento posterior).
-    pub piece_status: String,
+    pub piece_status: PieceStatus,
     /// Con qué G-code se imprimiría: 'operador', 'auto' (el que generó el slicer) o
     /// 'ninguno' (el automático todavía se está generando o falló). Sin G-code no se confirma.
     pub gcode_source: String,
@@ -52,40 +52,6 @@ impl AgendaEntry {
         }
     }
 
-    pub fn to_json(&self) -> String {
-        let result = self
-            .result
-            .as_ref()
-            .map_or_else(|| "null".to_string(), |result| format!("\"{}\"", json_escape(result)));
-        format!(
-            "{{\"id\":{},\"print_request_id\":{},\"piece_number\":{},\"code\":\"{}\",\
-             \"file_number\":{},\"file_name\":\"{}\",\"requester\":\"{}\",\"email\":\"{}\",\
-             \"priority\":\"{}\",\"printer_id\":{},\"start\":\"{}\",\"end\":\"{}\",\
-             \"duration_minutes\":{},\"confirmed\":{},\"result\":{},\"piece_status\":\"{}\",\"gcode_source\":\"{}\"}}",
-            self.id,
-            self.print_request_id,
-            self.piece_number,
-            json_escape(&self.code()),
-            self.file_number,
-            json_escape(&self.file_name),
-            json_escape(&self.requester),
-            json_escape(&self.email),
-            json_escape(self.priority()),
-            self.printer_id,
-            json_escape(&self.start),
-            json_escape(&self.end),
-            self.duration_minutes(),
-            self.confirmed,
-            result,
-            json_escape(&self.piece_status),
-            json_escape(&self.gcode_source),
-        )
-    }
-}
-
-pub fn list_to_json<T>(items: &[T], to_json: fn(&T) -> String) -> String {
-    let items: Vec<String> = items.iter().map(to_json).collect();
-    format!("[{}]", items.join(","))
 }
 
 /// Un mail para el solicitante que quedó registrado al cambiar el estado de su solicitud.
@@ -113,7 +79,7 @@ pub struct EntryState {
     pub piece_number: i64,
     pub confirmed: bool,
     pub active: bool,
-    pub piece_status: String,
+    pub piece_status: PieceStatus,
     /// Hay un G-code para imprimir: el del operador o el automático ya generado.
     pub has_gcode: bool,
     pub printer_id: i64,
@@ -123,7 +89,7 @@ pub struct EntryState {
 
 impl EntryState {
     pub fn is_printing(&self) -> bool {
-        self.piece_status == "en_ejecucion"
+        self.piece_status == PieceStatus::EnEjecucion
     }
 }
 
@@ -139,7 +105,7 @@ pub struct WaitingPiece {
 /// Los datos de una solicitud que deciden su estado y a quién se le avisa.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RequestSummary {
-    pub status: String,
+    pub status: PrintRequestStatus,
     pub name: String,
     pub email: String,
     pub created_at: String,
@@ -204,29 +170,4 @@ pub struct NotificationRecord {
     pub sent_at: Option<String>,
 }
 
-impl NotificationRecord {
-    pub fn to_json(&self, global_from: &str) -> String {
-        let from = self.sender_email.as_deref().unwrap_or(global_from);
-        let sent_at = self
-            .sent_at
-            .as_ref()
-            .map_or_else(|| "null".to_string(), |ts| format!("\"{}\"", json_escape(ts)));
-        format!(
-            "{{\"id\":{},\"print_request_id\":{},\"ticket\":\"{}\",\"requester\":\"{}\",\
-             \"kind\":\"{}\",\"from\":\"{}\",\"is_operator_sender\":{},\"to\":\"{}\",\
-             \"subject\":\"{}\",\"body\":\"{}\",\"created_at\":\"{}\",\"sent_at\":{}}}",
-            self.id,
-            self.print_request_id,
-            json_escape(&self.ticket),
-            json_escape(&self.requester),
-            json_escape(&self.kind),
-            json_escape(from),
-            self.sender_email.is_some(),
-            json_escape(&self.email),
-            json_escape(&self.subject),
-            json_escape(&self.body),
-            json_escape(&self.created_at),
-            sent_at,
-        )
-    }
-}
+
