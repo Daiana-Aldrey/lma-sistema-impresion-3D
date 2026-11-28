@@ -19,6 +19,7 @@ use chrono::{DateTime, Datelike, NaiveDate, Utc};
 
 use crate::models::print_run::PrintRun;
 use crate::models::scheduler::Priority;
+use crate::models::status::PieceStatus;
 
 /// Diámetro del filamento que usa el LMA (el mismo que `filament_diameter` del perfil).
 pub const FILAMENT_DIAMETER_MM: f64 = 1.75;
@@ -36,8 +37,8 @@ pub fn grams_from_mm(millimeters: f64) -> f64 {
     millimeters * section_mm2 / 1000.0 * FILAMENT_DENSITY_G_PER_CM3
 }
 
-/// Suma de mm de filamento. Una suma vacía de `f64` da `-0.0` en Rust, que saldría como
-/// `-0` en el JSON: sumarle `0.0` lo deja en `0`.
+/// Suma de mm de filamento. Una suma vacía de `f64` da `-0.0`, que se formatearía como
+/// `-0`: sumarle `0.0` lo deja en `0`.
 fn sum_mm(values: impl Iterator<Item = f64>) -> f64 {
     values.sum::<f64>() + 0.0
 }
@@ -327,7 +328,7 @@ pub struct RequestRow {
 pub struct PieceRow {
     pub print_request_id: i64,
     /// 'pendiente', 'programada', 'en_ejecucion', 'finalizada' o 'cancelada'.
-    pub status: String,
+    pub status: PieceStatus,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -367,9 +368,9 @@ pub fn job_counts(
     };
     for piece in pieces.iter().filter(|piece| in_period.contains(&piece.print_request_id)) {
         counts.pieces += 1;
-        match piece.status.as_str() {
-            "finalizada" => counts.finished += 1,
-            "cancelada" => counts.cancelled += 1,
+        match piece.status {
+            PieceStatus::Finalizada => counts.finished += 1,
+            PieceStatus::Cancelada => counts.cancelled += 1,
             _ => counts.pending += 1,
         }
     }
@@ -428,7 +429,7 @@ mod tests {
         assert_eq!(stats.average_wait_minutes, None);
         assert_eq!(stats.average_deviation_minutes, None);
         assert_eq!(stats.filament_mm, 0.0);
-        // no -0.0: saldría como "-0" en el JSON
+        // no -0.0: se formatearía como "-0"
         assert!(stats.filament_mm.is_sign_positive() && stats.wasted_mm.is_sign_positive());
     }
 
@@ -712,15 +713,15 @@ mod tests {
             RequestRow { id: 3, created_at: at(18, 0, 0) }, // el límite final no entra
             RequestRow { id: 4, created_at: at(10, 8, 0) }, // antes del período
         ];
-        let piece = |request: i64, status: &str| PieceRow { print_request_id: request, status: status.to_string() };
+        let piece = |request: i64, status: PieceStatus| PieceRow { print_request_id: request, status };
         let pieces = [
-            piece(1, "finalizada"),
-            piece(1, "cancelada"),
-            piece(2, "pendiente"),
-            piece(2, "programada"),
-            piece(2, "en_ejecucion"),
-            piece(3, "finalizada"),
-            piece(4, "finalizada"),
+            piece(1, PieceStatus::Finalizada),
+            piece(1, PieceStatus::Cancelada),
+            piece(2, PieceStatus::Pendiente),
+            piece(2, PieceStatus::Programada),
+            piece(2, PieceStatus::EnEjecucion),
+            piece(3, PieceStatus::Finalizada),
+            piece(4, PieceStatus::Finalizada),
         ];
 
         let counts = job_counts(&requests, &pieces, at(16, 0, 0), at(18, 0, 0));

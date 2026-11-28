@@ -1,4 +1,4 @@
-use crate::utils::json::json_escape;
+use crate::models::status::{GcodeOrigin, SlicingStatus};
 
 /// Identifica un archivo: la solicitud y el número de archivo dentro de ella.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,10 +20,10 @@ pub struct StlFile {
     pub file_name: String,
     pub size_bytes: i64,
     pub created_at: String,
-    pub slicing_status: String,
+    pub slicing_status: SlicingStatus,
     pub slicing_error: Option<String>,
     /// 'auto' (lo generó el slicer) u 'operador' (lo subió un operador y reemplaza al otro).
-    pub gcode_origin: String,
+    pub gcode_origin: GcodeOrigin,
     /// Duración estimada del G-code vigente, si se pudo leer.
     pub estimated_minutes: Option<f64>,
 }
@@ -35,27 +35,6 @@ impl StlFile {
             print_request_id: self.print_request_id,
             file_number: self.file_number,
         }
-    }
-
-    pub fn to_json(&self) -> String {
-        let slicing_error = match &self.slicing_error {
-            Some(message) => format!("\"{}\"", json_escape(message)),
-            None => "null".to_string(),
-        };
-        let estimated_minutes = self
-            .estimated_minutes
-            .map_or_else(|| "null".to_string(), |minutes| format!("{:.0}", minutes));
-        format!(
-            "{{\"file_number\":{},\"file_name\":\"{}\",\"size_bytes\":{},\"created_at\":\"{}\",\"slicing_status\":\"{}\",\"slicing_error\":{},\"gcode_origin\":\"{}\",\"estimated_minutes\":{}}}",
-            self.file_number,
-            json_escape(&self.file_name),
-            self.size_bytes,
-            json_escape(&self.created_at),
-            json_escape(&self.slicing_status),
-            slicing_error,
-            json_escape(&self.gcode_origin),
-            estimated_minutes,
-        )
     }
 }
 
@@ -159,30 +138,5 @@ mod tests {
         assert_eq!(model_download_name("pie\"za/rara.stl"), "pie_za_rara.stl");
         assert_eq!(model_download_name(".stl"), "pieza.stl");
         assert_eq!(model_download_name("Avion.OBJ"), "Avion.obj");
-    }
-
-    #[test]
-    fn test_to_json_with_and_without_error() {
-        let mut file = StlFile {
-            print_request_id: 2,
-            file_number: 1,
-            file_name: "beagle.stl".to_string(),
-            size_bytes: 10,
-            created_at: "2026-10-25 03:00:00".to_string(),
-            slicing_status: "pending".to_string(),
-            slicing_error: None,
-            gcode_origin: "auto".to_string(),
-            estimated_minutes: None,
-        };
-        assert!(file.to_json().ends_with(
-            "\"slicing_status\":\"pending\",\"slicing_error\":null,\"gcode_origin\":\"auto\",\"estimated_minutes\":null}"
-        ));
-
-        file.slicing_status = "error".to_string();
-        file.slicing_error = Some("falló".to_string());
-        file.estimated_minutes = Some(83.6);
-        let json = file.to_json();
-        assert!(json.contains("\"slicing_error\":\"falló\""));
-        assert!(json.ends_with("\"estimated_minutes\":84}"));
     }
 }

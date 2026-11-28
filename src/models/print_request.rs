@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use crate::constants::model_constants::{MAX_COPIES_PER_FILE, MAX_FILES_PER_REQUEST};
-use crate::utils::json::json_escape;
 use crate::models::print_file::StlFile;
+use crate::models::status::{PieceStatus, PrintRequestStatus};
 use crate::utils::error::ApplicationError;
 
 const MAX_NAME: usize = 100;
@@ -60,21 +60,6 @@ impl PrintParameters {
 
         Ok(parameters)
     }
-
-    fn json_fields(&self) -> String {
-        format!(
-            "\"material\":{},\"layer_height\":{},\"infill_percent\":{},\"infill_pattern\":{},\
-             \"supports\":{},\"orientation\":{},\"quality\":{},\"params_unknown\":{}",
-            json_opt_string(&self.material),
-            json_opt_number(self.layer_height),
-            json_opt_int(self.infill_percent),
-            json_opt_string(&self.infill_pattern),
-            json_opt_bool(self.supports),
-            json_opt_string(&self.orientation),
-            json_opt_string(&self.quality),
-            self.params_unknown,
-        )
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -85,7 +70,7 @@ pub struct PrintRequest {
     pub description: String,
     pub created_at: String,
     /// 'pendiente' | 'aprobada' | 'en_ejecucion' | 'finalizada'
-    pub status: String,
+    pub status: PrintRequestStatus,
     pub parameters: PrintParameters,
     pub updated_parameters: UpdatedParameters,
 }
@@ -117,53 +102,11 @@ impl UpdatedParameters {
             quality: optional_choice(form, "quality", &QUALITIES, true)?,
         })
     }
-
-    pub fn to_json(&self) -> String {
-        format!(
-            "{{\"material\":{},\"layer_height\":{},\"infill_percent\":{},\"infill_pattern\":{},\
-             \"supports\":{},\"orientation\":{},\"quality\":{}}}",
-            json_opt_string(&self.material),
-            json_opt_number(self.layer_height),
-            json_opt_int(self.infill_percent),
-            json_opt_string(&self.infill_pattern),
-            json_opt_bool(self.supports),
-            json_opt_string(&self.orientation),
-            json_opt_string(&self.quality),
-        )
-    }
 }
 
 impl PrintRequest {
     pub fn ticket(&self) -> String {
         ticket_code(self.id, &self.created_at)
-    }
-
-    /// La solicitud con sus archivos y sus piezas, que es lo que devuelve la API.
-    pub fn to_json_with_files(&self, files: &[StlFile], pieces: &[Piece]) -> String {
-        let ticket = self.ticket();
-        let files: Vec<String> = files.iter().map(StlFile::to_json).collect();
-        let pieces: Vec<String> = pieces.iter().map(|piece| piece.to_json(&ticket)).collect();
-        format!(
-            "{{{},\"ticket\":\"{}\",\"files\":[{}],\"pieces\":[{}]}}",
-            self.json_fields(),
-            ticket,
-            files.join(","),
-            pieces.join(","),
-        )
-    }
-
-    fn json_fields(&self) -> String {
-        format!(
-            "\"id\":{},\"name\":\"{}\",\"email\":\"{}\",\"description\":\"{}\",\"created_at\":\"{}\",\"status\":\"{}\",{},\"updated\":{}",
-            self.id,
-            json_escape(&self.name),
-            json_escape(&self.email),
-            json_escape(&self.description),
-            json_escape(&self.created_at),
-            json_escape(&self.status),
-            self.parameters.json_fields(),
-            self.updated_parameters.to_json(),
-        )
     }
 }
 
@@ -184,23 +127,12 @@ pub fn piece_code(ticket: &str, piece_number: i64) -> String {
 pub struct Piece {
     pub piece_number: i64,
     pub file_number: i64,
-    /// 'pendiente' | 'programada' | 'en_ejecucion' | 'finalizada' | 'cancelada'
-    pub status: String,
+    pub status: PieceStatus,
 }
 
 impl Piece {
     pub fn code(&self, ticket: &str) -> String {
         piece_code(ticket, self.piece_number)
-    }
-
-    fn to_json(&self, ticket: &str) -> String {
-        format!(
-            "{{\"piece_number\":{},\"code\":\"{}\",\"file_number\":{},\"status\":\"{}\"}}",
-            self.piece_number,
-            self.code(ticket),
-            self.file_number,
-            json_escape(&self.status),
-        )
     }
 }
 
@@ -233,14 +165,6 @@ pub fn validate_new_file(existing_files: i64, copies: u32) -> Result<(), Applica
 
 /// Una solicitud con sus archivos y piezas, como la lista la devuelve.
 pub type PrintRequestDetail = (PrintRequest, Vec<StlFile>, Vec<Piece>);
-
-pub fn print_requests_to_json(items: &[PrintRequestDetail]) -> String {
-    let items: Vec<String> = items
-        .iter()
-        .map(|(request, files, pieces)| request.to_json_with_files(files, pieces))
-        .collect();
-    format!("[{}]", items.join(","))
-}
 
 #[derive(Debug, PartialEq)]
 pub struct NewPrintRequest {
@@ -472,34 +396,6 @@ fn optional_bool(
     }
 }
 
-fn json_opt_string(value: &Option<String>) -> String {
-    match value {
-        Some(text) => format!("\"{}\"", json_escape(text)),
-        None => "null".to_string(),
-    }
-}
-
-fn json_opt_number(value: Option<f64>) -> String {
-    match value {
-        Some(number) => format!("{}", number),
-        None => "null".to_string(),
-    }
-}
-
-fn json_opt_int(value: Option<i64>) -> String {
-    match value {
-        Some(number) => number.to_string(),
-        None => "null".to_string(),
-    }
-}
-
-fn json_opt_bool(value: Option<bool>) -> String {
-    match value {
-        Some(flag) => flag.to_string(),
-        None => "null".to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -619,36 +515,6 @@ mod tests {
     }
 
     #[test]
-    fn test_to_json_escapes_text() {
-        let print_request = PrintRequest {
-            id: 1,
-            name: "Ana \"la\" ingeniera".to_string(),
-            email: "ana@fi.uba.ar".to_string(),
-            description: "línea 1\nlínea 2".to_string(),
-            created_at: "2026-10-11 12:00:00".to_string(),
-            status: "pendiente".to_string(),
-            parameters: PrintParameters {
-                material: Some("PLA".to_string()),
-                layer_height: Some(0.2),
-                infill_percent: Some(20),
-                infill_pattern: None,
-                supports: Some(true),
-                orientation: None,
-                quality: None,
-                params_unknown: true,
-            },
-            updated_parameters: UpdatedParameters {
-                material: Some("PETG".to_string()),
-                ..UpdatedParameters::default()
-            },
-        };
-        assert_eq!(
-            print_request.to_json_with_files(&[], &[]),
-            "{\"id\":1,\"name\":\"Ana \\\"la\\\" ingeniera\",\"email\":\"ana@fi.uba.ar\",\"description\":\"línea 1\\nlínea 2\",\"created_at\":\"2026-10-11 12:00:00\",\"status\":\"pendiente\",\"material\":\"PLA\",\"layer_height\":0.2,\"infill_percent\":20,\"infill_pattern\":null,\"supports\":true,\"orientation\":null,\"quality\":null,\"params_unknown\":true,\"updated\":{\"material\":\"PETG\",\"layer_height\":null,\"infill_percent\":null,\"infill_pattern\":null,\"supports\":null,\"orientation\":null,\"quality\":null},\"ticket\":\"LMA-2026-10-00001\",\"files\":[],\"pieces\":[]}"
-        );
-    }
-
-    #[test]
     fn test_updated_parameters_allow_blanks_but_validate_values() {
         let updated = UpdatedParameters::from_form(&form(&[
             ("material", "PLA"),
@@ -669,32 +535,6 @@ mod tests {
         assert_eq!(UpdatedParameters::from_form(&form(&[])).unwrap(), UpdatedParameters::default());
         assert!(UpdatedParameters::from_form(&form(&[("material", "madera")])).is_err());
         assert!(UpdatedParameters::from_form(&form(&[("infill_percent", "150")])).is_err());
-    }
-
-    #[test]
-    fn test_ticket_and_piece_codes() {
-        let request = PrintRequest {
-            id: 42,
-            name: "Ana".to_string(),
-            email: "ana@fi.uba.ar".to_string(),
-            description: "Avión".to_string(),
-            created_at: "2026-11-09 15:30:00".to_string(),
-            status: "pendiente".to_string(),
-            parameters: crate::db::test_support::unknown_parameters(),
-            updated_parameters: UpdatedParameters::default(),
-        };
-        let piece = Piece {
-            piece_number: 3,
-            file_number: 2,
-            status: "pendiente".to_string(),
-        };
-        assert_eq!(request.ticket(), "LMA-2026-11-00042");
-        assert_eq!(piece.code(&request.ticket()), "LMA-2026-11-00042-03");
-        assert!(
-            request
-                .to_json_with_files(&[], &[piece])
-                .ends_with("\"pieces\":[{\"piece_number\":3,\"code\":\"LMA-2026-11-00042-03\",\"file_number\":2,\"status\":\"pendiente\"}]}")
-        );
     }
 
     #[test]
