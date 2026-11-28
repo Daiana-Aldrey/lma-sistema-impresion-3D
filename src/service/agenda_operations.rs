@@ -11,7 +11,8 @@ use crate::models::lma::Ticket;
 use crate::models::print_file::{FileKey, Gcode};
 use crate::models::print_request::ticket_code;
 use crate::models::print_run::validate_notes;
-use crate::models::scheduler::agenda_json::parse_agenda_date_time;
+use crate::models::status::{PieceStatus, PrintRequestStatus};
+use crate::models::scheduler::agenda_time::parse_agenda_date_time;
 use crate::models::scheduler::{
     JobRequest, JobStatus, LabHours, Priority, ScheduledJob, Scheduler, SchedulerError, TimeRange, slot_bounds,
 };
@@ -90,7 +91,9 @@ pub fn approve(database: &Database, print_request_id: i64, approved_by_user_id: 
     let mut transaction = database.begin()?;
     match transaction.request_summary(print_request_id)? {
         None => Err(ApplicationError::NotFound(format!("la solicitud {}", print_request_id))),
-        Some(request) if request.status != "pendiente" => Err(conflict("la solicitud ya estaba aprobada")),
+        Some(request) if request.status != PrintRequestStatus::Pendiente => {
+            Err(conflict("la solicitud ya estaba aprobada"))
+        }
         Some(_) => {
             transaction.set_request_approved(print_request_id, approved_by_user_id)?;
             transaction.commit()
@@ -155,7 +158,7 @@ pub fn start_entry(database: &Database, id: i64, now: DateTime<Utc>) -> Result<O
     let mut transaction = database.begin()?;
     let state = transaction.entry_state(id)?;
     require_active(&state)?;
-    if !state.confirmed || state.piece_status != "programada" {
+    if !state.confirmed || state.piece_status != PieceStatus::Programada {
         return Err(conflict("primero hay que confirmar el turno"));
     }
     if transaction.printer_is_printing(state.printer_id)? {
@@ -341,11 +344,11 @@ fn refresh_request_status(
     let request = transaction
         .request_summary(print_request_id)?
         .ok_or_else(|| ApplicationError::NotFound(format!("la solicitud {}", print_request_id)))?;
-    if request.status == "pendiente" {
+    if request.status == PrintRequestStatus::Pendiente {
         return Ok(None);
     }
     let computed = request_status_from(transaction.piece_counts(print_request_id)?);
-    if status_rank(computed) <= status_rank(&request.status) {
+    if status_rank(computed) <= status_rank(request.status.as_str()) {
         return Ok(None);
     }
     transaction.set_request_status(print_request_id, computed)?;
@@ -408,6 +411,7 @@ mod tests {
     use crate::models::agenda::AgendaEntry;
     use crate::models::lma::PrinterStatus;
     use crate::models::print_request::{NewPrintFile, NewPrintRequest};
+    use crate::models::status::PieceStatus;
     use crate::slicer::gcode_info::read_gcode;
 
     const FROM: &str = "2000-01-01T00:00";
@@ -517,7 +521,7 @@ mod tests {
         assert_eq!(printer_status(&database, entry.printer_id), PrinterStatus::Available);
         let finished = database.get_agenda_entry(entry.id).unwrap();
         assert_eq!(finished.result.as_deref(), Some("finalizada"));
-        assert_eq!(finished.piece_status, "finalizada");
+        assert_eq!(finished.piece_status, PieceStatus::Finalizada);
     }
 
     #[test]

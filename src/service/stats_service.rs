@@ -7,7 +7,7 @@ use crate::db::Database;
 use crate::models::print_stats::{
     Granularity, job_counts, jobs_by_material, jobs_by_user_type, jobs_per_period, printer_usage, summarize,
 };
-use crate::models::scheduler::agenda_json::format_agenda_date_time;
+use crate::models::scheduler::agenda_time::format_agenda_date_time;
 use crate::models::stats_report::StatsReport;
 use crate::utils::error::ApplicationError;
 
@@ -67,7 +67,7 @@ mod tests {
     use crate::db::test_support::{test_database, unknown_parameters};
     use crate::models::print_request::{NewPrintFile, NewPrintRequest};
     use crate::models::scheduler::LabHours;
-    use crate::models::scheduler::agenda_json::parse_agenda_date_time;
+    use crate::models::scheduler::agenda_time::parse_agenda_date_time;
     use crate::models::print_file::FileKey;
 
     fn monday(hour: u32, minute: u32) -> DateTime<Utc> {
