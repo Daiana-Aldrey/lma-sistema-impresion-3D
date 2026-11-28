@@ -41,10 +41,10 @@ fn printers_json(printers: &[Printer]) -> String {
 
 /// Serializa una entrada de la agenda al formato JSON de la API.
 fn agenda_entry_to_json(entry: &AgendaEntry) -> String {
-    let result = entry
-        .result
-        .as_ref()
-        .map_or_else(|| "null".to_string(), |result| format!("\"{}\"", json_escape(result)));
+    let result = entry.result.as_ref().map_or_else(
+        || "null".to_string(),
+        |result| format!("\"{}\"", json_escape(result)),
+    );
     format!(
         "{{\"id\":{},\"print_request_id\":{},\"piece_number\":{},\"code\":\"{}\",\
          \"file_number\":{},\"file_name\":\"{}\",\"requester\":\"{}\",\"email\":\"{}\",\
@@ -110,7 +110,10 @@ pub fn handle_agenda_request(
         ("GET", ["agenda"]) => {
             let (from, to) = date_range(&parse_form(&request.query))?;
             let entries = agenda_service::agenda(database, &from, &to, email_notifier)?;
-            Ok(json_response(200, &list_to_json(&entries, agenda_entry_to_json)))
+            Ok(json_response(
+                200,
+                &list_to_json(&entries, agenda_entry_to_json),
+            ))
         }
         ("PATCH", ["agenda", id]) => {
             let id = parse_id(id)?;
@@ -119,7 +122,9 @@ pub fn handle_agenda_request(
                 .get("start")
                 .and_then(|value| parse_agenda_date_time(value))
                 .ok_or_else(|| {
-                    ApplicationError::BadRequest("'start' debe tener el formato AAAA-MM-DDTHH:MM".to_string())
+                    ApplicationError::BadRequest(
+                        "'start' debe tener el formato AAAA-MM-DDTHH:MM".to_string(),
+                    )
                 })?;
             // El operador ya aceptó el aviso de "fuera de horario laboral".
             let allow_outside_hours = form.get("outside_hours").is_some_and(|value| value == "1");
@@ -131,8 +136,20 @@ pub fn handle_agenda_request(
             match *action {
                 "confirm" => agenda_service::confirm(database, id)?,
                 "start" => agenda_service::start(database, id, email_notifier)?,
-                "finish" => agenda_service::finish(database, id, true, form.get("notes").map(String::as_str), email_notifier)?,
-                "fail" => agenda_service::finish(database, id, false, form.get("notes").map(String::as_str), email_notifier)?,
+                "finish" => agenda_service::finish(
+                    database,
+                    id,
+                    true,
+                    form.get("notes").map(String::as_str),
+                    email_notifier,
+                )?,
+                "fail" => agenda_service::finish(
+                    database,
+                    id,
+                    false,
+                    form.get("notes").map(String::as_str),
+                    email_notifier,
+                )?,
                 "cancel" => agenda_service::cancel(database, id, email_notifier)?,
                 _ => return Err(ApplicationError::NotFound(request.path.clone())),
             }
@@ -142,12 +159,17 @@ pub fn handle_agenda_request(
     }
 }
 
-fn create_printer(form: &HashMap<String, String>, database: &Database) -> Result<String, ApplicationError> {
+fn create_printer(
+    form: &HashMap<String, String>,
+    database: &Database,
+) -> Result<String, ApplicationError> {
     let name = form
         .get("name")
         .map(|name| name.trim())
         .filter(|name| !name.is_empty())
-        .ok_or_else(|| ApplicationError::BadRequest("falta el nombre de la impresora".to_string()))?;
+        .ok_or_else(|| {
+            ApplicationError::BadRequest("falta el nombre de la impresora".to_string())
+        })?;
     let max_capacity_mm3 = match form.get("max_capacity_mm3").map(|value| value.trim()) {
         None | Some("") => None,
         Some(value) => Some(value.parse().map_err(|_| {
@@ -202,7 +224,10 @@ fn date_range(query: &HashMap<String, String>) -> Result<(String, String), Appli
 }
 
 fn entry_response(database: &Database, id: i64) -> Result<String, ApplicationError> {
-    Ok(json_response(200, &agenda_entry_to_json(&agenda_service::entry(database, id)?)))
+    Ok(json_response(
+        200,
+        &agenda_entry_to_json(&agenda_service::entry(database, id)?),
+    ))
 }
 
 fn parse_id(text: &str) -> Result<i64, ApplicationError> {
@@ -225,13 +250,13 @@ fn message_response(message: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::service::agenda_operations;
     use super::*;
-    use crate::slicer::gcode_info::read_gcode;
     use crate::db::test_support::{test_database, unknown_parameters};
-    use crate::models::print_request::{NewPrintFile, NewPrintRequest};
     use crate::models::print_file::FileKey;
+    use crate::models::print_request::{NewPrintFile, NewPrintRequest};
     use crate::models::status::PieceStatus;
+    use crate::service::agenda_operations;
+    use crate::slicer::gcode_info::read_gcode;
 
     fn send(database: &Database, method: &str, path: &str, body: &str) -> String {
         let raw = format!("{method} {path} HTTP/1.1\r\nHost: test\r\n\r\n{body}");
@@ -304,9 +329,15 @@ mod tests {
         assert!(agenda_ids(&database).is_empty());
 
         agenda_service::approve_request(&database, id, None).unwrap();
-        let entries = database.list_agenda("2000-01-01T00:00", "2100-01-01T00:00").unwrap();
+        let entries = database
+            .list_agenda("2000-01-01T00:00", "2100-01-01T00:00")
+            .unwrap();
         assert_eq!(entries.len(), 2);
-        assert!(entries.iter().all(|entry| !entry.confirmed && entry.result.is_none()));
+        assert!(
+            entries
+                .iter()
+                .all(|entry| !entry.confirmed && entry.result.is_none())
+        );
         // Las dos copias van en paralelo, una en cada impresora.
         assert_ne!(entries[0].printer_id, entries[1].printer_id);
         assert!(entries[0].code().ends_with("-01"));
@@ -325,25 +356,59 @@ mod tests {
         let first = agenda_ids(&database)[0];
 
         // Mientras no hay ningún G-code (el automático se está generando) no se puede confirmar.
-        let refused = send(&database, "POST", &format!("/api/v1/agenda/{first}/confirm"), "");
+        let refused = send(
+            &database,
+            "POST",
+            &format!("/api/v1/agenda/{first}/confirm"),
+            "",
+        );
         assert!(refused.contains("todavía no tiene G-code"), "{refused}");
 
         // Con el automático alcanza: el operador no está obligado a subir el suyo.
-        let file = FileKey { print_request_id: id, file_number: 1 };
-        agenda_operations::save_sliced_gcode(&database, file, &read_gcode(";TIME:3600\nG28\n")).unwrap();
-        let entry = agenda_service::agenda(&database, "2000-01-01T00:00", "2100-01-01T00:00", &EmailNotifier::noop()).unwrap()[0].id;
-        let confirmed = send(&database, "POST", &format!("/api/v1/agenda/{entry}/confirm"), "");
+        let file = FileKey {
+            print_request_id: id,
+            file_number: 1,
+        };
+        agenda_operations::save_sliced_gcode(&database, file, &read_gcode(";TIME:3600\nG28\n"))
+            .unwrap();
+        let entry = agenda_service::agenda(
+            &database,
+            "2000-01-01T00:00",
+            "2100-01-01T00:00",
+            &EmailNotifier::noop(),
+        )
+        .unwrap()[0]
+            .id;
+        let confirmed = send(
+            &database,
+            "POST",
+            &format!("/api/v1/agenda/{entry}/confirm"),
+            "",
+        );
         assert!(confirmed.contains("\"confirmed\":true"), "{confirmed}");
-        assert!(confirmed.contains("\"gcode_source\":\"auto\""), "{confirmed}");
+        assert!(
+            confirmed.contains("\"gcode_source\":\"auto\""),
+            "{confirmed}"
+        );
         assert_eq!(request_status(&database, id), "aprobada");
 
-        send(&database, "POST", &format!("/api/v1/agenda/{entry}/start"), "");
+        send(
+            &database,
+            "POST",
+            &format!("/api/v1/agenda/{entry}/start"),
+            "",
+        );
         assert_eq!(request_status(&database, id), "en_ejecucion");
         assert_eq!(notifications(&database, id), vec!["recibida", "inicio"]);
         assert!(send(&database, "GET", "/api/v1/printers", "").contains("\"status\":\"busy\""));
 
         // Falla: el intento queda registrado y la pieza vuelve a la agenda.
-        let failed = send(&database, "POST", &format!("/api/v1/agenda/{entry}/fail"), "");
+        let failed = send(
+            &database,
+            "POST",
+            &format!("/api/v1/agenda/{entry}/fail"),
+            "",
+        );
         assert!(failed.contains("\"result\":\"fallida\""), "{failed}");
         let retry = agenda_ids(&database)[0];
         assert_ne!(retry, entry);
@@ -353,14 +418,38 @@ mod tests {
         // sugerencia se recalcula con esa duración.
         agenda_service::upload_gcode(&database, file, ";TIME:2700\nG28\n").unwrap();
         let retry = agenda_ids(&database)[0];
-        let confirmed = send(&database, "POST", &format!("/api/v1/agenda/{retry}/confirm"), "");
-        assert!(confirmed.contains("\"gcode_source\":\"operador\""), "{confirmed}");
-        send(&database, "POST", &format!("/api/v1/agenda/{retry}/start"), "");
-        let finished = send(&database, "POST", &format!("/api/v1/agenda/{retry}/finish"), "");
-        assert!(finished.contains("\"piece_status\":\"finalizada\""), "{finished}");
+        let confirmed = send(
+            &database,
+            "POST",
+            &format!("/api/v1/agenda/{retry}/confirm"),
+            "",
+        );
+        assert!(
+            confirmed.contains("\"gcode_source\":\"operador\""),
+            "{confirmed}"
+        );
+        send(
+            &database,
+            "POST",
+            &format!("/api/v1/agenda/{retry}/start"),
+            "",
+        );
+        let finished = send(
+            &database,
+            "POST",
+            &format!("/api/v1/agenda/{retry}/finish"),
+            "",
+        );
+        assert!(
+            finished.contains("\"piece_status\":\"finalizada\""),
+            "{finished}"
+        );
         assert_eq!(request_status(&database, id), "finalizada");
         // El mail de inicio no se repitió por la reimpresión.
-        assert_eq!(notifications(&database, id), vec!["recibida", "inicio", "listo"]);
+        assert_eq!(
+            notifications(&database, id),
+            vec!["recibida", "inicio", "listo"]
+        );
     }
 
     #[test]
@@ -368,13 +457,27 @@ mod tests {
         let database = test_database();
         let id = create_request(&database, 1);
         agenda_service::approve_request(&database, id, None).unwrap();
-        let all = |database: &Database| database.list_agenda("2000-01-01T00:00", "2100-01-01T00:00").unwrap();
+        let all = |database: &Database| {
+            database
+                .list_agenda("2000-01-01T00:00", "2100-01-01T00:00")
+                .unwrap()
+        };
         // Sin estimación: 60 minutos supuestos + 60 de margen.
         assert_eq!(all(&database)[0].duration_minutes(), 120);
 
-        let file = FileKey { print_request_id: id, file_number: 1 };
-        agenda_operations::save_sliced_gcode(&database, file, &read_gcode(";TIME:1800\nG28\n")).unwrap();
-        let entries = agenda_service::agenda(&database, "2000-01-01T00:00", "2100-01-01T00:00", &EmailNotifier::noop()).unwrap();
+        let file = FileKey {
+            print_request_id: id,
+            file_number: 1,
+        };
+        agenda_operations::save_sliced_gcode(&database, file, &read_gcode(";TIME:1800\nG28\n"))
+            .unwrap();
+        let entries = agenda_service::agenda(
+            &database,
+            "2000-01-01T00:00",
+            "2100-01-01T00:00",
+            &EmailNotifier::noop(),
+        )
+        .unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].duration_minutes(), 90);
     }
@@ -383,37 +486,86 @@ mod tests {
     fn confirmed_entries_start_on_time_when_the_printer_is_free() {
         let database = test_database();
         let id = create_request(&database, 2);
-        agenda_operations::save_sliced_gcode(&database, FileKey { print_request_id: id, file_number: 1 }, &read_gcode(";TIME:3600\n")).unwrap();
+        agenda_operations::save_sliced_gcode(
+            &database,
+            FileKey {
+                print_request_id: id,
+                file_number: 1,
+            },
+            &read_gcode(";TIME:3600\n"),
+        )
+        .unwrap();
         agenda_service::approve_request(&database, id, None).unwrap();
-        let entries = database.list_agenda("2000-01-01T00:00", "2100-01-01T00:00").unwrap();
+        let entries = database
+            .list_agenda("2000-01-01T00:00", "2100-01-01T00:00")
+            .unwrap();
         let (first, second) = (entries[0].id, entries[1].id);
 
         // Las dos copias, una detrás de la otra en la impresora 1, y confirmadas.
         for (entry, start) in [(first, "13%3A00"), (second, "15%3A00")] {
             let body = format!("printer_id=1&start=2030-01-07T{start}");
-            assert!(send(&database, "PATCH", &format!("/api/v1/agenda/{entry}"), &body).starts_with("HTTP/1.1 200"));
-            send(&database, "POST", &format!("/api/v1/agenda/{entry}/confirm"), "");
+            assert!(
+                send(
+                    &database,
+                    "PATCH",
+                    &format!("/api/v1/agenda/{entry}"),
+                    &body
+                )
+                .starts_with("HTTP/1.1 200")
+            );
+            send(
+                &database,
+                "POST",
+                &format!("/api/v1/agenda/{entry}/confirm"),
+                "",
+            );
         }
         let piece_status = |entry: i64| database.get_agenda_entry(entry).unwrap().piece_status;
 
         // Antes de la hora no arranca nada.
         let before = parse_agenda_date_time("2030-01-07T12:59").unwrap();
-        assert!(agenda_operations::start_due_entries(&database, before).unwrap().is_empty());
+        assert!(
+            agenda_operations::start_due_entries(&database, before)
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(piece_status(first), PieceStatus::Programada);
 
         // A las 16:00 ya vencieron las dos, pero la impresora es una sola: arranca la primera.
         let late = parse_agenda_date_time("2030-01-07T16:00").unwrap();
-        assert_eq!(agenda_operations::start_due_entries(&database, late).unwrap().len(), 1);
-        assert_eq!((piece_status(first).as_str(), piece_status(second).as_str()), ("en_ejecucion", "programada"));
+        assert_eq!(
+            agenda_operations::start_due_entries(&database, late)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            (piece_status(first).as_str(), piece_status(second).as_str()),
+            ("en_ejecucion", "programada")
+        );
         assert_eq!(request_status(&database, id), "en_ejecucion");
 
         // Tampoco se puede arrancar a mano mientras la otra sigue imprimiéndose.
-        let manual = send(&database, "POST", &format!("/api/v1/agenda/{second}/start"), "");
+        let manual = send(
+            &database,
+            "POST",
+            &format!("/api/v1/agenda/{second}/start"),
+            "",
+        );
         assert!(manual.contains("todavía está imprimiendo"), "{manual}");
 
         // Cuando la primera termina, la segunda arranca sola en la próxima revisión.
-        send(&database, "POST", &format!("/api/v1/agenda/{first}/finish"), "");
-        assert!(agenda_operations::start_due_entries(&database, late).unwrap().is_empty()); // sin mail nuevo
+        send(
+            &database,
+            "POST",
+            &format!("/api/v1/agenda/{first}/finish"),
+            "",
+        );
+        assert!(
+            agenda_operations::start_due_entries(&database, late)
+                .unwrap()
+                .is_empty()
+        ); // sin mail nuevo
         assert_eq!(piece_status(second), PieceStatus::EnEjecucion);
         assert_eq!(notifications(&database, id), vec!["recibida", "inicio"]);
     }
@@ -425,16 +577,50 @@ mod tests {
         agenda_service::approve_request(&database, id, None).unwrap();
         let entry = agenda_ids(&database)[0];
 
-        let start = send(&database, "POST", &format!("/api/v1/agenda/{entry}/start"), "");
+        let start = send(
+            &database,
+            "POST",
+            &format!("/api/v1/agenda/{entry}/start"),
+            "",
+        );
         assert!(start.contains("confirmar"), "{start}");
-        let finish = send(&database, "POST", &format!("/api/v1/agenda/{entry}/finish"), "");
+        let finish = send(
+            &database,
+            "POST",
+            &format!("/api/v1/agenda/{entry}/finish"),
+            "",
+        );
         assert!(finish.contains("no se está imprimiendo"), "{finish}");
-        assert!(send(&database, "POST", "/api/v1/agenda/999/confirm", "").starts_with("Resource not found"));
-        assert!(send(&database, "POST", &format!("/api/v1/agenda/{entry}/volar"), "").starts_with("Resource not found"));
+        assert!(
+            send(&database, "POST", "/api/v1/agenda/999/confirm", "")
+                .starts_with("Resource not found")
+        );
+        assert!(
+            send(
+                &database,
+                "POST",
+                &format!("/api/v1/agenda/{entry}/volar"),
+                ""
+            )
+            .starts_with("Resource not found")
+        );
 
-        let cancelled = send(&database, "POST", &format!("/api/v1/agenda/{entry}/cancel"), "");
-        assert!(cancelled.contains("\"result\":\"cancelada\""), "{cancelled}");
-        let again = send(&database, "POST", &format!("/api/v1/agenda/{entry}/cancel"), "");
+        let cancelled = send(
+            &database,
+            "POST",
+            &format!("/api/v1/agenda/{entry}/cancel"),
+            "",
+        );
+        assert!(
+            cancelled.contains("\"result\":\"cancelada\""),
+            "{cancelled}"
+        );
+        let again = send(
+            &database,
+            "POST",
+            &format!("/api/v1/agenda/{entry}/cancel"),
+            "",
+        );
         assert!(again.contains("ya terminó"), "{again}");
     }
 
@@ -443,12 +629,23 @@ mod tests {
         let database = test_database();
         let id = create_request(&database, 2);
         agenda_service::approve_request(&database, id, None).unwrap();
-        let entries = database.list_agenda("2000-01-01T00:00", "2100-01-01T00:00").unwrap();
+        let entries = database
+            .list_agenda("2000-01-01T00:00", "2100-01-01T00:00")
+            .unwrap();
         let (first, second) = (&entries[0], &entries[1]);
 
         // Mover la segunda encima de la primera, en la misma impresora, no se puede.
-        let body = format!("printer_id={}&start={}", first.printer_id, first.start.replace(':', "%3A"));
-        let overlap = send(&database, "PATCH", &format!("/api/v1/agenda/{}", second.id), &body);
+        let body = format!(
+            "printer_id={}&start={}",
+            first.printer_id,
+            first.start.replace(':', "%3A")
+        );
+        let overlap = send(
+            &database,
+            "PATCH",
+            &format!("/api/v1/agenda/{}", second.id),
+            &body,
+        );
         assert!(overlap.contains("se superpone"), "{overlap}");
 
         let moved = send(
@@ -459,7 +656,12 @@ mod tests {
         );
         assert!(moved.contains("\"start\":\"2030-01-07T15:00\""), "{moved}");
 
-        let bad_date = send(&database, "PATCH", &format!("/api/v1/agenda/{}", second.id), "printer_id=1&start=mañana");
+        let bad_date = send(
+            &database,
+            "PATCH",
+            &format!("/api/v1/agenda/{}", second.id),
+            "printer_id=1&start=mañana",
+        );
         assert!(bad_date.starts_with("Bad request"));
 
         // El lunes 7/1/2030 el laboratorio cierra a las 22: a esa hora se puede mover sin aviso.
@@ -471,9 +673,20 @@ mod tests {
         // Después del cierre solo se acepta si el operador confirma que igual quiere arrancarla.
         let late = format!("printer_id={}&start=2030-01-07T22%3A05", second.printer_id);
         let refused = send(&database, "PATCH", &path, &late);
-        assert!(refused.contains(agenda_service::OUTSIDE_LAB_HOURS), "{refused}");
-        let accepted = send(&database, "PATCH", &path, &format!("{late}&outside_hours=1"));
-        assert!(accepted.contains("\"start\":\"2030-01-07T22:05\""), "{accepted}");
+        assert!(
+            refused.contains(agenda_service::OUTSIDE_LAB_HOURS),
+            "{refused}"
+        );
+        let accepted = send(
+            &database,
+            "PATCH",
+            &path,
+            &format!("{late}&outside_hours=1"),
+        );
+        assert!(
+            accepted.contains("\"start\":\"2030-01-07T22:05\""),
+            "{accepted}"
+        );
     }
 
     #[test]
@@ -481,17 +694,42 @@ mod tests {
         let database = test_database();
         let id = create_request(&database, 1);
         agenda_service::approve_request(&database, id, None).unwrap();
-        let before = database.list_agenda("2000-01-01T00:00", "2100-01-01T00:00").unwrap();
+        let before = database
+            .list_agenda("2000-01-01T00:00", "2100-01-01T00:00")
+            .unwrap();
         let printer = before[0].printer_id;
 
-        let updated = send(&database, "PATCH", &format!("/api/v1/printers/{printer}/status"), "status=maintenance");
+        let updated = send(
+            &database,
+            "PATCH",
+            &format!("/api/v1/printers/{printer}/status"),
+            "status=maintenance",
+        );
         assert!(updated.starts_with("HTTP/1.1 200"), "{updated}");
-        let after = database.list_agenda("2000-01-01T00:00", "2100-01-01T00:00").unwrap();
+        let after = database
+            .list_agenda("2000-01-01T00:00", "2100-01-01T00:00")
+            .unwrap();
         assert_eq!(after.len(), 1);
         assert_ne!(after[0].printer_id, printer);
 
-        assert!(send(&database, "PATCH", "/api/v1/printers/1/status", "status=busy").starts_with("Bad request"));
-        assert!(send(&database, "PATCH", "/api/v1/printers/99/status", "status=offline").starts_with("Resource not found"));
+        assert!(
+            send(
+                &database,
+                "PATCH",
+                "/api/v1/printers/1/status",
+                "status=busy"
+            )
+            .starts_with("Bad request")
+        );
+        assert!(
+            send(
+                &database,
+                "PATCH",
+                "/api/v1/printers/99/status",
+                "status=offline"
+            )
+            .starts_with("Resource not found")
+        );
     }
 
     #[test]
@@ -499,24 +737,37 @@ mod tests {
         let database = test_database();
 
         assert!(send(&database, "POST", "/api/v1/printers", "name=").starts_with("Bad request"));
-        let created = send(&database, "POST", "/api/v1/printers", "name=Prusa+MK4&max_capacity_mm3=100");
+        let created = send(
+            &database,
+            "POST",
+            "/api/v1/printers",
+            "name=Prusa+MK4&max_capacity_mm3=100",
+        );
         assert!(created.starts_with("HTTP/1.1 201"));
         assert!(send(&database, "GET", "/api/v1/printers", "").contains("\"name\":\"Prusa MK4\""));
 
         let deleted = send(&database, "DELETE", "/api/v1/printers/1", "");
         assert!(deleted.starts_with("HTTP/1.1 200"));
         assert!(!send(&database, "GET", "/api/v1/printers", "").contains("\"id\":1,"));
-        assert!(send(&database, "DELETE", "/api/v1/printers/1", "").starts_with("Resource not found"));
+        assert!(
+            send(&database, "DELETE", "/api/v1/printers/1", "").starts_with("Resource not found")
+        );
     }
 
     #[test]
     fn agenda_date_range() {
         let query = |pairs: &[(&str, &str)]| -> HashMap<String, String> {
-            pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
         };
         assert_eq!(
             date_range(&query(&[("from", "2026-11-09"), ("to", "2026-11-15")])).unwrap(),
-            ("2026-11-09T00:00".to_string(), "2026-11-16T00:00".to_string())
+            (
+                "2026-11-09T00:00".to_string(),
+                "2026-11-16T00:00".to_string()
+            )
         );
         assert!(date_range(&query(&[("from", "9/11/2026")])).is_err());
     }

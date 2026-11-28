@@ -22,7 +22,8 @@ impl LabHours {
     }
 
     pub fn from_hours(hours: &[Option<(u32, u32)>; 7], last_start_minutes: i64) -> Self {
-        let time = |hour: u32| NaiveTime::from_hms_opt(hour.min(23), 0, 0).unwrap_or(NaiveTime::MIN);
+        let time =
+            |hour: u32| NaiveTime::from_hms_opt(hour.min(23), 0, 0).unwrap_or(NaiveTime::MIN);
         Self {
             days: hours.map(|day| day.map(|(opening, closing)| (time(opening), time(closing)))),
             last_start_minutes,
@@ -31,7 +32,10 @@ impl LabHours {
 
     fn open_hours(&self, day: NaiveDate) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
         let (opening, closing) = self.days[day.weekday().num_days_from_monday() as usize]?;
-        Some((day.and_time(opening).and_utc(), day.and_time(closing).and_utc()))
+        Some((
+            day.and_time(opening).and_utc(),
+            day.and_time(closing).and_utc(),
+        ))
     }
 
     /// Hasta cuándo se sugiere arrancar una impresión ese día: el cierre menos
@@ -181,7 +185,10 @@ mod tests {
     #[test]
     fn moves_candidate_past_overlapping_reservation() {
         let current = Utc.with_ymd_and_hms(2026, 10, 26, 9, 0, 0).unwrap();
-        let occupied = [absolute(current, Utc.with_ymd_and_hms(2026, 10, 26, 11, 0, 0).unwrap())];
+        let occupied = [absolute(
+            current,
+            Utc.with_ymd_and_hms(2026, 10, 26, 11, 0, 0).unwrap(),
+        )];
         let slot = find_available_slot(current, 60, &weekday_hours(9, 17), &occupied).unwrap();
 
         assert_eq!(
@@ -196,20 +203,29 @@ mod tests {
     #[test]
     fn waits_for_opening_and_rounds_minutes() {
         let hours = weekday_hours(13, 20);
-        assert_eq!(start_of(find_available_slot(monday(9, 0), 60, &hours, &[])), monday(13, 0));
+        assert_eq!(
+            start_of(find_available_slot(monday(9, 0), 60, &hours, &[])),
+            monday(13, 0)
+        );
 
         let slot = find_available_slot(monday(14, 2), 60, &hours, &[]).unwrap();
         assert_eq!(slot, absolute(monday(14, 5), monday(15, 5)));
 
         let occupied = [absolute(monday(13, 0), monday(15, 23))];
-        assert_eq!(start_of(find_available_slot(monday(13, 0), 30, &hours, &occupied)), monday(15, 25));
+        assert_eq!(
+            start_of(find_available_slot(monday(13, 0), 30, &hours, &occupied)),
+            monday(15, 25)
+        );
     }
 
     #[test]
     fn long_print_may_end_after_closing_but_not_start_after() {
         let hours = weekday_hours(13, 20);
         // Una impresión de 10 h puede empezar a las 19:00 y terminar al otro día.
-        assert_eq!(start_of(find_available_slot(monday(19, 0), 600, &hours, &[])), monday(19, 0));
+        assert_eq!(
+            start_of(find_available_slot(monday(19, 0), 600, &hours, &[])),
+            monday(19, 0)
+        );
 
         // Pasado el cierre del viernes, la próxima apertura es el lunes siguiente.
         let friday_night = Utc.with_ymd_and_hms(2026, 11, 13, 20, 30, 0).unwrap();
@@ -223,11 +239,20 @@ mod tests {
     fn lab_hours_change_by_day_and_last_start_is_15_minutes_before_closing() {
         let lab = LabHours::standard();
         // El lunes cierra a las 22: lo último arranca a las 21:45.
-        assert_eq!(start_of(find_available_slot(monday(21, 45), 60, &lab, &[])), monday(21, 45));
+        assert_eq!(
+            start_of(find_available_slot(monday(21, 45), 60, &lab, &[])),
+            monday(21, 45)
+        );
         // Más tarde ya no: el martes abre recién a las 14.
-        assert_eq!(start_of(find_available_slot(monday(21, 46), 60, &lab, &[])), tuesday(14, 0));
+        assert_eq!(
+            start_of(find_available_slot(monday(21, 46), 60, &lab, &[])),
+            tuesday(14, 0)
+        );
         // El martes cierra a las 20: a las 19:50 hay que esperar al miércoles a las 13.
-        assert_eq!(start_of(find_available_slot(tuesday(19, 50), 60, &lab, &[])), wednesday(13, 0));
+        assert_eq!(
+            start_of(find_available_slot(tuesday(19, 50), 60, &lab, &[])),
+            wednesday(13, 0)
+        );
 
         assert!(lab.allows_start(monday(13, 0)));
         // A mano se puede arrancar hasta el cierre mismo, aunque no se sugiera.
@@ -248,7 +273,12 @@ mod tests {
         // El margen de enfriado y retiro ya está en la duración de cada turno.
         let occupied = [absolute(monday(13, 0), monday(15, 0))];
         assert_eq!(
-            start_of(find_available_slot(monday(13, 0), 60, &LabHours::standard(), &occupied)),
+            start_of(find_available_slot(
+                monday(13, 0),
+                60,
+                &LabHours::standard(),
+                &occupied
+            )),
             monday(15, 0)
         );
     }

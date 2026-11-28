@@ -3,7 +3,9 @@ use std::sync::mpsc::Sender;
 use crate::db::Database;
 use crate::models::agenda::NewNotification;
 use crate::models::print_file::FileKey;
-use crate::models::print_request::{NewPrintRequest, PrintRequest, PrintRequestDetail, UpdatedParameters};
+use crate::models::print_request::{
+    NewPrintRequest, PrintRequest, PrintRequestDetail, UpdatedParameters,
+};
 use crate::service::email_service::EmailNotifier;
 use crate::utils::error::ApplicationError;
 use crate::utils::logger::{log_error, log_info};
@@ -25,7 +27,10 @@ pub fn create_request(
 }
 
 /// Guarda la solicitud junto con el mail de "recibida" para el solicitante.
-pub fn register_request(database: &Database, new_request: &NewPrintRequest) -> Result<PrintRequest, ApplicationError> {
+pub fn register_request(
+    database: &Database,
+    new_request: &NewPrintRequest,
+) -> Result<PrintRequest, ApplicationError> {
     let mut transaction = database.begin()?;
     let created = transaction.insert_request(new_request)?;
     let ticket = created.ticket();

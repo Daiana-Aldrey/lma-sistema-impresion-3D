@@ -32,10 +32,7 @@ pub fn process_file(config: &SlicerConfig, database: &Database, file: FileKey) {
     let (model_path, parameters) = match model_and_parameters {
         Ok(Some(found)) => found,
         Ok(None) => {
-            log_error(&format!(
-                "File {} does not exist, nothing to slice",
-                file
-            ));
+            log_error(&format!("File {} does not exist, nothing to slice", file));
             return;
         }
         Err(err) => {
@@ -52,10 +49,7 @@ pub fn process_file(config: &SlicerConfig, database: &Database, file: FileKey) {
             agenda_operations::save_sliced_gcode(database, file, &read_gcode(&gcode))
         }
         Err(message) => {
-            log_error(&format!(
-                "File {} could not be sliced: {}",
-                file, message
-            ));
+            log_error(&format!("File {} could not be sliced: {}", file, message));
             database.save_slicing_error(file, &message)
         }
     };
@@ -67,4 +61,3 @@ pub fn process_file(config: &SlicerConfig, database: &Database, file: FileKey) {
         ));
     }
 }
-

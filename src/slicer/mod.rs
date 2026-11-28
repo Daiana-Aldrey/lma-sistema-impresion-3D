@@ -2,7 +2,7 @@
 //!
 //! Contains STL validation, slicing logic, and configuration.
 
+pub mod gcode_info;
 #[allow(clippy::module_inception)]
 pub mod slicer;
-pub mod gcode_info;
 pub mod stl_validation;

@@ -82,11 +82,12 @@ pub async fn fetch_backend_printers() -> Result<Vec<Printer>, String> {
                 .and_then(JsonValue::as_str)
                 .unwrap_or_default()
                 .to_string();
-            let cap_str = if let Some(cap) = item.get("max_capacity_mm3").and_then(JsonValue::as_i64) {
-                format!("{cap} mm³")
-            } else {
-                String::new()
-            };
+            let cap_str =
+                if let Some(cap) = item.get("max_capacity_mm3").and_then(JsonValue::as_i64) {
+                    format!("{cap} mm³")
+                } else {
+                    String::new()
+                };
             list.push(Printer {
                 id,
                 name,
@@ -99,7 +100,10 @@ pub async fn fetch_backend_printers() -> Result<Vec<Printer>, String> {
 }
 
 /// Los turnos de la agenda entre dos días (los dos incluidos).
-pub async fn fetch_agenda(from: CalendarDate, to: CalendarDate) -> Result<Vec<AgendaEntry>, String> {
+pub async fn fetch_agenda(
+    from: CalendarDate,
+    to: CalendarDate,
+) -> Result<Vec<AgendaEntry>, String> {
     let url = format!("/api/v1/agenda?from={}&to={}", from.iso(), to.iso());
     let (status, body) = send("GET", &url, None).await?;
     if status != 200 {
@@ -121,8 +125,16 @@ fn parse_entry(item: &JsonValue) -> Result<AgendaEntry, String> {
             .unwrap_or_default()
             .to_string()
     };
-    let number = |key: &str| item.get(key).and_then(JsonValue::as_i64).unwrap_or_default();
-    let flag = |key: &str| item.get(key).and_then(JsonValue::as_bool).unwrap_or_default();
+    let number = |key: &str| {
+        item.get(key)
+            .and_then(JsonValue::as_i64)
+            .unwrap_or_default()
+    };
+    let flag = |key: &str| {
+        item.get(key)
+            .and_then(JsonValue::as_bool)
+            .unwrap_or_default()
+    };
     let (date, start_minutes) =
         parse_date_time(&text("start")).ok_or("un turno no tiene una fecha válida")?;
     Ok(AgendaEntry {
@@ -137,7 +149,10 @@ fn parse_entry(item: &JsonValue) -> Result<AgendaEntry, String> {
         start_minutes,
         duration_minutes: number("duration_minutes").max(0) as u32,
         confirmed: flag("confirmed"),
-        result: item.get("result").and_then(JsonValue::as_str).map(str::to_string),
+        result: item
+            .get("result")
+            .and_then(JsonValue::as_str)
+            .map(str::to_string),
         piece_status: text("piece_status"),
         gcode_source: text("gcode_source"),
     })
@@ -190,7 +205,9 @@ pub async fn send_move_entry(
     match status {
         200 => Ok(()),
         _ => match error_message(status, &resp) {
-            message if status == 409 && message == OUTSIDE_LAB_HOURS => Err(MoveError::OutsideHours),
+            message if status == 409 && message == OUTSIDE_LAB_HOURS => {
+                Err(MoveError::OutsideHours)
+            }
             message => Err(MoveError::Other(message)),
         },
     }
@@ -211,7 +228,12 @@ pub async fn send_printer_status(printer_id: i64, new_status: &str) -> Result<()
         content: JsValue::from_str(&form),
         content_type: "application/x-www-form-urlencoded",
     };
-    let (status, resp) = send("PATCH", &format!("/api/v1/printers/{printer_id}/status"), Some(body)).await?;
+    let (status, resp) = send(
+        "PATCH",
+        &format!("/api/v1/printers/{printer_id}/status"),
+        Some(body),
+    )
+    .await?;
     if status == 200 || status == 201 {
         Ok(())
     } else {
@@ -220,7 +242,9 @@ pub async fn send_printer_status(printer_id: i64, new_status: &str) -> Result<()
 }
 
 pub async fn send_create_printer(name: &str, max_capacity_mm3: Option<i64>) -> Result<(), String> {
-    let cap_param = max_capacity_mm3.map(|c| format!("&max_capacity_mm3={c}")).unwrap_or_default();
+    let cap_param = max_capacity_mm3
+        .map(|c| format!("&max_capacity_mm3={c}"))
+        .unwrap_or_default();
     let form = format!("name={}{}", url_encode(name), cap_param);
     let body = Body {
         content: JsValue::from_str(&form),

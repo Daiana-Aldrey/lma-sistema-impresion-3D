@@ -1,4 +1,3 @@
-
 pub mod api;
 pub mod job_card;
 pub mod modals;
@@ -10,8 +9,8 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use self::api::{
-    fetch_agenda, fetch_backend_printers, send_create_printer, send_delete_printer, send_entry_action,
-    send_move_entry, send_printer_status, MoveError,
+    MoveError, fetch_agenda, fetch_backend_printers, send_create_printer, send_delete_printer,
+    send_entry_action, send_move_entry, send_printer_status,
 };
 use self::job_card::EntryCard;
 use self::modals::{EntryDetailModal, NewPrinterModal, OutsideHoursModal, PrinterStatusModal};
@@ -94,13 +93,19 @@ pub fn PrinterAgenda() -> impl IntoView {
             match fetch_backend_printers().await {
                 Ok(data) => printers.set(data),
                 Err(err) => {
-                    show_toast(&format!("No se pudieron cargar las impresoras: {err}"), ToastKind::Error);
+                    show_toast(
+                        &format!("No se pudieron cargar las impresoras: {err}"),
+                        ToastKind::Error,
+                    );
                 }
             }
             match fetch_agenda(from, to).await {
                 Ok(data) => entries.set(data),
                 Err(err) => {
-                    show_toast(&format!("No se pudo cargar la agenda: {err}"), ToastKind::Error);
+                    show_toast(
+                        &format!("No se pudo cargar la agenda: {err}"),
+                        ToastKind::Error,
+                    );
                 }
             }
             is_refreshing.set(false);
@@ -142,7 +147,9 @@ pub fn PrinterAgenda() -> impl IntoView {
                     show_toast("Turno movido", ToastKind::Success);
                 }
                 // Se pregunta al operador si igual quiere arrancarla a esa hora.
-                Err(MoveError::OutsideHours) => outside_hours_move.set(Some((entry_id, printer_id, start))),
+                Err(MoveError::OutsideHours) => {
+                    outside_hours_move.set(Some((entry_id, printer_id, start)))
+                }
                 Err(MoveError::Other(err)) => show_toast(&err, ToastKind::Error),
             }
             sync_api_data();
@@ -154,9 +161,7 @@ pub fn PrinterAgenda() -> impl IntoView {
 
     let current_time_decimal = move || (now_minutes() as f64) / 60.0;
 
-    let active_printers_count = move || {
-        printers.get().iter().filter(|p| p.is_active()).count()
-    };
+    let active_printers_count = move || printers.get().iter().filter(|p| p.is_active()).count();
 
     view! {
         <div class="space-y-4">
@@ -316,7 +321,8 @@ pub fn PrinterAgenda() -> impl IntoView {
                         };
 
                         let now_dec = current_time_decimal();
-                        let is_within_schedule = (START_HOUR..=END_HOUR).contains(&now_dec);
+                        let is_within_schedule = current_date.get() == CalendarDate::today()
+                            && (START_HOUR..=END_HOUR).contains(&now_dec);
                         let time_line_top = (now_dec - START_HOUR) * SLOT_HEIGHT;
                         let time_label = format!(
                             "{:02}:{:02}",
@@ -337,7 +343,7 @@ pub fn PrinterAgenda() -> impl IntoView {
                                                 .into_iter()
                                                 .map(|p| {
                                                     let p_for_click = p.clone();
-                                                    let printer_name = p.name.clone(); 
+                                                    let printer_name = p.name.clone();
                                                     let status_badge = match p.status.to_lowercase().as_str() {
                                                         "available" => view! {
                                                             <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 truncate">

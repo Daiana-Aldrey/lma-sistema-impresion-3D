@@ -2,7 +2,6 @@
 //! gregoriano, así que se puede testear con `cargo test`. Solo `today` y
 //! `now_minutes` consultan el reloj del navegador.
 
-
 pub mod js_sys {
     use wasm_bindgen::prelude::*;
 
@@ -148,9 +147,8 @@ impl CalendarDate {
         let era = year.div_euclid(400);
         let year_of_era = year - era * 400;
         let month = i64::from(self.month);
-        let day_of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5
-            + i64::from(self.day)
-            - 1;
+        let day_of_year =
+            (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + i64::from(self.day) - 1;
         let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
         era * 146_097 + day_of_era - 719_468
     }

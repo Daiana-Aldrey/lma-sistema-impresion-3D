@@ -90,7 +90,9 @@ fn RequestSearch(
             .get()
             .unwrap_or_default()
             .into_iter()
-            .filter(|request| format::matches_search(&request.ticket, &query) && filter.matches(request))
+            .filter(|request| {
+                format::matches_search(&request.ticket, &query) && filter.matches(request)
+            })
             .collect::<Vec<_>>()
     });
     let result_count = move || {
@@ -148,12 +150,20 @@ impl RequestFilter {
     }
 
     fn matches(&self, request: &PrintRequest) -> bool {
-        let status_matches = self.status.with(|status| status.is_empty() || *status == request.status);
-        status_matches && self.from.with(|from| self.to.with(|to| format::in_date_range(&request.created_at, from, to)))
+        let status_matches = self
+            .status
+            .with(|status| status.is_empty() || *status == request.status);
+        status_matches
+            && self.from.with(|from| {
+                self.to
+                    .with(|to| format::in_date_range(&request.created_at, from, to))
+            })
     }
 
     fn is_set(&self) -> bool {
-        [self.status, self.from, self.to].iter().any(|value| !value.with(String::is_empty))
+        [self.status, self.from, self.to]
+            .iter()
+            .any(|value| !value.with(String::is_empty))
     }
 
     fn clear(&self) {
@@ -193,7 +203,10 @@ fn RequestFilterBar(filter: RequestFilter) -> impl IntoView {
 }
 
 #[component]
-pub(super) fn RequestCards(requests: Memo<Vec<PrintRequest>>, on_change: Callback<()>) -> impl IntoView {
+pub(super) fn RequestCards(
+    requests: Memo<Vec<PrintRequest>>,
+    on_change: Callback<()>,
+) -> impl IntoView {
     view! {
         <div class="request-list">
             <For
@@ -257,10 +270,25 @@ fn request_key(request: &PrintRequest) -> String {
     let files: Vec<String> = request
         .files
         .iter()
-        .map(|file| format!("{:?}/{}/{:?}", file.slicing_status, file.operator_gcode, file.estimated_minutes))
+        .map(|file| {
+            format!(
+                "{:?}/{}/{:?}",
+                file.slicing_status, file.operator_gcode, file.estimated_minutes
+            )
+        })
         .collect();
-    let pieces: Vec<&str> = request.pieces.iter().map(|piece| piece.status.as_str()).collect();
-    format!("{}|{}|{}|{}", request.id, request.status, files.join(","), pieces.join(","))
+    let pieces: Vec<&str> = request
+        .pieces
+        .iter()
+        .map(|piece| piece.status.as_str())
+        .collect();
+    format!(
+        "{}|{}|{}|{}",
+        request.id,
+        request.status,
+        files.join(","),
+        pieces.join(",")
+    )
 }
 
 fn request_status_label(status: &str) -> (&'static str, &'static str) {
@@ -326,9 +354,17 @@ fn RequestCard(request: PrintRequest, on_change: Callback<()>) -> impl IntoView 
     let files_summary = format!(
         "{} {} · {} {}",
         request.files.len(),
-        if request.files.len() == 1 { "archivo" } else { "archivos" },
+        if request.files.len() == 1 {
+            "archivo"
+        } else {
+            "archivos"
+        },
         request.pieces.len(),
-        if request.pieces.len() == 1 { "pieza" } else { "piezas" },
+        if request.pieces.len() == 1 {
+            "pieza"
+        } else {
+            "piezas"
+        },
     );
     let requested = request.parameters.clone();
     let requested_count = filled_count(&requested);
@@ -340,7 +376,10 @@ fn RequestCard(request: PrintRequest, on_change: Callback<()>) -> impl IntoView 
             requested_count, PARAMETER_COUNT
         );
         if updated_count > 0 {
-            summary.push_str(&format!(" · {} ajustados por el laboratorio", updated_count));
+            summary.push_str(&format!(
+                " · {} ajustados por el laboratorio",
+                updated_count
+            ));
         }
         summary
     };
@@ -446,10 +485,15 @@ fn FileStatus(
         gcode_progress.set(Some("Iniciando descarga...".to_string()));
 
         spawn_local(async move {
-            let res = api::download_file_chunked(print_request_id, file_number, "gcode", |done, total| {
-                gcode_progress.set(Some(format!("Descargando ({}/{})...", done, total)));
-            })
-                .await;
+            let res = api::download_file_chunked(
+                print_request_id,
+                file_number,
+                "gcode",
+                |done, total| {
+                    gcode_progress.set(Some(format!("Descargando ({}/{})...", done, total)));
+                },
+            )
+            .await;
 
             match res {
                 Ok(file_name) => {
@@ -470,10 +514,15 @@ fn FileStatus(
         stl_progress.set(Some("Iniciando descarga...".to_string()));
 
         spawn_local(async move {
-            let res = api::download_file_chunked(print_request_id, file_number, "stl", |done, total| {
-                let percent = if total > 0 { (done as u64 * 100) / total as u64 } else { 100 };
-                stl_progress.set(Some(format!("Descargando ({}%)...", percent)));
-            })
+            let res =
+                api::download_file_chunked(print_request_id, file_number, "stl", |done, total| {
+                    let percent = if total > 0 {
+                        (done as u64 * 100) / total as u64
+                    } else {
+                        100
+                    };
+                    stl_progress.set(Some(format!("Descargando ({}%)...", percent)));
+                })
                 .await;
 
             match res {
@@ -508,7 +557,7 @@ fn FileStatus(
                 </button>
             </div>
         }
-            .into_any()
+        .into_any()
     } else {
         match file.slicing_status {
             SlicingStatus::Pending => view! {
@@ -516,7 +565,7 @@ fn FileStatus(
                     <span>"Generando G-code automático…"</span>
                 </div>
             }
-                .into_any(),
+            .into_any(),
             SlicingStatus::Done => view! {
                 <div class="file-status file-auto">
                     <span class="file-name">{format!("G-code automático{}", estimate)}</span>
@@ -531,7 +580,7 @@ fn FileStatus(
                     </button>
                 </div>
             }
-                .into_any(),
+            .into_any(),
             SlicingStatus::Error => {
                 let message = file
                     .slicing_error
@@ -615,7 +664,10 @@ fn piece_status_label(status: &str) -> &'static str {
 pub(super) mod tests {
     use super::*;
 
-    pub(in crate::pages::staff) fn request_with_status(id: i64, status: Option<SlicingStatus>) -> PrintRequest {
+    pub(in crate::pages::staff) fn request_with_status(
+        id: i64,
+        status: Option<SlicingStatus>,
+    ) -> PrintRequest {
         PrintRequest {
             id,
             ticket: format!("LMA-2026-10-{:05}", id),

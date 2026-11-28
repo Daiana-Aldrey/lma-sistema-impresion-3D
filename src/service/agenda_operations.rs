@@ -6,16 +6,19 @@ use chrono::{DateTime, Days, NaiveDate, Utc};
 
 use crate::constants::model_constants::{LAB_HOURS, READY_MARGIN_DAYS, TOTAL_MARGIN_MINUTES};
 use crate::db::{Database, Transaction};
-use crate::models::agenda::{EmailSenderMode, EntryState, NewNotification, Notification, PieceCounts, WaitingPiece};
+use crate::models::agenda::{
+    EmailSenderMode, EntryState, NewNotification, Notification, PieceCounts, WaitingPiece,
+};
 use crate::models::lma::Ticket;
 use crate::models::print_file::{FileKey, Gcode};
 use crate::models::print_request::ticket_code;
 use crate::models::print_run::validate_notes;
-use crate::models::status::{PieceStatus, PrintRequestStatus};
 use crate::models::scheduler::agenda_time::parse_agenda_date_time;
 use crate::models::scheduler::{
-    JobRequest, JobStatus, LabHours, Priority, ScheduledJob, Scheduler, SchedulerError, TimeRange, slot_bounds,
+    JobRequest, JobStatus, LabHours, Priority, ScheduledJob, Scheduler, SchedulerError, TimeRange,
+    slot_bounds,
 };
+use crate::models::status::{PieceStatus, PrintRequestStatus};
 use crate::utils::error::ApplicationError;
 
 /// Duración que se supone para una pieza cuyo G-code no trae la estimación.
@@ -47,8 +50,9 @@ fn to_job(piece: WaitingPiece) -> JobRequest {
         ticket: Ticket::new(piece.print_request_id),
         piece_number: piece.piece_number,
         priority: Priority::from_email(&piece.email),
-        duration_minutes: (piece.estimated_minutes.unwrap_or(DEFAULT_PIECE_MINUTES) + TOTAL_MARGIN_MINUTES).ceil()
-            as u32,
+        duration_minutes: (piece.estimated_minutes.unwrap_or(DEFAULT_PIECE_MINUTES)
+            + TOTAL_MARGIN_MINUTES)
+            .ceil() as u32,
         // Las impresoras todavía no registran capacidad usable ni materiales en la base.
         required_capacity_mm3: None,
         required_material: None,
@@ -59,7 +63,11 @@ fn to_job(piece: WaitingPiece) -> JobRequest {
 /// Busca turno para todas las piezas de solicitudes aprobadas que no tienen uno y los
 /// guarda como sugerencias. Antes descarta las sugerencias que quedaron en el pasado
 /// sin confirmar, para proponerlas de nuevo. Devuelve cuántas sugerencias creó.
-pub fn plan_suggestions(database: &Database, now: DateTime<Utc>, hours: &LabHours) -> Result<usize, ApplicationError> {
+pub fn plan_suggestions(
+    database: &Database,
+    now: DateTime<Utc>,
+    hours: &LabHours,
+) -> Result<usize, ApplicationError> {
     let mut transaction = database.begin()?;
     transaction.discard_past_suggestions(now)?;
 
@@ -87,10 +95,17 @@ pub fn plan_suggestions(database: &Database, now: DateTime<Utc>, hours: &LabHour
 
 /// Aprueba una solicitud pendiente y registra quién la aprobó. A partir de ahí sus piezas
 /// entran en la agenda.
-pub fn approve(database: &Database, print_request_id: i64, approved_by_user_id: Option<i64>) -> Result<(), ApplicationError> {
+pub fn approve(
+    database: &Database,
+    print_request_id: i64,
+    approved_by_user_id: Option<i64>,
+) -> Result<(), ApplicationError> {
     let mut transaction = database.begin()?;
     match transaction.request_summary(print_request_id)? {
-        None => Err(ApplicationError::NotFound(format!("la solicitud {}", print_request_id))),
+        None => Err(ApplicationError::NotFound(format!(
+            "la solicitud {}",
+            print_request_id
+        ))),
         Some(request) if request.status != PrintRequestStatus::Pendiente => {
             Err(conflict("la solicitud ya estaba aprobada"))
         }
@@ -104,7 +119,11 @@ pub fn approve(database: &Database, print_request_id: i64, approved_by_user_id: 
 /// Guarda el G-code que subió un operador: reemplaza al automático. Si alguna pieza de
 /// ese archivo ya tenía turno (sin empezar), se saca para volver a sugerirla con la
 /// duración nueva y que el operador la revise y confirme otra vez.
-pub fn replace_gcode(database: &Database, key: FileKey, gcode: &Gcode) -> Result<(), ApplicationError> {
+pub fn replace_gcode(
+    database: &Database,
+    key: FileKey,
+    gcode: &Gcode,
+) -> Result<(), ApplicationError> {
     let mut transaction = database.begin()?;
     let (exists, printing) = transaction.file_state(key)?;
     if !exists {
@@ -126,7 +145,11 @@ pub fn replace_gcode(database: &Database, key: FileKey, gcode: &Gcode) -> Result
 /// Guarda el G-code que generó el slicer, salvo que un operador ya haya subido el suyo.
 /// Las sugerencias sin confirmar de ese archivo se descartan, porque se calcularon sin
 /// saber cuánto dura: la agenda las vuelve a proponer con la duración real.
-pub fn save_sliced_gcode(database: &Database, key: FileKey, gcode: &Gcode) -> Result<(), ApplicationError> {
+pub fn save_sliced_gcode(
+    database: &Database,
+    key: FileKey,
+    gcode: &Gcode,
+) -> Result<(), ApplicationError> {
     let mut transaction = database.begin()?;
     if transaction.save_auto_gcode(key, gcode)? {
         transaction.unschedule_file(key, true)?;
@@ -154,7 +177,11 @@ pub fn confirm_entry(database: &Database, id: i64) -> Result<(), ApplicationErro
 }
 
 /// Arranca a mano la impresión de una pieza confirmada (por ejemplo, antes de su hora).
-pub fn start_entry(database: &Database, id: i64, now: DateTime<Utc>) -> Result<Option<Notification>, ApplicationError> {
+pub fn start_entry(
+    database: &Database,
+    id: i64,
+    now: DateTime<Utc>,
+) -> Result<Option<Notification>, ApplicationError> {
     let mut transaction = database.begin()?;
     let state = transaction.entry_state(id)?;
     require_active(&state)?;
@@ -173,7 +200,10 @@ pub fn start_entry(database: &Database, id: i64, now: DateTime<Utc>) -> Result<O
 
 /// Arranca solos los turnos confirmados cuya hora ya llegó. Si la impresora sigue con
 /// otra pieza (porque se atrasó), ese turno espera hasta que la anterior termine.
-pub fn start_due_entries(database: &Database, now: DateTime<Utc>) -> Result<Vec<Notification>, ApplicationError> {
+pub fn start_due_entries(
+    database: &Database,
+    now: DateTime<Utc>,
+) -> Result<Vec<Notification>, ApplicationError> {
     let mut transaction = database.begin()?;
     let mut notifications = Vec::new();
     for id in transaction.due_entries(now)? {
@@ -229,7 +259,9 @@ pub fn cancel_entry(
     let state = transaction.entry_state(id)?;
     require_active(&state)?;
     if state.is_printing() {
-        return Err(conflict("la pieza se está imprimiendo: marcala como fallida"));
+        return Err(conflict(
+            "la pieza se está imprimiendo: marcala como fallida",
+        ));
     }
     transaction.set_entry_result(id, "cancelada")?;
     transaction.set_piece_status(state.print_request_id, state.piece_number, "cancelada")?;
@@ -241,17 +273,26 @@ pub fn cancel_entry(
 /// Mueve un turno que no empezó a otra impresora u horario, con la misma duración. El
 /// scheduler valida el cambio: que la impresora exista y reciba trabajos, y que el turno
 /// no se superponga con otro (sin contar el suyo).
-pub fn relocate_entry(database: &Database, id: i64, printer_id: i64, start: DateTime<Utc>) -> Result<(), ApplicationError> {
+pub fn relocate_entry(
+    database: &Database,
+    id: i64,
+    printer_id: i64,
+    start: DateTime<Utc>,
+) -> Result<(), ApplicationError> {
     let mut transaction = database.begin()?;
     let state = transaction.entry_state(id)?;
     require_active(&state)?;
     if state.is_printing() {
         return Err(conflict("la pieza se está imprimiendo: no se puede mover"));
     }
-    let (Some(old_start), Some(old_end)) =
-        (parse_agenda_date_time(&state.start_at), parse_agenda_date_time(&state.end_at))
-    else {
-        return Err(ApplicationError::InternalServerError(format!("turno {} con fecha inválida", id)));
+    let (Some(old_start), Some(old_end)) = (
+        parse_agenda_date_time(&state.start_at),
+        parse_agenda_date_time(&state.end_at),
+    ) else {
+        return Err(ApplicationError::InternalServerError(format!(
+            "turno {} con fecha inválida",
+            id
+        )));
     };
 
     let job_id = (state.print_request_id, state.piece_number);
@@ -260,12 +301,20 @@ pub fn relocate_entry(database: &Database, id: i64, printer_id: i64, start: Date
     scheduler.scheduled_jobs.push(ScheduledJob {
         printer_id: state.printer_id,
         job,
-        slot: TimeRange::Absolute { start: old_start, end: old_end },
+        slot: TimeRange::Absolute {
+            start: old_start,
+            end: old_end,
+        },
     });
-    scheduler.reschedule_job(job_id, printer_id, start).map_err(scheduler_error)?;
+    scheduler
+        .reschedule_job(job_id, printer_id, start)
+        .map_err(scheduler_error)?;
     let moved = scheduler.scheduled_job(job_id).map_err(scheduler_error)?;
     let Some((start, end)) = slot_bounds(&moved.slot) else {
-        return Err(ApplicationError::InternalServerError(format!("turno {} sin horario", id)));
+        return Err(ApplicationError::InternalServerError(format!(
+            "turno {} sin horario",
+            id
+        )));
     };
 
     transaction.update_entry_slot(id, printer_id, start, end)?;
@@ -274,10 +323,17 @@ pub fn relocate_entry(database: &Database, id: i64, printer_id: i64, start: Date
 
 /// Cambia el estado de una impresora. Si deja de estar disponible, sus turnos que no
 /// empezaron se sacan para volver a sugerirlos en otra.
-pub fn change_printer_status(database: &Database, printer_id: i64, status: &str) -> Result<(), ApplicationError> {
+pub fn change_printer_status(
+    database: &Database,
+    printer_id: i64,
+    status: &str,
+) -> Result<(), ApplicationError> {
     let mut transaction = database.begin()?;
     if !transaction.set_printer_status(printer_id, status)? {
-        return Err(ApplicationError::NotFound(format!("la impresora {}", printer_id)));
+        return Err(ApplicationError::NotFound(format!(
+            "la impresora {}",
+            printer_id
+        )));
     }
     if status != "available" {
         release_printer(&mut transaction, printer_id)?;
@@ -289,7 +345,10 @@ pub fn change_printer_status(database: &Database, printer_id: i64, status: &str)
 pub fn retire_printer(database: &Database, printer_id: i64) -> Result<(), ApplicationError> {
     let mut transaction = database.begin()?;
     if !transaction.deactivate_printer(printer_id)? {
-        return Err(ApplicationError::NotFound(format!("la impresora {}", printer_id)));
+        return Err(ApplicationError::NotFound(format!(
+            "la impresora {}",
+            printer_id
+        )));
     }
     release_printer(&mut transaction, printer_id)?;
     transaction.commit()
@@ -456,7 +515,10 @@ fn lab_hours_text() -> String {
 
 /// Si el modo activo es por operador y la solicitud la aprobó un usuario, su email es el
 /// remitente; si no, `None` (sale con el remitente global).
-fn operator_sender(transaction: &mut Transaction, approved_by_user_id: Option<i64>) -> Result<Option<String>, ApplicationError> {
+fn operator_sender(
+    transaction: &mut Transaction,
+    approved_by_user_id: Option<i64>,
+) -> Result<Option<String>, ApplicationError> {
     if transaction.email_sender_mode()? != EmailSenderMode::Operator {
         return Ok(None);
     }
@@ -508,8 +570,16 @@ mod tests {
                 }],
             )
             .unwrap();
-        let file = FileKey { print_request_id: request.id, file_number: 1 };
-        save_sliced_gcode(database, file, &read_gcode(&format!(";TIME:{}\n", minutes * 60))).unwrap();
+        let file = FileKey {
+            print_request_id: request.id,
+            file_number: 1,
+        };
+        save_sliced_gcode(
+            database,
+            file,
+            &read_gcode(&format!(";TIME:{}\n", minutes * 60)),
+        )
+        .unwrap();
         approve(database, request.id, None).unwrap();
         request.id
     }
@@ -555,8 +625,14 @@ mod tests {
         let entries = active_entries(&database);
         let order: Vec<i64> = entries.iter().map(|entry| entry.print_request_id).collect();
         assert_eq!(order, vec![short_fiuba, long_fiuba, external]);
-        assert_eq!(slot(&entries[0]), (1, "2030-01-07T13:00", "2030-01-07T14:45"));
-        assert_eq!(slot(&entries[1]), (1, "2030-01-07T14:45", "2030-01-07T17:45"));
+        assert_eq!(
+            slot(&entries[0]),
+            (1, "2030-01-07T13:00", "2030-01-07T14:45")
+        );
+        assert_eq!(
+            slot(&entries[1]),
+            (1, "2030-01-07T14:45", "2030-01-07T17:45")
+        );
     }
 
     #[test]
@@ -578,11 +654,20 @@ mod tests {
         let entry = active_entries(&database)[0].clone();
 
         confirm_entry(&database, entry.id).unwrap();
-        assert_eq!(start_due_entries(&database, monday(13, 0)).unwrap().len(), 1);
-        assert_eq!(printer_status(&database, entry.printer_id), PrinterStatus::Busy);
+        assert_eq!(
+            start_due_entries(&database, monday(13, 0)).unwrap().len(),
+            1
+        );
+        assert_eq!(
+            printer_status(&database, entry.printer_id),
+            PrinterStatus::Busy
+        );
 
         finish_entry(&database, entry.id, true, None, monday(15, 0)).unwrap();
-        assert_eq!(printer_status(&database, entry.printer_id), PrinterStatus::Available);
+        assert_eq!(
+            printer_status(&database, entry.printer_id),
+            PrinterStatus::Available
+        );
         let finished = database.get_agenda_entry(entry.id).unwrap();
         assert_eq!(finished.result.as_deref(), Some("finalizada"));
         assert_eq!(finished.piece_status, PieceStatus::Finalizada);
@@ -613,7 +698,9 @@ mod tests {
         let (first, second) = (&entries[0], &entries[1]);
 
         let overlap = relocate_entry(&database, second.id, first.printer_id, monday(13, 30));
-        assert!(matches!(overlap, Err(ApplicationError::Conflict(message)) if message.contains("se superpone")));
+        assert!(
+            matches!(overlap, Err(ApplicationError::Conflict(message)) if message.contains("se superpone"))
+        );
         assert!(matches!(
             relocate_entry(&database, second.id, 9, monday(13, 30)),
             Err(ApplicationError::NotFound(_))
@@ -623,7 +710,10 @@ mod tests {
             Err(ApplicationError::NotFound(_))
         ));
         // Nada cambió.
-        assert_eq!(slot(&database.get_agenda_entry(second.id).unwrap()), slot(second));
+        assert_eq!(
+            slot(&database.get_agenda_entry(second.id).unwrap()),
+            slot(second)
+        );
     }
 
     #[test]
@@ -635,7 +725,10 @@ mod tests {
         assert_eq!(slot(&entry), (1, "2030-01-07T13:00", "2030-01-07T15:00"));
 
         relocate_entry(&database, entry.id, 2, monday(14, 30)).unwrap();
-        assert_eq!(slot(&database.get_agenda_entry(entry.id).unwrap()), (2, "2030-01-07T14:30", "2030-01-07T16:30"));
+        assert_eq!(
+            slot(&database.get_agenda_entry(entry.id).unwrap()),
+            (2, "2030-01-07T14:30", "2030-01-07T16:30")
+        );
 
         // El turno que dejó libre en la impresora 1 se puede usar.
         let other = approved_request(&database, "b@fi.uba.ar", 1, 60);
@@ -644,7 +737,10 @@ mod tests {
             .into_iter()
             .find(|entry| entry.print_request_id == other)
             .unwrap();
-        assert_eq!(slot(&new_entry), (1, "2030-01-07T13:00", "2030-01-07T15:00"));
+        assert_eq!(
+            slot(&new_entry),
+            (1, "2030-01-07T13:00", "2030-01-07T15:00")
+        );
     }
 
     #[test]
@@ -656,7 +752,10 @@ mod tests {
 
         relocate_entry(&database, entry.id, entry.printer_id, monday(13, 30)).unwrap();
 
-        assert_eq!(database.get_agenda_entry(entry.id).unwrap().start, "2030-01-07T13:30");
+        assert_eq!(
+            database.get_agenda_entry(entry.id).unwrap().start,
+            "2030-01-07T13:30"
+        );
     }
 
     #[test]
@@ -669,7 +768,9 @@ mod tests {
 
         let result = relocate_entry(&database, entry, 2, monday(13, 0));
 
-        assert!(matches!(result, Err(ApplicationError::Conflict(message)) if message.contains("mantenimiento")));
+        assert!(
+            matches!(result, Err(ApplicationError::Conflict(message)) if message.contains("mantenimiento"))
+        );
     }
 
     #[test]
@@ -745,14 +846,20 @@ mod tests {
         finish_entry(&database, completed, true, None, monday(14, 0)).unwrap();
 
         assert!(active_entries(&database).is_empty());
-        assert!(database
-            .list_printers()
-            .unwrap()
-            .iter()
-            .all(|printer| printer.occupied_slots.is_empty() && printer.status == PrinterStatus::Available));
+        assert!(
+            database
+                .list_printers()
+                .unwrap()
+                .iter()
+                .all(|printer| printer.occupied_slots.is_empty()
+                    && printer.status == PrinterStatus::Available)
+        );
         // Los dos turnos quedaron libres: una pieza nueva arranca a las 13 en la impresora 1.
         approved_request(&database, "b@fi.uba.ar", 1, 60);
         plan(&database, monday(13, 0));
-        assert_eq!(slot(&active_entries(&database)[0]), (1, "2030-01-07T13:00", "2030-01-07T15:00"));
+        assert_eq!(
+            slot(&active_entries(&database)[0]),
+            (1, "2030-01-07T13:00", "2030-01-07T15:00")
+        );
     }
 }

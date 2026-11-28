@@ -42,7 +42,8 @@ mod tests {
 
     #[test]
     fn initial_header_validation() {
-        let parsed = InitialHeader::new("pieza.stl".into(), "2026".into(), 1024, "tok-1".into()).unwrap();
+        let parsed =
+            InitialHeader::new("pieza.stl".into(), "2026".into(), 1024, "tok-1".into()).unwrap();
         assert_eq!(parsed.name, "pieza.stl");
         assert_eq!(parsed.total_size, 1024);
         assert_eq!(parsed.session_token, "tok-1");
@@ -57,7 +58,7 @@ mod tests {
                 (MAX_UPLOAD_BYTES + 1) as u32,
                 "tok".into()
             )
-                .is_err()
+            .is_err()
         );
     }
 }

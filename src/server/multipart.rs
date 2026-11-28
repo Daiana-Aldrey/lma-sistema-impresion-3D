@@ -71,9 +71,8 @@ pub fn parse_multipart(content_type: &str, body: &[u8]) -> Result<MultipartForm,
                 );
             }
             None => {
-                let text = String::from_utf8(content.to_vec()).map_err(|_| {
-                    bad_request(&format!("el campo '{}' no es texto válido", name))
-                })?;
+                let text = String::from_utf8(content.to_vec())
+                    .map_err(|_| bad_request(&format!("el campo '{}' no es texto válido", name)))?;
                 form.fields.insert(name, text);
             }
         }
@@ -86,7 +85,11 @@ pub fn parse_multipart(content_type: &str, body: &[u8]) -> Result<MultipartForm,
 
 fn boundary_from_content_type(content_type: &str) -> Option<&str> {
     let mut parts = content_type.split(';');
-    if !parts.next()?.trim().eq_ignore_ascii_case("multipart/form-data") {
+    if !parts
+        .next()?
+        .trim()
+        .eq_ignore_ascii_case("multipart/form-data")
+    {
         return None;
     }
     parts

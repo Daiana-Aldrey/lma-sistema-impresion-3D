@@ -3,8 +3,8 @@ mod notifications;
 mod print_requests;
 mod router;
 mod session;
-mod users;
-mod transfers;
 mod stats;
+mod transfers;
+mod users;
 
 pub use router::handle_request;

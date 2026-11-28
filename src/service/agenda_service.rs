@@ -11,11 +11,11 @@ use chrono::{DateTime, Local, Utc};
 use crate::db::Database;
 use crate::models::agenda::{AgendaEntry, Notification};
 use crate::models::lma::Printer;
+use crate::models::print_file::FileKey;
 use crate::models::scheduler::LabHours;
 use crate::service::agenda_operations;
 use crate::service::email_service::EmailNotifier;
 use crate::slicer::gcode_info::read_gcode;
-use crate::models::print_file::FileKey;
 use crate::utils::error::ApplicationError;
 use crate::utils::logger::log_info;
 
@@ -27,10 +27,14 @@ pub fn lab_now() -> DateTime<Utc> {
     Local::now().naive_local().and_utc()
 }
 
-fn locked<T>(operation: impl FnOnce() -> Result<T, ApplicationError>) -> Result<T, ApplicationError> {
+fn locked<T>(
+    operation: impl FnOnce() -> Result<T, ApplicationError>,
+) -> Result<T, ApplicationError> {
     // Si otro hilo entró en pánico con el lock tomado, la base sigue consistente
     // (cada operación es una transacción), así que se puede seguir usando.
-    let _guard = AGENDA_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = AGENDA_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     operation()
 }
 
@@ -81,7 +85,10 @@ pub fn agenda(
 
 /// Arranca los turnos confirmados cuya hora llegó. El servidor lo llama cada tanto
 /// (ver main.rs) para que la pieza pase a imprimiéndose aunque nadie mire la agenda.
-pub fn start_due(database: &Database, email_notifier: &EmailNotifier) -> Result<(), ApplicationError> {
+pub fn start_due(
+    database: &Database,
+    email_notifier: &EmailNotifier,
+) -> Result<(), ApplicationError> {
     let notifications = locked(|| start_due_entries(database))?;
     for notification in notifications {
         notify(Some(notification), email_notifier);
@@ -104,7 +111,11 @@ pub fn approve_request(
     })
 }
 
-pub fn upload_gcode(database: &Database, key: FileKey, gcode: &str) -> Result<(), ApplicationError> {
+pub fn upload_gcode(
+    database: &Database,
+    key: FileKey,
+    gcode: &str,
+) -> Result<(), ApplicationError> {
     locked(|| {
         agenda_operations::replace_gcode(database, key, &read_gcode(gcode))?;
         replan(database)
@@ -134,7 +145,8 @@ pub fn finish(
     email_notifier: &EmailNotifier,
 ) -> Result<(), ApplicationError> {
     let notification = locked(|| {
-        let notification = agenda_operations::finish_entry(database, id, succeeded, notes, lab_now())?;
+        let notification =
+            agenda_operations::finish_entry(database, id, succeeded, notes, lab_now())?;
         if !succeeded {
             replan(database)?;
         }
@@ -193,7 +205,11 @@ pub fn create_printer(
     })
 }
 
-pub fn set_printer_status(database: &Database, printer_id: i64, status: &str) -> Result<(), ApplicationError> {
+pub fn set_printer_status(
+    database: &Database,
+    printer_id: i64,
+    status: &str,
+) -> Result<(), ApplicationError> {
     locked(|| {
         agenda_operations::change_printer_status(database, printer_id, status)?;
         replan(database)

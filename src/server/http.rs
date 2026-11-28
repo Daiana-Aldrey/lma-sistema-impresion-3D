@@ -62,7 +62,6 @@ impl Request {
     }
 }
 
-
 pub fn with_header(response: String, header: &str) -> String {
     match response.split_once("\r\n") {
         Some((status_line, rest)) => format!("{}\r\n{}\r\n{}", status_line, header, rest),
@@ -210,7 +209,8 @@ mod tests {
         let empty = Request::parse(b"GET / HTTP/1.1\r\nCookie: lma_session=\r\n\r\n").unwrap();
         assert_eq!(empty.cookie("lma_session"), None);
 
-        let similar = Request::parse(b"GET / HTTP/1.1\r\nCookie: x_lma_session=abc\r\n\r\n").unwrap();
+        let similar =
+            Request::parse(b"GET / HTTP/1.1\r\nCookie: x_lma_session=abc\r\n\r\n").unwrap();
         assert_eq!(similar.cookie("lma_session"), None);
     }
 
@@ -253,5 +253,4 @@ mod tests {
         assert!(response.contains("Content-Length: 4\r\n"));
         assert!(response.ends_with("\r\n\r\nhola"));
     }
-
 }

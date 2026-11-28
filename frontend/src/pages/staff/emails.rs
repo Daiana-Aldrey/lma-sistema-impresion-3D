@@ -72,7 +72,12 @@ fn EmailCard(item: EmailNotification) -> impl IntoView {
         .sent_at
         .as_deref()
         .map(|ts| format!("Enviado: {}", format::utc_to_utc_minus_3(ts)))
-        .unwrap_or_else(|| format!("En cola desde: {}", format::utc_to_utc_minus_3(&item.created_at)));
+        .unwrap_or_else(|| {
+            format!(
+                "En cola desde: {}",
+                format::utc_to_utc_minus_3(&item.created_at)
+            )
+        });
     let from_text = if item.is_operator_sender {
         format!("{} (operador)", item.from)
     } else {

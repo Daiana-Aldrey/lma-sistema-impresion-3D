@@ -553,7 +553,10 @@ mod tests {
                 .update_own_password(operator.id, "hash nuevo", "actual")
                 .is_err()
         );
-        assert_eq!(database.password_hash_of(operator.id).unwrap().unwrap(), "hash");
+        assert_eq!(
+            database.password_hash_of(operator.id).unwrap().unwrap(),
+            "hash"
+        );
         assert!(database.find_session_user("celular").unwrap().is_some());
     }
 
@@ -568,7 +571,9 @@ mod tests {
             first_name: Some("Juana".to_string()),
             ..changes()
         };
-        database.update_operator(operator.id, &rename, None).unwrap();
+        database
+            .update_operator(operator.id, &rename, None)
+            .unwrap();
         assert_eq!(session_count(&database), 2);
 
         let new_password = OperatorChanges {

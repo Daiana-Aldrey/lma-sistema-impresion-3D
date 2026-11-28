@@ -49,5 +49,4 @@ mod tests {
 
         assert!(!r1.overlaps(&r3));
     }
-
 }

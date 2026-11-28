@@ -2,7 +2,9 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::api::{self, PrintParamsForm};
-use crate::params::{ChoiceOptions, MATERIAL_OPTIONS, PATTERN_OPTIONS, QUALITY_OPTIONS, SUPPORT_OPTIONS};
+use crate::params::{
+    ChoiceOptions, MATERIAL_OPTIONS, PATTERN_OPTIONS, QUALITY_OPTIONS, SUPPORT_OPTIONS,
+};
 
 #[derive(Clone, Copy)]
 enum ParamKind {
@@ -16,7 +18,9 @@ enum ParamKind {
         max: &'static str,
         placeholder: &'static str,
     },
-    Text { placeholder: &'static str },
+    Text {
+        placeholder: &'static str,
+    },
 }
 
 struct ParamDef {
@@ -28,24 +32,54 @@ struct ParamDef {
 pub const PARAMETER_COUNT: usize = 7;
 
 const PARAMS: [ParamDef; PARAMETER_COUNT] = [
-    ParamDef { key: "material", label: "Material", kind: ParamKind::Choice(MATERIAL_OPTIONS) },
-    ParamDef { key: "quality", label: "Calidad", kind: ParamKind::Choice(QUALITY_OPTIONS) },
+    ParamDef {
+        key: "material",
+        label: "Material",
+        kind: ParamKind::Choice(MATERIAL_OPTIONS),
+    },
+    ParamDef {
+        key: "quality",
+        label: "Calidad",
+        kind: ParamKind::Choice(QUALITY_OPTIONS),
+    },
     ParamDef {
         key: "layer_height",
         label: "Altura de capa",
-        kind: ParamKind::Number { unit: "mm", input_mode: "decimal", min: "0,08", max: "0,40", placeholder: "0,2" },
+        kind: ParamKind::Number {
+            unit: "mm",
+            input_mode: "decimal",
+            min: "0,08",
+            max: "0,40",
+            placeholder: "0,2",
+        },
     },
     ParamDef {
         key: "infill_percent",
         label: "Relleno",
-        kind: ParamKind::Number { unit: "%", input_mode: "numeric", min: "0", max: "100", placeholder: "20" },
+        kind: ParamKind::Number {
+            unit: "%",
+            input_mode: "numeric",
+            min: "0",
+            max: "100",
+            placeholder: "20",
+        },
     },
-    ParamDef { key: "infill_pattern", label: "Patrón de relleno", kind: ParamKind::Choice(PATTERN_OPTIONS) },
-    ParamDef { key: "supports", label: "Soportes", kind: ParamKind::Choice(SUPPORT_OPTIONS) },
+    ParamDef {
+        key: "infill_pattern",
+        label: "Patrón de relleno",
+        kind: ParamKind::Choice(PATTERN_OPTIONS),
+    },
+    ParamDef {
+        key: "supports",
+        label: "Soportes",
+        kind: ParamKind::Choice(SUPPORT_OPTIONS),
+    },
     ParamDef {
         key: "orientation",
         label: "Orientación",
-        kind: ParamKind::Text { placeholder: "Ej.: cara plana hacia abajo" },
+        kind: ParamKind::Text {
+            placeholder: "Ej.: cara plana hacia abajo",
+        },
     },
 ];
 
@@ -55,7 +89,9 @@ fn raw_value(parameters: &api::PrintParams, key: &str) -> String {
         "layer_height" => parameters.layer_height.map(|mm| mm.to_string()),
         "infill_percent" => parameters.infill_percent.map(|percent| percent.to_string()),
         "infill_pattern" => parameters.infill_pattern.clone(),
-        "supports" => parameters.supports.map(|yes| if yes { "si" } else { "no" }.to_string()),
+        "supports" => parameters
+            .supports
+            .map(|yes| if yes { "si" } else { "no" }.to_string()),
         "orientation" => parameters.orientation.clone(),
         "quality" => parameters.quality.clone(),
         _ => None,
@@ -119,7 +155,8 @@ pub fn ParamsEditor(
     let saving = RwSignal::new(false);
     let saved = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
-    let drafts: [RwSignal<String>; PARAMETER_COUNT] = std::array::from_fn(|_| RwSignal::new(String::new()));
+    let drafts: [RwSignal<String>; PARAMETER_COUNT] =
+        std::array::from_fn(|_| RwSignal::new(String::new()));
 
     let show_updated = move || editing.get() || updated.with(|updated| filled_count(updated) > 0);
 
@@ -154,7 +191,9 @@ pub fn ParamsEditor(
                     saved.set(true);
                     on_saved.run(());
                 }
-                Err(message) => error.set(Some(format!("No se guardaron los cambios: {}", message))),
+                Err(message) => {
+                    error.set(Some(format!("No se guardaron los cambios: {}", message)))
+                }
             }
             saving.set(false);
         });

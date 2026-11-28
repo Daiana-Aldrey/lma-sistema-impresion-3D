@@ -36,7 +36,11 @@ pub fn authenticate(request: &Request, database: &Database) -> Result<User, Appl
     auth_service::authenticate(database, session_token(request))
 }
 
-pub fn authorize(request: &Request, database: &Database, allowed: &[Role]) -> Result<User, ApplicationError> {
+pub fn authorize(
+    request: &Request,
+    database: &Database,
+    allowed: &[Role],
+) -> Result<User, ApplicationError> {
     auth_service::authorize(database, session_token(request), allowed)
 }
 

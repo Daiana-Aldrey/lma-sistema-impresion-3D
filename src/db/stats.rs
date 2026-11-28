@@ -68,8 +68,13 @@ fn agenda_time(text: &str) -> Result<DateTime<Utc>, ApplicationError> {
 /// La base guarda `created_at` en UTC (`datetime('now')`) y la agenda en la hora del
 /// laboratorio: se pasa de una a la otra para poder compararlas.
 fn utc_to_lab_time(text: &str) -> Result<DateTime<Utc>, ApplicationError> {
-    let naive = NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S").map_err(|_| invalid_date(text))?;
-    Ok(naive.and_utc().with_timezone(&Local).naive_local().and_utc())
+    let naive =
+        NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S").map_err(|_| invalid_date(text))?;
+    Ok(naive
+        .and_utc()
+        .with_timezone(&Local)
+        .naive_local()
+        .and_utc())
 }
 
 fn row_to_run(row: RunRow) -> Result<PrintRun, ApplicationError> {
@@ -114,16 +119,26 @@ impl Database {
     /// Los intentos de impresión terminados (finalizados o fallidos) que empezaron entre
     /// `from` (incluido) y `to` (excluido), en el formato "AAAA-MM-DDTHH:MM" de la agenda.
     pub fn list_print_runs(&self, from: &str, to: &str) -> Result<Vec<PrintRun>, ApplicationError> {
-        let rows: Vec<RunRow> = self
-            .runtime
-            .block_on(sqlx::query_as(RUNS_SQL).bind(from).bind(to).fetch_all(&self.pool))?;
+        let rows: Vec<RunRow> = self.runtime.block_on(
+            sqlx::query_as(RUNS_SQL)
+                .bind(from)
+                .bind(to)
+                .fetch_all(&self.pool),
+        )?;
         rows.into_iter().map(row_to_run).collect()
     }
 
-    pub fn list_busy_periods(&self, from: &str, to: &str) -> Result<Vec<BusyPeriod>, ApplicationError> {
-        let rows: Vec<(i64, String, Option<String>, bool)> = self
-            .runtime
-            .block_on(sqlx::query_as(BUSY_SQL).bind(from).bind(to).fetch_all(&self.pool))?;
+    pub fn list_busy_periods(
+        &self,
+        from: &str,
+        to: &str,
+    ) -> Result<Vec<BusyPeriod>, ApplicationError> {
+        let rows: Vec<(i64, String, Option<String>, bool)> = self.runtime.block_on(
+            sqlx::query_as(BUSY_SQL)
+                .bind(from)
+                .bind(to)
+                .fetch_all(&self.pool),
+        )?;
         rows.into_iter()
             .map(|(printer_id, start, end, failed)| {
                 Ok(BusyPeriod {
@@ -138,10 +153,16 @@ impl Database {
 
     pub fn list_requests_for_stats(&self) -> Result<Vec<RequestRow>, ApplicationError> {
         let rows: Vec<(i64, String)> = self.runtime.block_on(
-            sqlx::query_as("SELECT id, created_at FROM print_requests ORDER BY id").fetch_all(&self.pool),
+            sqlx::query_as("SELECT id, created_at FROM print_requests ORDER BY id")
+                .fetch_all(&self.pool),
         )?;
         rows.into_iter()
-            .map(|(id, created_at)| Ok(RequestRow { id, created_at: utc_to_lab_time(&created_at)? }))
+            .map(|(id, created_at)| {
+                Ok(RequestRow {
+                    id,
+                    created_at: utc_to_lab_time(&created_at)?,
+                })
+            })
             .collect()
     }
 
@@ -149,8 +170,7 @@ impl Database {
         let rows: Vec<(i64, String)> = self.runtime.block_on(
             sqlx::query_as("SELECT print_request_id, status FROM pieces").fetch_all(&self.pool),
         )?;
-        rows
-            .into_iter()
+        rows.into_iter()
             .map(|(print_request_id, status)| {
                 Ok(PieceRow {
                     print_request_id,
@@ -162,11 +182,17 @@ impl Database {
 
     pub fn list_printers_for_stats(&self) -> Result<Vec<PrinterInfo>, ApplicationError> {
         let rows: Vec<(i64, String, bool, String)> = self.runtime.block_on(
-            sqlx::query_as("SELECT id, name, active, created_at FROM printers ORDER BY id").fetch_all(&self.pool),
+            sqlx::query_as("SELECT id, name, active, created_at FROM printers ORDER BY id")
+                .fetch_all(&self.pool),
         )?;
         rows.into_iter()
             .map(|(id, name, active, created_at)| {
-                Ok(PrinterInfo { id, name, active, created_at: utc_to_lab_time(&created_at)? })
+                Ok(PrinterInfo {
+                    id,
+                    name,
+                    active,
+                    created_at: utc_to_lab_time(&created_at)?,
+                })
             })
             .collect()
     }
@@ -174,15 +200,15 @@ impl Database {
 
 #[cfg(test)]
 mod tests {
-    use crate::service::agenda_operations;
     use super::*;
-    use crate::slicer::gcode_info::read_gcode;
-    use crate::models::print_file::Gcode;
     use crate::db::test_support::{test_database, unknown_parameters};
+    use crate::models::print_file::FileKey;
+    use crate::models::print_file::Gcode;
     use crate::models::print_request::{NewPrintFile, NewPrintRequest};
     use crate::models::scheduler::LabHours;
-    use crate::models::print_file::FileKey;
     use crate::models::status::PieceStatus;
+    use crate::service::agenda_operations;
+    use crate::slicer::gcode_info::read_gcode;
 
     const FROM: &str = "2000-01-01T00:00";
     const TO: &str = "2100-01-01T00:00";
@@ -193,7 +219,12 @@ mod tests {
     }
 
     /// Una solicitud aprobada de una pieza, cuyo G-code estima `minutes` y gasta `filament_mm`.
-    fn approved_request(database: &Database, email: &str, minutes: u32, filament_mm: Option<u32>) -> i64 {
+    fn approved_request(
+        database: &Database,
+        email: &str,
+        minutes: u32,
+        filament_mm: Option<u32>,
+    ) -> i64 {
         let (request, _, _) = database
             .create_print_request_with_files(
                 &NewPrintRequest {
@@ -202,14 +233,26 @@ mod tests {
                     description: "Pieza".to_string(),
                     parameters: unknown_parameters(),
                 },
-                &[NewPrintFile { file_name: "pieza.stl".to_string(), bytes: b"solid pieza".to_vec(), copies: 1 }],
+                &[NewPrintFile {
+                    file_name: "pieza.stl".to_string(),
+                    bytes: b"solid pieza".to_vec(),
+                    copies: 1,
+                }],
             )
             .unwrap();
         let mut gcode = format!(";TIME:{}\n", minutes * 60);
         if let Some(mm) = filament_mm {
             gcode.push_str(&format!("; filament used [mm] = {mm}\n"));
         }
-        agenda_operations::save_sliced_gcode(database, FileKey { print_request_id: request.id, file_number: 1 }, &read_gcode(&gcode)).unwrap();
+        agenda_operations::save_sliced_gcode(
+            database,
+            FileKey {
+                print_request_id: request.id,
+                file_number: 1,
+            },
+            &read_gcode(&gcode),
+        )
+        .unwrap();
         agenda_operations::approve(database, request.id, None).unwrap();
         request.id
     }
@@ -217,8 +260,14 @@ mod tests {
     /// Planifica, confirma y arranca todo lo pendiente en el lunes a las 13. Devuelve los
     /// ids de los turnos.
     fn start_everything(database: &Database) -> Vec<i64> {
-        agenda_operations::plan_suggestions(database, monday(13, 0), &LabHours::standard()).unwrap();
-        let ids: Vec<i64> = database.list_agenda(FROM, TO).unwrap().iter().map(|entry| entry.id).collect();
+        agenda_operations::plan_suggestions(database, monday(13, 0), &LabHours::standard())
+            .unwrap();
+        let ids: Vec<i64> = database
+            .list_agenda(FROM, TO)
+            .unwrap()
+            .iter()
+            .map(|entry| entry.id)
+            .collect();
         for id in &ids {
             agenda_operations::confirm_entry(database, *id).unwrap();
         }
@@ -255,10 +304,16 @@ mod tests {
         assert_eq!(run.finished_at, monday(15, 10));
         assert_eq!(run.duration_minutes(), 130);
         // el turno planeado: 60 min de impresión + 60 de márgenes
-        assert_eq!((run.scheduled_start, run.scheduled_end), (monday(13, 0), monday(15, 0)));
+        assert_eq!(
+            (run.scheduled_start, run.scheduled_end),
+            (monday(13, 0), monday(15, 0))
+        );
         assert_eq!(run.filament_mm, Some(2500.0));
         assert_eq!(run.requester_email, "ana@fi.uba.ar");
-        assert_eq!(run.printer_id, database.get_agenda_entry(ids[0]).unwrap().printer_id);
+        assert_eq!(
+            run.printer_id,
+            database.get_agenda_entry(ids[0]).unwrap().printer_id
+        );
         assert!(!run.is_reprint);
     }
 
@@ -268,7 +323,14 @@ mod tests {
         approved_request(&database, "ana@fi.uba.ar", 60, None);
         let ids = start_everything(&database);
 
-        agenda_operations::finish_entry(&database, ids[0], false, Some("  se despegó a la mitad  "), monday(14, 0)).unwrap();
+        agenda_operations::finish_entry(
+            &database,
+            ids[0],
+            false,
+            Some("  se despegó a la mitad  "),
+            monday(14, 0),
+        )
+        .unwrap();
 
         let run = &runs(&database)[0];
         assert!(!run.succeeded);
@@ -282,11 +344,20 @@ mod tests {
         approved_request(&database, "ana@fi.uba.ar", 60, None);
         let ids = start_everything(&database);
 
-        let error = agenda_operations::finish_entry(&database, ids[0], false, Some(&"a".repeat(501)), monday(14, 0)).unwrap_err();
+        let error = agenda_operations::finish_entry(
+            &database,
+            ids[0],
+            false,
+            Some(&"a".repeat(501)),
+            monday(14, 0),
+        )
+        .unwrap_err();
 
         assert!(matches!(error, ApplicationError::BadRequest(_)));
         assert!(runs(&database).is_empty());
-        assert!(agenda_operations::finish_entry(&database, ids[0], false, None, monday(14, 0)).is_ok());
+        assert!(
+            agenda_operations::finish_entry(&database, ids[0], false, None, monday(14, 0)).is_ok()
+        );
     }
 
     #[test]
@@ -311,7 +382,8 @@ mod tests {
         agenda_operations::finish_entry(&database, ids[0], false, None, monday(14, 0)).unwrap();
 
         // la pieza vuelve a la agenda: se sugiere, se confirma y se imprime otra vez
-        agenda_operations::plan_suggestions(&database, monday(14, 30), &LabHours::standard()).unwrap();
+        agenda_operations::plan_suggestions(&database, monday(14, 30), &LabHours::standard())
+            .unwrap();
         let retry = database
             .list_agenda(FROM, TO)
             .unwrap()
@@ -333,7 +405,8 @@ mod tests {
     fn cancelled_attempts_are_not_runs() {
         let database = test_database();
         approved_request(&database, "ana@fi.uba.ar", 60, None);
-        agenda_operations::plan_suggestions(&database, monday(13, 0), &LabHours::standard()).unwrap();
+        agenda_operations::plan_suggestions(&database, monday(13, 0), &LabHours::standard())
+            .unwrap();
         let id = database.list_agenda(FROM, TO).unwrap()[0].id;
 
         agenda_operations::cancel_entry(&database, id, monday(13, 0)).unwrap();
@@ -365,8 +438,18 @@ mod tests {
         agenda_operations::finish_entry(&database, ids[0], false, None, monday(14, 0)).unwrap();
 
         // el operador sube otro G-code después de la falla
-        agenda_operations::replace_gcode(&database, FileKey { print_request_id: request, file_number: 1 }, &Gcode { estimated_minutes: Some(30.0), ..read_gcode("; filament used [mm] = 9999\n") })
-            .unwrap();
+        agenda_operations::replace_gcode(
+            &database,
+            FileKey {
+                print_request_id: request,
+                file_number: 1,
+            },
+            &Gcode {
+                estimated_minutes: Some(30.0),
+                ..read_gcode("; filament used [mm] = 9999\n")
+            },
+        )
+        .unwrap();
 
         assert_eq!(runs(&database)[0].filament_mm, Some(1000.0));
     }
@@ -376,8 +459,18 @@ mod tests {
         let database = test_database();
         let request = approved_request(&database, "ana@fi.uba.ar", 60, Some(1000));
 
-        agenda_operations::replace_gcode(&database, FileKey { print_request_id: request, file_number: 1 }, &Gcode { estimated_minutes: Some(10.0), ..read_gcode(";TIME:600\n") })
-            .unwrap();
+        agenda_operations::replace_gcode(
+            &database,
+            FileKey {
+                print_request_id: request,
+                file_number: 1,
+            },
+            &Gcode {
+                estimated_minutes: Some(10.0),
+                ..read_gcode(";TIME:600\n")
+            },
+        )
+        .unwrap();
         let ids = start_everything(&database);
         agenda_operations::finish_entry(&database, ids[0], true, None, monday(14, 0)).unwrap();
 
@@ -418,8 +511,18 @@ mod tests {
         assert_eq!(
             whole_day,
             vec![
-                BusyPeriod { printer_id: printer(ids[0]), start: monday(13, 0), end: Some(monday(15, 0)), failed: false },
-                BusyPeriod { printer_id: printer(ids[1]), start: monday(13, 0), end: None, failed: false },
+                BusyPeriod {
+                    printer_id: printer(ids[0]),
+                    start: monday(13, 0),
+                    end: Some(monday(15, 0)),
+                    failed: false
+                },
+                BusyPeriod {
+                    printer_id: printer(ids[1]),
+                    start: monday(13, 0),
+                    end: None,
+                    failed: false
+                },
             ]
         );
         assert_eq!(busy("2030-01-07T14:00", "2030-01-07T14:30").len(), 2);

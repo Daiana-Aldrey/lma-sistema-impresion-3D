@@ -321,19 +321,24 @@ mod tests {
 
         assert!(check_model("pieza.stl", valid_stl).is_ok());
         assert!(check_model("PIEZA.STL", valid_stl).is_ok());
-        assert!(check_model("pieza.obj", b"v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nf 1 2 3\nf 1 2 4\n").is_ok());
+        assert!(
+            check_model(
+                "pieza.obj",
+                b"v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nf 1 2 3\nf 1 2 4\n"
+            )
+            .is_ok()
+        );
         assert!(check_model("pieza.obj", valid_stl).is_err());
         assert!(check_model("pieza.txt", valid_stl).is_err());
         assert!(check_model("pieza.stl", b"").is_err());
         assert!(check_model("", valid_stl).is_err());
     }
 
-
     const LIMIT: usize = 1_000_000;
 
     type Triangle = [[f32; 3]; 3];
 
-/// Los 12 triángulos de una caja con una esquina en el origen.
+    /// Los 12 triángulos de una caja con una esquina en el origen.
     fn box_triangles(width: f32, depth: f32, height: f32) -> Vec<Triangle> {
         let v = [
             [0.0, 0.0, 0.0],
@@ -533,7 +538,10 @@ mod tests {
         let metadata = validate_stl("piece.stl", &bytes, LIMIT).unwrap();
 
         assert_eq!(metadata.file_size_bytes, bytes.len());
-        assert_eq!((metadata.width, metadata.depth, metadata.height), (10.0, 20.0, 5.0));
+        assert_eq!(
+            (metadata.width, metadata.depth, metadata.height),
+            (10.0, 20.0, 5.0)
+        );
     }
 
     #[test]
@@ -602,7 +610,10 @@ mod tests {
         let metadata = validate_stl("piece.obj", &obj_box(10.5, 20.0, 5.0), LIMIT).unwrap();
 
         assert_eq!(metadata.format, ModelFormat::Obj);
-        assert_eq!((metadata.width, metadata.depth, metadata.height), (10.5, 20.0, 5.0));
+        assert_eq!(
+            (metadata.width, metadata.depth, metadata.height),
+            (10.5, 20.0, 5.0)
+        );
     }
 
     #[test]
@@ -612,7 +623,10 @@ mod tests {
 
         let metadata = validate_stl("piece.obj", bytes, LIMIT).unwrap();
 
-        assert_eq!((metadata.width, metadata.depth, metadata.height), (10.0, 10.0, 10.0));
+        assert_eq!(
+            (metadata.width, metadata.depth, metadata.height),
+            (10.0, 10.0, 10.0)
+        );
     }
 
     #[test]
@@ -666,7 +680,11 @@ mod tests {
     #[test]
     fn obj_rejects_invalid_coordinates_and_flat_pieces() {
         assert_eq!(
-            validate_stl("piece.obj", b"v 0 0 0\nv 1 0 0\nv 0 nan 0\nf 1 2 3\n", LIMIT),
+            validate_stl(
+                "piece.obj",
+                b"v 0 0 0\nv 1 0 0\nv 0 nan 0\nf 1 2 3\n",
+                LIMIT
+            ),
             Err(StlError::InvalidCoordinates)
         );
         assert_eq!(

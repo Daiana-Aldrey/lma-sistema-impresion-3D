@@ -13,7 +13,11 @@ struct Requester {
 
 impl Requester {
     fn matches(&self, query: &str) -> bool {
-        format::matches_search(&self.email, query) || self.names.iter().any(|name| format::matches_search(name, query))
+        format::matches_search(&self.email, query)
+            || self
+                .names
+                .iter()
+                .any(|name| format::matches_search(name, query))
     }
 
     fn other_names(&self) -> Option<String> {
@@ -27,11 +31,18 @@ fn group_by_requester(requests: &[PrintRequest]) -> Vec<Requester> {
     let mut requesters: Vec<Requester> = Vec::new();
     for request in requests {
         let email = request.email.to_lowercase();
-        match requesters.iter_mut().find(|requester| requester.email == email) {
+        match requesters
+            .iter_mut()
+            .find(|requester| requester.email == email)
+        {
             Some(requester) => {
                 requester.request_count += 1;
                 let name = request.name.to_lowercase();
-                if !requester.names.iter().any(|known| known.to_lowercase() == name) {
+                if !requester
+                    .names
+                    .iter()
+                    .any(|known| known.to_lowercase() == name)
+                {
                     requester.names.push(request.name.clone());
                 }
             }
@@ -47,7 +58,15 @@ fn group_by_requester(requests: &[PrintRequest]) -> Vec<Requester> {
 }
 
 fn request_count_label(count: usize) -> String {
-    format!("{} {}", count, if count == 1 { "solicitud" } else { "solicitudes" })
+    format!(
+        "{} {}",
+        count,
+        if count == 1 {
+            "solicitud"
+        } else {
+            "solicitudes"
+        }
+    )
 }
 
 #[component]
@@ -176,7 +195,10 @@ mod tests {
         assert!(requester.matches("daiana"));
         assert!(requester.matches("DALDREY@"));
         assert!(!requester.matches("tomas"));
-        assert_eq!(requester.other_names().as_deref(), Some("También como: Daiana Aldrey"));
+        assert_eq!(
+            requester.other_names().as_deref(),
+            Some("También como: Daiana Aldrey")
+        );
     }
 
     #[test]

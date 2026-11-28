@@ -38,7 +38,11 @@ impl Database {
 
         runtime.block_on(sqlx::migrate!("./migrations").run(&pool))?;
 
-        Ok(Self { runtime, pool, files })
+        Ok(Self {
+            runtime,
+            pool,
+            files,
+        })
     }
 
     /// Abre una transacción: lo que se haga con ella queda todo junto al llamar a
@@ -72,7 +76,12 @@ pub struct Transaction<'a> {
 
 impl Transaction<'_> {
     pub fn commit(self) -> Result<(), ApplicationError> {
-        let Transaction { connection, runtime, _context, .. } = self;
+        let Transaction {
+            connection,
+            runtime,
+            _context,
+            ..
+        } = self;
         runtime.block_on(connection.commit())?;
         Ok(())
     }
@@ -83,8 +92,8 @@ pub mod test_support {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::Database;
-    use crate::models::user::{NewOperator, Role, User};
     use crate::models::print_request::{NewPrintRequest, PrintParameters, PrintRequest};
+    use crate::models::user::{NewOperator, Role, User};
 
     /// Parámetros vacíos marcados como desconocidos, para las solicitudes de prueba.
     pub fn unknown_parameters() -> PrintParameters {

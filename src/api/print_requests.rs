@@ -1,14 +1,14 @@
 use std::sync::mpsc::Sender;
 
 use crate::db::Database;
-use crate::models::print_request::{
-    NewPrintRequest, PrintParameters, Piece, PrintRequest, PrintRequestDetail, UpdatedParameters,
-};
 use crate::models::print_file::{FileKey, StlFile};
+use crate::models::print_request::{
+    NewPrintRequest, Piece, PrintParameters, PrintRequest, PrintRequestDetail, UpdatedParameters,
+};
 use crate::server::http::{Request, json_response, parse_form};
 use crate::server::multipart::parse_multipart;
-use crate::service::{agenda_service, print_requests_service};
 use crate::service::email_service::EmailNotifier;
+use crate::service::{agenda_service, print_requests_service};
 use crate::utils::error::ApplicationError;
 use crate::utils::json::json_escape;
 
@@ -104,7 +104,10 @@ pub(super) fn print_request_to_json_with_files(
 ) -> String {
     let ticket = request.ticket();
     let files: Vec<String> = files.iter().map(stl_file_to_json).collect();
-    let pieces: Vec<String> = pieces.iter().map(|piece| piece_to_json(piece, &ticket)).collect();
+    let pieces: Vec<String> = pieces
+        .iter()
+        .map(|piece| piece_to_json(piece, &ticket))
+        .collect();
     format!(
         "{{{},\"ticket\":\"{}\",\"files\":[{}],\"pieces\":[{}]}}",
         print_request_json_fields(request),
@@ -162,7 +165,10 @@ pub(super) fn create_print_requests(
     let form = parse_form(text);
     let new_request = NewPrintRequest::from_form(&form)?;
     let created = print_requests_service::create_request(database, email_notifier, &new_request)?;
-    Ok(json_response(201, &print_request_to_json_with_files(&created, &[], &[])))
+    Ok(json_response(
+        201,
+        &print_request_to_json_with_files(&created, &[], &[]),
+    ))
 }
 pub(super) fn list_print_requests(database: &Database) -> Result<String, ApplicationError> {
     let items = print_requests_service::list_requests(database)?;
@@ -192,7 +198,10 @@ pub(super) fn update_print_parameters(
     let form = parse_form(std::str::from_utf8(&request.body).unwrap_or(""));
     let updated = UpdatedParameters::from_form(&form)?;
     print_requests_service::update_parameters(database, slicer_queue, id, &updated)?;
-    Ok(json_response(200, &format!("{{\"updated\":{}}}", updated_parameters_to_json(&updated))))
+    Ok(json_response(
+        200,
+        &format!("{{\"updated\":{}}}", updated_parameters_to_json(&updated)),
+    ))
 }
 
 /// Lee "/api/v1/print-requests/{id}{sufijo}".
@@ -207,7 +216,10 @@ fn request_id_from_path(path: &str, suffix: &str) -> Result<i64, ApplicationErro
 }
 
 /// El G-code que sube un operador (campo "gcode" de un multipart) reemplaza al automático.
-pub(super) fn upload_gcode(request: &Request, database: &Database) -> Result<String, ApplicationError> {
+pub(super) fn upload_gcode(
+    request: &Request,
+    database: &Database,
+) -> Result<String, ApplicationError> {
     let key = file_key_from_path(&request.path, "/gcode")?;
     let content_type = request
         .headers
@@ -226,16 +238,21 @@ pub(super) fn upload_gcode(request: &Request, database: &Database) -> Result<Str
 }
 
 fn validate_gcode(file_name: &str, bytes: Vec<u8>) -> Result<String, ApplicationError> {
-    let extension = file_name.rsplit_once('.').map(|(_, extension)| extension.to_lowercase());
+    let extension = file_name
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_lowercase());
     if !matches!(extension.as_deref(), Some("gcode" | "gco")) {
         return Err(ApplicationError::BadRequest(
             "el archivo tiene que ser un G-code de texto (.gcode o .gco)".to_string(),
         ));
     }
-    let gcode = String::from_utf8(bytes)
-        .map_err(|_| ApplicationError::BadRequest("el G-code no es un archivo de texto".to_string()))?;
+    let gcode = String::from_utf8(bytes).map_err(|_| {
+        ApplicationError::BadRequest("el G-code no es un archivo de texto".to_string())
+    })?;
     if gcode.trim().is_empty() {
-        return Err(ApplicationError::BadRequest("el G-code está vacío".to_string()));
+        return Err(ApplicationError::BadRequest(
+            "el G-code está vacío".to_string(),
+        ));
     }
     Ok(gcode)
 }
@@ -246,7 +263,8 @@ fn file_key_from_path(path: &str, suffix: &str) -> Result<FileKey, ApplicationEr
         .strip_prefix(PRINT_REQUEST_PREFIX)
         .and_then(|rest| rest.strip_suffix(suffix))
         .unwrap_or("");
-    let invalid = || ApplicationError::BadRequest(format!("'{}' no es una ruta de archivo válida", path));
+    let invalid =
+        || ApplicationError::BadRequest(format!("'{}' no es una ruta de archivo válida", path));
     let (id, file_number) = rest.split_once("/files/").ok_or_else(invalid)?;
     Ok(FileKey {
         print_request_id: id.parse().map_err(|_| invalid())?,
@@ -275,7 +293,10 @@ mod tests {
     }
 
     fn file_path(print_request_id: i64, file_number: i64, suffix: &str) -> String {
-        format!("/api/v1/print-requests/{}/files/{}/{}", print_request_id, file_number, suffix)
+        format!(
+            "/api/v1/print-requests/{}/files/{}/{}",
+            print_request_id, file_number, suffix
+        )
     }
 
     fn seed_request_with_stl(database: &Database) -> i64 {
@@ -321,10 +342,23 @@ mod tests {
     fn test_create_print_request_validates_form_and_utf8() {
         let database = test_database();
 
-        let bad_utf8 = send_bytes(&database, "POST", "/api/v1/print-requests", None, None, &[0xff]);
+        let bad_utf8 = send_bytes(
+            &database,
+            "POST",
+            "/api/v1/print-requests",
+            None,
+            None,
+            &[0xff],
+        );
         assert_eq!(status(&bad_utf8), 400);
 
-        let missing_email = send(&database, "POST", "/api/v1/print-requests", None, "name=Ana");
+        let missing_email = send(
+            &database,
+            "POST",
+            "/api/v1/print-requests",
+            None,
+            "name=Ana",
+        );
         assert_eq!(status(&missing_email), 400);
 
         let bad_material = send(
@@ -339,7 +373,13 @@ mod tests {
         assert!(database.list_print_requests().unwrap().is_empty());
     }
 
-    fn upload(database: &Database, path: &str, token: Option<&str>, file_name: &str, gcode: &[u8]) -> Vec<u8> {
+    fn upload(
+        database: &Database,
+        path: &str,
+        token: Option<&str>,
+        file_name: &str,
+        gcode: &[u8],
+    ) -> Vec<u8> {
         let (content_type, body) = multipart_body(&[], &[("gcode", file_name, gcode)]);
         send_bytes(database, "POST", path, token, Some(&content_type), &body)
     }
@@ -354,10 +394,19 @@ mod tests {
 
         // Sin sesión no se puede ni aprobar ni subir.
         assert_eq!(status(&send(&database, "POST", &approve, None, "")), 401);
-        assert_eq!(status(&upload(&database, &gcode_path, None, "pieza.gcode", b"G28")), 401);
+        assert_eq!(
+            status(&upload(&database, &gcode_path, None, "pieza.gcode", b"G28")),
+            401
+        );
 
-        assert_eq!(status(&send(&database, "POST", &approve, Some(&token), "")), 200);
-        assert_eq!(status(&send(&database, "POST", &approve, Some(&token), "")), 409);
+        assert_eq!(
+            status(&send(&database, "POST", &approve, Some(&token), "")),
+            200
+        );
+        assert_eq!(
+            status(&send(&database, "POST", &approve, Some(&token), "")),
+            409
+        );
         assert_eq!(
             database.list_print_requests().unwrap()[0].status,
             PrintRequestStatus::Aprobada
@@ -367,14 +416,39 @@ mod tests {
         assert_eq!(status(&wrong), 400);
         let empty = upload(&database, &gcode_path, Some(&token), "pieza.gcode", b"  ");
         assert_eq!(status(&empty), 400);
-        let missing = upload(&database, &file_path(id, 9, "gcode"), Some(&token), "pieza.gcode", b"G28");
+        let missing = upload(
+            &database,
+            &file_path(id, 9, "gcode"),
+            Some(&token),
+            "pieza.gcode",
+            b"G28",
+        );
         assert_eq!(status(&missing), 404);
 
         let gcode = b"; estimated printing time (normal mode) = 1h 30m 0s\nG28\n";
-        assert_eq!(status(&upload(&database, &gcode_path, Some(&token), "pieza.gcode", gcode)), 200);
-        assert_eq!(database.get_gcode(file_key(id, 1)).unwrap().unwrap().as_bytes(), gcode);
+        assert_eq!(
+            status(&upload(
+                &database,
+                &gcode_path,
+                Some(&token),
+                "pieza.gcode",
+                gcode
+            )),
+            200
+        );
+        assert_eq!(
+            database
+                .get_gcode(file_key(id, 1))
+                .unwrap()
+                .unwrap()
+                .as_bytes(),
+            gcode
+        );
         let list = body_text(&get(&database, "/api/v1/print-requests", &token));
-        assert!(list.contains("\"gcode_origin\":\"operador\",\"estimated_minutes\":90"), "{list}");
+        assert!(
+            list.contains("\"gcode_origin\":\"operador\",\"estimated_minutes\":90"),
+            "{list}"
+        );
     }
 
     #[test]
@@ -384,10 +458,28 @@ mod tests {
         let id = seed_request_with_stl(&database);
         let path = format!("/api/v1/print-requests/{}/parameters", id);
 
-        assert_eq!(status(&send(&database, "PATCH", &path, None, "material=PLA")), 401);
-        assert_eq!(status(&send(&database, "PATCH", &path, Some(&token), "material=madera")), 400);
         assert_eq!(
-            status(&send(&database, "PATCH", "/api/v1/print-requests/999/parameters", Some(&token), "")),
+            status(&send(&database, "PATCH", &path, None, "material=PLA")),
+            401
+        );
+        assert_eq!(
+            status(&send(
+                &database,
+                "PATCH",
+                &path,
+                Some(&token),
+                "material=madera"
+            )),
+            400
+        );
+        assert_eq!(
+            status(&send(
+                &database,
+                "PATCH",
+                "/api/v1/print-requests/999/parameters",
+                Some(&token),
+                ""
+            )),
             404
         );
 

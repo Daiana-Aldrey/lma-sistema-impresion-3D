@@ -85,7 +85,9 @@ impl Scheduler {
                 continue;
             };
 
-            let starts_earlier = best.as_ref().is_none_or(|(_, _, best_start)| start < *best_start);
+            let starts_earlier = best
+                .as_ref()
+                .is_none_or(|(_, _, best_start)| start < *best_start);
             if printer.is_available_at(&proposed_slot) && starts_earlier {
                 best = Some((index, proposed_slot, start));
             }
@@ -296,7 +298,10 @@ mod tests {
         in_maintenance.status = PrinterStatus::Maintenance;
         let mut scheduler = Scheduler::new(vec![in_maintenance, Printer::new(2)], office_hours());
         scheduler.enqueue_job(piece(1, 1, "a@fi.uba.ar", 60));
-        assert_eq!(summary(&scheduler.dispatch_all(monday(13, 0))), vec![((1, 1), 2, monday(13, 0))]);
+        assert_eq!(
+            summary(&scheduler.dispatch_all(monday(13, 0))),
+            vec![((1, 1), 2, monday(13, 0))]
+        );
 
         scheduler.printers[1].status = PrinterStatus::Offline;
         scheduler.enqueue_job(piece(2, 1, "a@fi.uba.ar", 60));
@@ -315,7 +320,10 @@ mod tests {
 
         let tuesday = Utc.with_ymd_and_hms(2026, 11, 10, 21, 45, 0).unwrap();
         let wednesday = Utc.with_ymd_and_hms(2026, 11, 11, 13, 0, 0).unwrap();
-        assert_eq!(slot_bounds(&scheduled[0].slot), Some((monday(21, 45), tuesday)));
+        assert_eq!(
+            slot_bounds(&scheduled[0].slot),
+            Some((monday(21, 45), tuesday))
+        );
         assert_eq!(slot_bounds(&scheduled[1].slot).unwrap().0, wednesday);
     }
 

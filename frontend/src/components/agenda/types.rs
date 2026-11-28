@@ -41,7 +41,9 @@ impl EntryState {
 
     pub fn card_classes(self) -> &'static str {
         match self {
-            EntryState::Suggested => "entry-suggested border-dashed border-2 border-fiuba-blue text-slate-800",
+            EntryState::Suggested => {
+                "entry-suggested border-dashed border-2 border-fiuba-blue text-slate-800"
+            }
             EntryState::Confirmed => "bg-sky-100 border-sky-400 text-sky-900",
             EntryState::Printing => "bg-fiuba-blue border-fiuba-blue-dark text-white",
             EntryState::Finished => "bg-emerald-100 border-emerald-500 text-emerald-900",
@@ -174,12 +176,27 @@ mod tests {
 
     #[test]
     fn test_entry_state() {
-        assert_eq!(entry(false, None, "pendiente").state(), EntryState::Suggested);
-        assert_eq!(entry(true, None, "programada").state(), EntryState::Confirmed);
-        assert_eq!(entry(true, None, "en_ejecucion").state(), EntryState::Printing);
+        assert_eq!(
+            entry(false, None, "pendiente").state(),
+            EntryState::Suggested
+        );
+        assert_eq!(
+            entry(true, None, "programada").state(),
+            EntryState::Confirmed
+        );
+        assert_eq!(
+            entry(true, None, "en_ejecucion").state(),
+            EntryState::Printing
+        );
         // Un intento fallido sigue mostrándose como fallido aunque la pieza ya tenga otro.
-        assert_eq!(entry(true, Some("fallida"), "pendiente").state(), EntryState::Failed);
-        assert_eq!(entry(true, Some("finalizada"), "finalizada").state(), EntryState::Finished);
+        assert_eq!(
+            entry(true, Some("fallida"), "pendiente").state(),
+            EntryState::Failed
+        );
+        assert_eq!(
+            entry(true, Some("finalizada"), "finalizada").state(),
+            EntryState::Finished
+        );
     }
 
     #[test]

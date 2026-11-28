@@ -48,7 +48,9 @@ where
             <span class="text-[10px] font-semibold text-amber-700">"Generando G-code…"</span>
         }
         .into_any(),
-        other => view! { <span class="text-[10px] font-semibold">{other.label()}</span> }.into_any(),
+        other => {
+            view! { <span class="text-[10px] font-semibold">{other.label()}</span> }.into_any()
+        }
     };
 
     view! {

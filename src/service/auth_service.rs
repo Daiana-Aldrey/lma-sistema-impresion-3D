@@ -56,9 +56,9 @@ pub fn login(
     database.delete_expired_sessions()?;
 
     let login = login.trim().to_lowercase();
-    let (user, stored_hash) = database
-        .find_user_for_login(&login)?
-        .ok_or_else(|| ApplicationError::Unauthorized("usuario inexistente o desabilitado".to_string()))?;
+    let (user, stored_hash) = database.find_user_for_login(&login)?.ok_or_else(|| {
+        ApplicationError::Unauthorized("usuario inexistente o desabilitado".to_string())
+    })?;
 
     if !verify_password(password, &stored_hash) {
         return Err(ApplicationError::Unauthorized(
@@ -79,8 +79,8 @@ pub fn logout(database: &Database, token: Option<&str>) -> Result<(), Applicatio
 }
 
 pub fn authenticate(database: &Database, token: Option<&str>) -> Result<User, ApplicationError> {
-    let token = token
-        .ok_or_else(|| ApplicationError::Unauthorized("falta iniciar sesión".to_string()))?;
+    let token =
+        token.ok_or_else(|| ApplicationError::Unauthorized("falta iniciar sesión".to_string()))?;
 
     database.find_session_user(token)?.ok_or_else(|| {
         ApplicationError::Unauthorized("la sesión venció o no es válida".to_string())
@@ -164,19 +164,30 @@ pub fn list_operators(database: &Database) -> Result<Vec<User>, ApplicationError
     database.list_operators()
 }
 
-pub fn create_operator(database: &Database, operator: &NewOperator) -> Result<User, ApplicationError> {
+pub fn create_operator(
+    database: &Database,
+    operator: &NewOperator,
+) -> Result<User, ApplicationError> {
     let password_hash = hash_password(&operator.password)?;
     database.create_user(operator, Role::Operador, &password_hash)
 }
 
-pub fn update_operator(database: &Database, id: i64, changes: &OperatorChanges) -> Result<User, ApplicationError> {
+pub fn update_operator(
+    database: &Database,
+    id: i64,
+    changes: &OperatorChanges,
+) -> Result<User, ApplicationError> {
     let password_hash = changes.password.as_deref().map(hash_password).transpose()?;
     database
         .update_operator(id, changes, password_hash.as_deref())?
         .ok_or_else(|| ApplicationError::NotFound(format!("el operador {}", id)))
 }
 
-pub fn set_operator_active(database: &Database, id: i64, active: bool) -> Result<User, ApplicationError> {
+pub fn set_operator_active(
+    database: &Database,
+    id: i64,
+    active: bool,
+) -> Result<User, ApplicationError> {
     database
         .set_operator_active(id, active)?
         .ok_or_else(|| ApplicationError::NotFound(format!("el operador {}", id)))

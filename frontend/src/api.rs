@@ -1,10 +1,10 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use js_sys::{Array, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{File, FormData, Request, RequestInit, Response};
-use js_sys::{Array, Uint8Array};
 use web_sys::{Blob, HtmlAnchorElement, Url};
+use web_sys::{File, FormData, Request, RequestInit, Response};
 
 use crate::json::{self, JsonValue};
 const CHUNK_SIZE: usize = 64 * 1024; // 64 KB, igual que FILE_SEGMENT_BYTES en el back
@@ -48,7 +48,12 @@ pub struct PrintParams {
 
 impl PrintParams {
     fn from_json(value: &JsonValue) -> Self {
-        let text = |key: &str| value.get(key).and_then(JsonValue::as_str).map(str::to_string);
+        let text = |key: &str| {
+            value
+                .get(key)
+                .and_then(JsonValue::as_str)
+                .map(str::to_string)
+        };
         Self {
             material: text("material"),
             layer_height: value.get("layer_height").and_then(JsonValue::as_f64),
@@ -114,7 +119,10 @@ impl PrintRequest {
             files: list_field(value, "files", PrintFile::from_json)?,
             pieces: list_field(value, "pieces", Piece::from_json)?,
             parameters: PrintParams::from_json(value),
-            updated: value.get("updated").map(PrintParams::from_json).unwrap_or_default(),
+            updated: value
+                .get("updated")
+                .map(PrintParams::from_json)
+                .unwrap_or_default(),
         })
     }
 
@@ -164,7 +172,8 @@ impl PrintFile {
                 .ok_or("falta el campo 'size_bytes'")?,
             slicing_status: SlicingStatus::from_text(&text_field(value, "slicing_status")?)?,
             slicing_error,
-            operator_gcode: value.get("gcode_origin").and_then(JsonValue::as_str) == Some("operador"),
+            operator_gcode: value.get("gcode_origin").and_then(JsonValue::as_str)
+                == Some("operador"),
             estimated_minutes: value.get("estimated_minutes").and_then(JsonValue::as_i64),
         })
     }
@@ -307,10 +316,11 @@ fn text_field(value: &JsonValue, key: &str) -> Result<String, String> {
 }
 
 pub fn gcode_url(print_request_id: i64, file_number: i64) -> String {
-    format!("{}/print-requests/{}/files/{}/gcode", API_BASE, print_request_id, file_number)
+    format!(
+        "{}/print-requests/{}/files/{}/gcode",
+        API_BASE, print_request_id, file_number
+    )
 }
-
-
 
 pub async fn list_print_requests() -> Result<Vec<PrintRequest>, String> {
     let (status, body) = send("GET", &format!("{}/print-requests", API_BASE), None).await?;
@@ -365,7 +375,11 @@ pub async fn init_print_request(
         format!("description={}", url_encode(description)),
         format!(
             "params_unknown={}",
-            if parameters.params_unknown { "true" } else { "false" }
+            if parameters.params_unknown {
+                "true"
+            } else {
+                "false"
+            }
         ),
     ];
 
@@ -380,7 +394,7 @@ pub async fn init_print_request(
         &format!("{}/print-requests", API_BASE),
         Some(form_body(pairs.join("&"))),
     )
-        .await?;
+    .await?;
     if status != 201 {
         return Err(error_message(status, &body));
     }
@@ -399,13 +413,18 @@ pub async fn update_parameters(
         .map(|(field, value)| format!("{}={}", field, url_encode(value)))
         .collect::<Vec<_>>()
         .join("&");
-    let url = format!("{}/print-requests/{}/parameters", API_BASE, print_request_id);
+    let url = format!(
+        "{}/print-requests/{}/parameters",
+        API_BASE, print_request_id
+    );
     let (status, body) = send("PATCH", &url, Some(form_body(form))).await?;
     if status != 200 {
         return Err(error_message(status, &body));
     }
     let value = json::parse(&body)?;
-    let updated = value.get("updated").ok_or("falta el campo 'updated' en la respuesta")?;
+    let updated = value
+        .get("updated")
+        .ok_or("falta el campo 'updated' en la respuesta")?;
     Ok(PrintParams::from_json(updated))
 }
 
@@ -420,7 +439,11 @@ pub async fn approve_request(print_request_id: i64) -> Result<(), String> {
 }
 
 /// Sube el G-code del operador para un archivo; reemplaza al automático.
-pub async fn upload_gcode(print_request_id: i64, file_number: i64, file: &File) -> Result<(), String> {
+pub async fn upload_gcode(
+    print_request_id: i64,
+    file_number: i64,
+    file: &File,
+) -> Result<(), String> {
     let form = FormData::new().map_err(js_error)?;
     form.append_with_blob_and_filename("gcode", file, &file.name())
         .map_err(js_error)?;
@@ -428,7 +451,12 @@ pub async fn upload_gcode(print_request_id: i64, file_number: i64, file: &File) 
         content: form.into(),
         content_type: None,
     };
-    let (status, body) = send("POST", &gcode_url(print_request_id, file_number), Some(body)).await?;
+    let (status, body) = send(
+        "POST",
+        &gcode_url(print_request_id, file_number),
+        Some(body),
+    )
+    .await?;
     if status != 200 {
         return Err(error_message(status, &body));
     }
@@ -660,11 +688,7 @@ fn optional_number(value: &JsonValue, key: &str) -> Option<f64> {
     value.get(key).and_then(JsonValue::as_f64)
 }
 
-fn counts_field(
-    value: &JsonValue,
-    key: &str,
-    label: &str,
-) -> Result<Vec<(String, i64)>, String> {
+fn counts_field(value: &JsonValue, key: &str, label: &str) -> Result<Vec<(String, i64)>, String> {
     section(value, key)?
         .as_array()
         .ok_or(format!("el campo '{}' no es una lista", key))?
@@ -989,7 +1013,10 @@ async fn send_bytes(
 
     let request = Request::new_with_str_and_init(url, &init).map_err(js_error)?;
     if let Some(ct) = content_type {
-        request.headers().set("Content-Type", ct).map_err(js_error)?;
+        request
+            .headers()
+            .set("Content-Type", ct)
+            .map_err(js_error)?;
     }
 
     let response: Response = JsFuture::from(window.fetch_with_request(&request))
@@ -1034,7 +1061,7 @@ where
         &format!("{}/transfers/upload", API_BASE),
         Some(form_body(init_form)),
     )
-        .await?;
+    .await?;
     if status != 201 && status != 200 {
         return Err(error_message(status, &body));
     }
@@ -1053,7 +1080,9 @@ where
         let blob = file
             .slice_with_f64_and_f64(start as f64, end as f64)
             .map_err(js_error)?;
-        let ab = JsFuture::from(blob.array_buffer()).await.map_err(js_error)?;
+        let ab = JsFuture::from(blob.array_buffer())
+            .await
+            .map_err(js_error)?;
         let chunk = Uint8Array::new(&ab).to_vec();
 
         let packet = pack_file_handler(sqn, &transfer_id, &chunk);
@@ -1063,7 +1092,7 @@ where
             Some(&packet),
             Some("application/octet-stream"),
         )
-            .await?;
+        .await?;
 
         if seg_status != 200 {
             let text = String::from_utf8_lossy(&seg_body);
@@ -1098,15 +1127,14 @@ where
         &format!("{}/transfers/download", API_BASE),
         Some(form_body(init_form)),
     )
-        .await?;
+    .await?;
     if status != 200 {
         return Err(error_message(status, &body));
     }
 
     let parsed = json::parse(&body)?;
     let transfer_id = text_field(&parsed, "transfer_id")?;
-    let file_name = text_field(&parsed, "file_name")
-        .or_else(|_| text_field(&parsed, "name"))?;
+    let file_name = text_field(&parsed, "file_name").or_else(|_| text_field(&parsed, "name"))?;
     let total_segments = parsed
         .get("total_segments")
         .and_then(JsonValue::as_i64)
@@ -1124,7 +1152,7 @@ where
             None,
             None,
         )
-            .await?;
+        .await?;
 
         if seg_status != 200 {
             let text = String::from_utf8_lossy(&seg_bytes);
@@ -1133,7 +1161,10 @@ where
 
         let (sqn, _id, chunk) = unpack_file_handler(&seg_bytes)?;
         if sqn != step {
-            return Err(format!("segmento desordenado: esperado {}, recibido {}", step, sqn));
+            return Err(format!(
+                "segmento desordenado: esperado {}, recibido {}",
+                step, sqn
+            ));
         }
 
         let uint8 = Uint8Array::from(chunk.as_slice());
@@ -1173,7 +1204,10 @@ mod tests {
 
         let report = StatsReport::from_json(&value).unwrap();
 
-        assert_eq!((report.from.as_str(), report.to.as_str()), ("2026-11-01", "2026-11-30"));
+        assert_eq!(
+            (report.from.as_str(), report.to.as_str()),
+            ("2026-11-01", "2026-11-30")
+        );
         assert_eq!(report.requests.pending, 2);
         assert_eq!((report.prints.total, report.prints.failures), (3, 1));
         assert_eq!(report.prints.average_wait_minutes, None);
@@ -1295,8 +1329,14 @@ mod tests {
         assert_eq!(request.status, "pendiente");
         assert!(request.files[0].operator_gcode);
         assert_eq!(request.files[0].estimated_minutes, Some(90));
-        let wing_codes: Vec<&str> = request.pieces_of(2).map(|piece| piece.code.as_str()).collect();
-        assert_eq!(wing_codes, vec!["LMA-2026-11-00042-02", "LMA-2026-11-00042-03"]);
+        let wing_codes: Vec<&str> = request
+            .pieces_of(2)
+            .map(|piece| piece.code.as_str())
+            .collect();
+        assert_eq!(
+            wing_codes,
+            vec!["LMA-2026-11-00042-02", "LMA-2026-11-00042-03"]
+        );
     }
 
     #[test]
@@ -1356,7 +1396,6 @@ mod tests {
         assert!(PrintFile::from_json(&value).is_err());
     }
 
-
     #[test]
     fn test_error_message() {
         assert_eq!(
@@ -1392,10 +1431,7 @@ mod tests {
         assert_eq!(notification.id, 3);
         assert_eq!(notification.ticket, "LMA-2026-11-00012");
         assert!(notification.is_operator_sender);
-        assert_eq!(
-            notification.sent_at.as_deref(),
-            Some("2026-11-18 10:00:02")
-        );
+        assert_eq!(notification.sent_at.as_deref(), Some("2026-11-18 10:00:02"));
 
         let pending = json::parse(
             r#"{"id":4,"print_request_id":12,"ticket":"LMA-2026-11-00012","requester":"Ana","kind":"listo","from":"lma@fi.uba.ar","is_operator_sender":false,"to":"ana@fi.uba.ar","subject":"Lista","body":"Retirala","created_at":"2026-11-18 10:05:00","sent_at":null}"#,
