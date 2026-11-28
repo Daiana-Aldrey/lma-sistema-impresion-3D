@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 
 use crate::models::print_request::{is_valid_email, required_field};
-use crate::utils::json::json_escape;
 use crate::utils::error::ApplicationError;
 
 const MAX_USERNAME: usize = 50;
@@ -46,26 +45,6 @@ pub struct User {
     pub role: Role,
     pub active: bool,
     pub created_at: String,
-}
-
-impl User {
-    pub fn to_json(&self) -> String {
-        let username = match &self.username {
-            Some(username) => format!("\"{}\"", json_escape(username)),
-            None => "null".to_string(),
-        };
-        format!(
-            "{{\"id\":{},\"username\":{},\"email\":\"{}\",\"first_name\":\"{}\",\"last_name\":\"{}\",\"role\":\"{}\",\"active\":{},\"created_at\":\"{}\"}}",
-            self.id,
-            username,
-            json_escape(&self.email),
-            json_escape(&self.first_name),
-            json_escape(&self.last_name),
-            self.role.as_str(),
-            self.active,
-            json_escape(&self.created_at),
-        )
-    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -204,24 +183,6 @@ mod tests {
             assert_eq!(Role::parse(role.as_str()), Some(role));
         }
         assert_eq!(Role::parse("admin"), None);
-    }
-
-    #[test]
-    fn test_to_json() {
-        let user = User {
-            id: 2,
-            username: None,
-            email: "ana@fi.uba.ar".to_string(),
-            first_name: "Ana \"la\"".to_string(),
-            last_name: "Gómez".to_string(),
-            role: Role::Solicitante,
-            active: true,
-            created_at: "2026-10-31 12:00:00".to_string(),
-        };
-        assert_eq!(
-            user.to_json(),
-            "{\"id\":2,\"username\":null,\"email\":\"ana@fi.uba.ar\",\"first_name\":\"Ana \\\"la\\\"\",\"last_name\":\"Gómez\",\"role\":\"solicitante\",\"active\":true,\"created_at\":\"2026-10-31 12:00:00\"}"
-        );
     }
 
     #[test]
