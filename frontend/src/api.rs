@@ -24,8 +24,9 @@ pub struct PrintRequest {
     pub email: String,
     pub description: String,
     pub created_at: String,
-    /// "pendiente" | "aprobada" | "en_ejecucion" | "finalizada"
+    /// "pendiente" | "aprobada" | "en_ejecucion" | "finalizada" | "rechazada"
     pub status: String,
+    pub rejection_reason: Option<String>,
     pub files: Vec<PrintFile>,
     pub pieces: Vec<Piece>,
     /// Lo que pidió el solicitante.
@@ -116,6 +117,10 @@ impl PrintRequest {
             description: text_field(value, "description")?,
             created_at: text_field(value, "created_at")?,
             status: text_field(value, "status").unwrap_or_else(|_| "pendiente".to_string()),
+            rejection_reason: value
+                .get("rejection_reason")
+                .and_then(JsonValue::as_str)
+                .map(str::to_string),
             files: list_field(value, "files", PrintFile::from_json)?,
             pieces: list_field(value, "pieces", Piece::from_json)?,
             parameters: PrintParams::from_json(value),
@@ -438,6 +443,26 @@ pub async fn approve_request(print_request_id: i64) -> Result<(), String> {
     Ok(())
 }
 
+pub async fn reject_request(print_request_id: i64, reason: &str) -> Result<(), String> {
+    let url = format!("{}/print-requests/{}/reject", API_BASE, print_request_id);
+    let form = format!("reason={}", url_encode(reason));
+    let (status, body) = send("POST", &url, Some(form_body(form))).await?;
+    if status != 200 {
+        return Err(error_message(status, &body));
+    }
+    Ok(())
+}
+
+/// Avisa que terminaron de subirse todos los archivos: el backend manda el mail de recibida.
+pub async fn confirm_request_received(print_request_id: i64) -> Result<(), String> {
+    let url = format!("{}/print-requests/{}/submitted", API_BASE, print_request_id);
+    let (status, body) = send("POST", &url, None).await?;
+    if status != 200 {
+        return Err(error_message(status, &body));
+    }
+    Ok(())
+}
+
 /// Sube el G-code del operador para un archivo; reemplaza al automático.
 pub async fn upload_gcode(
     print_request_id: i64,
@@ -629,6 +654,8 @@ pub struct StatsReport {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RequestCounts {
     pub received: i64,
+    pub approved: i64,
+    pub rejected: i64,
     pub pieces: i64,
     pub finished: i64,
     pub cancelled: i64,
@@ -805,6 +832,8 @@ impl StatsReport {
             to: text_field(value, "to")?,
             requests: RequestCounts {
                 received: integer_field(requests, "received")?,
+                approved: integer_field(requests, "approved")?,
+                rejected: integer_field(requests, "rejected")?,
                 pieces: integer_field(requests, "pieces")?,
                 finished: integer_field(requests, "finished")?,
                 cancelled: integer_field(requests, "cancelled")?,
@@ -1198,7 +1227,7 @@ mod tests {
     #[test]
     fn test_stats_report_from_json() {
         let value = json::parse(
-            r#"{"from":"2026-11-01","to":"2026-11-30","group":"week","requests":{"received":5,"pieces":7,"finished":4,"cancelled":1,"pending":2},"prints":{"total":3,"successes":2,"failures":1,"success_rate":0.6666666666666666,"reprints":1,"total_hours":2.5,"failed_hours":0.5,"average_minutes":60,"average_wait_minutes":null,"average_deviation_minutes":-5,"overruns":0},"material":{"filament_mm":335000,"filament_grams":999.2,"produced_grams":800,"wasted_grams":199.2,"prints_without_data":1},"printers":[{"id":1,"name":"Impresora 1","prints":3,"successes":2,"failures":1,"used_hours":2.5,"available_hours":10,"occupancy":0.25,"filament_mm":335000,"filament_grams":999.2,"produced_grams":800,"prints_without_data":1}],"by_user_type":[{"type":"fiuba","jobs":2}],"by_material":[{"material":"PLA","jobs":2}],"per_period":[{"label":"2026-W47","jobs":2}]}"#,
+            r#"{"from":"2026-11-01","to":"2026-11-30","group":"week","requests":{"received":5,"approved":3,"rejected":1,"pieces":7,"finished":4,"cancelled":1,"pending":2},"prints":{"total":3,"successes":2,"failures":1,"success_rate":0.6666666666666666,"reprints":1,"total_hours":2.5,"failed_hours":0.5,"average_minutes":60,"average_wait_minutes":null,"average_deviation_minutes":-5,"overruns":0},"material":{"filament_mm":335000,"filament_grams":999.2,"produced_grams":800,"wasted_grams":199.2,"prints_without_data":1},"printers":[{"id":1,"name":"Impresora 1","prints":3,"successes":2,"failures":1,"used_hours":2.5,"available_hours":10,"occupancy":0.25,"filament_mm":335000,"filament_grams":999.2,"produced_grams":800,"prints_without_data":1}],"by_user_type":[{"type":"fiuba","jobs":2}],"by_material":[{"material":"PLA","jobs":2}],"per_period":[{"label":"2026-W47","jobs":2}]}"#,
         )
         .unwrap();
 
@@ -1282,6 +1311,19 @@ mod tests {
         assert_eq!(request.ticket, "LMA-2026-10-00007");
         assert!(request.files.is_empty());
         assert!(request.pieces.is_empty());
+        assert_eq!(request.rejection_reason, None);
+
+        let rejected = json::parse(
+            r#"{"id":8,"ticket":"LMA-2026-10-00008","name":"Ana","email":"ana@fi.uba.ar","description":"X","created_at":"x","status":"rechazada","rejection_reason":"No entra en la cama"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            PrintRequest::from_json(&rejected)
+                .unwrap()
+                .rejection_reason
+                .as_deref(),
+            Some("No entra en la cama")
+        );
     }
 
     #[test]

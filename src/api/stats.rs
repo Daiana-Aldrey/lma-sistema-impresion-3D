@@ -92,7 +92,7 @@ fn stats_report_to_json(report: &StatsReport) -> String {
     let prints = &report.prints;
     format!(
         "{{\"from\":\"{}\",\"to\":\"{}\",\"group\":\"{}\",\
-         \"requests\":{{\"received\":{},\"pieces\":{},\"finished\":{},\"cancelled\":{},\"pending\":{}}},\
+         \"requests\":{{\"received\":{},\"approved\":{},\"rejected\":{},\"pieces\":{},\"finished\":{},\"cancelled\":{},\"pending\":{}}},\
          \"prints\":{{\"total\":{},\"successes\":{},\"failures\":{},\"success_rate\":{},\"reprints\":{},\
          \"total_hours\":{},\"failed_hours\":{},\"average_minutes\":{},\"average_wait_minutes\":{},\
          \"average_deviation_minutes\":{},\"overruns\":{}}},\
@@ -103,6 +103,8 @@ fn stats_report_to_json(report: &StatsReport) -> String {
         report.to.format("%Y-%m-%d"),
         report.granularity.as_str(),
         jobs.requests_received,
+        jobs.approved,
+        jobs.rejected,
         jobs.pieces,
         jobs.finished,
         jobs.cancelled,
@@ -307,6 +309,8 @@ mod tests {
             granularity: Granularity::Week,
             jobs: JobCounts {
                 requests_received: 5,
+                approved: 3,
+                rejected: 1,
                 pieces: 7,
                 finished: 4,
                 cancelled: 1,
@@ -340,7 +344,7 @@ mod tests {
         assert!(
             json.starts_with("{\"from\":\"2026-11-01\",\"to\":\"2026-11-30\",\"group\":\"week\",")
         );
-        assert!(json.contains("\"requests\":{\"received\":5,\"pieces\":7,\"finished\":4,\"cancelled\":1,\"pending\":2}"));
+        assert!(json.contains("\"requests\":{\"received\":5,\"approved\":3,\"rejected\":1,\"pieces\":7,\"finished\":4,\"cancelled\":1,\"pending\":2}"));
         assert!(json.contains("\"success_rate\":null"));
         assert!(
             json.contains("\"total_hours\":2.5,\"failed_hours\":0.5,"),

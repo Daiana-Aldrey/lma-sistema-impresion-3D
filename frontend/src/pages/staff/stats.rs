@@ -233,6 +233,8 @@ fn StatsContent(report: StatsReport) -> impl IntoView {
             <h3>"Solicitudes recibidas"</h3>
             <div class="stats-grid">
                 {stat("Solicitudes", requests.received.to_string())}
+                {stat("Aprobadas", requests.approved.to_string())}
+                {stat("Rechazadas", requests.rejected.to_string())}
                 {stat("Piezas", requests.pieces.to_string())}
                 {stat("Terminadas", requests.finished.to_string())}
                 {stat("Canceladas", requests.cancelled.to_string())}

@@ -7,7 +7,7 @@ use super::Database;
 use crate::models::print_run::PrintRun;
 use crate::models::print_stats::{BusyPeriod, PieceRow, PrinterInfo, RequestRow};
 use crate::models::scheduler::agenda_time::parse_agenda_date_time;
-use crate::models::status::PieceStatus;
+use crate::models::status::{PieceStatus, PrintRequestStatus};
 use crate::utils::error::ApplicationError;
 
 /// (id, solicitud, pieza, impresora, inicio real, fin real, turno desde, turno hasta,
@@ -152,15 +152,16 @@ impl Database {
     }
 
     pub fn list_requests_for_stats(&self) -> Result<Vec<RequestRow>, ApplicationError> {
-        let rows: Vec<(i64, String)> = self.runtime.block_on(
-            sqlx::query_as("SELECT id, created_at FROM print_requests ORDER BY id")
+        let rows: Vec<(i64, String, String)> = self.runtime.block_on(
+            sqlx::query_as("SELECT id, created_at, status FROM print_requests ORDER BY id")
                 .fetch_all(&self.pool),
         )?;
         rows.into_iter()
-            .map(|(id, created_at)| {
+            .map(|(id, created_at, status)| {
                 Ok(RequestRow {
                     id,
                     created_at: utc_to_lab_time(&created_at)?,
+                    status: PrintRequestStatus::parse(&status)?,
                 })
             })
             .collect()

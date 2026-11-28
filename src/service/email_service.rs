@@ -628,11 +628,11 @@ mod tests {
             remaining_kinds.push(item.kind.clone());
             Ok(())
         });
-        assert_eq!(remaining_kinds, vec!["inicio", "listo"]);
+        assert_eq!(remaining_kinds, vec!["aprobada", "inicio", "listo"]);
         assert!(database.pending_notifications().unwrap().is_empty());
         assert_eq!(
             database.notification_kinds(request.id).unwrap(),
-            vec!["recibida", "inicio", "listo"]
+            vec!["recibida", "aprobada", "inicio", "listo"]
         );
     }
 

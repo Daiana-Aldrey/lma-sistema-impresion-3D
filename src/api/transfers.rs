@@ -207,10 +207,7 @@ mod tests {
         );
         assert_eq!(status(&init_res), 201);
         let req_id = extract_json_u64(&body_text(&init_res), "id") as i64;
-        assert_eq!(
-            database.notification_kinds(req_id).unwrap(),
-            vec!["recibida"]
-        );
+        assert!(database.notification_kinds(req_id).unwrap().is_empty());
 
         // 2. Iniciar subida de archivo de 2 segmentos (64 KB + 120 B) con 3 copias
         let mut stl_bytes =
@@ -326,7 +323,7 @@ mod tests {
         let transfers = TransferRegistry::new();
         let token = session_for(&database, Role::Operador, "jperez");
 
-        let req = print_requests_service::register_request(
+        let req = print_requests_service::create_request(
             &database,
             &crate::models::print_request::NewPrintRequest {
                 name: "Ana".into(),
@@ -510,7 +507,7 @@ mod tests {
         let (slicer_tx, _) = channel();
         let transfers = TransferRegistry::new();
         let token = session_for(&database, Role::Operador, "jperez");
-        let req = print_requests_service::register_request(
+        let req = print_requests_service::create_request(
             &database,
             &crate::models::print_request::NewPrintRequest {
                 name: "Ana".into(),

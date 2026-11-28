@@ -4,13 +4,14 @@ use std::fmt;
 /// Estado de una solicitud de impresión.
 ///
 /// Valores válidos en SQLite (columna `print_requests.status`):
-/// `pendiente`, `aprobada`, `en_ejecucion`, `finalizada`.
+/// `pendiente`, `aprobada`, `en_ejecucion`, `finalizada`, `rechazada`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrintRequestStatus {
     Pendiente,
     Aprobada,
     EnEjecucion,
     Finalizada,
+    Rechazada,
 }
 
 impl PrintRequestStatus {
@@ -20,6 +21,7 @@ impl PrintRequestStatus {
             PrintRequestStatus::Aprobada => "aprobada",
             PrintRequestStatus::EnEjecucion => "en_ejecucion",
             PrintRequestStatus::Finalizada => "finalizada",
+            PrintRequestStatus::Rechazada => "rechazada",
         }
     }
 
@@ -29,6 +31,7 @@ impl PrintRequestStatus {
             "aprobada" => Ok(PrintRequestStatus::Aprobada),
             "en_ejecucion" => Ok(PrintRequestStatus::EnEjecucion),
             "finalizada" => Ok(PrintRequestStatus::Finalizada),
+            "rechazada" => Ok(PrintRequestStatus::Rechazada),
             _ => Err(ApplicationError::InternalServerError(format!(
                 "estado de solicitud desconocido: {s}"
             ))),

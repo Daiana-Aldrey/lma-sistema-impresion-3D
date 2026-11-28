@@ -69,8 +69,9 @@ pub struct PrintRequest {
     pub email: String,
     pub description: String,
     pub created_at: String,
-    /// 'pendiente' | 'aprobada' | 'en_ejecucion' | 'finalizada'
+    /// 'pendiente' | 'aprobada' | 'en_ejecucion' | 'finalizada' | 'rechazada'
     pub status: PrintRequestStatus,
+    pub rejection_reason: Option<String>,
     pub parameters: PrintParameters,
     pub updated_parameters: UpdatedParameters,
 }

@@ -104,11 +104,30 @@ pub fn approve_request(
     database: &Database,
     print_request_id: i64,
     approved_by_user_id: Option<i64>,
+    email_notifier: &EmailNotifier,
 ) -> Result<(), ApplicationError> {
-    locked(|| {
-        agenda_operations::approve(database, print_request_id, approved_by_user_id)?;
-        replan(database)
-    })
+    let notification = locked(|| {
+        let notification =
+            agenda_operations::approve(database, print_request_id, approved_by_user_id)?;
+        replan(database)?;
+        Ok(notification)
+    })?;
+    notify(Some(notification), email_notifier);
+    Ok(())
+}
+
+pub fn reject_request(
+    database: &Database,
+    print_request_id: i64,
+    reason: &str,
+    rejected_by_user_id: Option<i64>,
+    email_notifier: &EmailNotifier,
+) -> Result<(), ApplicationError> {
+    let notification = locked(|| {
+        agenda_operations::reject(database, print_request_id, reason, rejected_by_user_id)
+    })?;
+    notify(Some(notification), email_notifier);
+    Ok(())
 }
 
 pub fn upload_gcode(

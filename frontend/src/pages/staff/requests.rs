@@ -126,11 +126,12 @@ pub(super) fn SearchBox(
     }
 }
 
-const STATUS_FILTERS: [(&str, &str); 4] = [
+const STATUS_FILTERS: [(&str, &str); 5] = [
     ("pendiente", "Pendientes"),
     ("aprobada", "Aprobadas"),
     ("en_ejecucion", "En ejecución"),
     ("finalizada", "Finalizadas"),
+    ("rechazada", "Rechazadas"),
 ];
 
 #[derive(Clone, Copy)]
@@ -297,6 +298,7 @@ fn request_status_label(status: &str) -> (&'static str, &'static str) {
         "aprobada" => ("Aprobada", "status-approved"),
         "en_ejecucion" => ("En ejecución", "status-running"),
         "finalizada" => ("Finalizada · lista para retirar", "status-done"),
+        "rechazada" => ("Rechazada", "status-rejected"),
         _ => ("Estado desconocido", "status-pending"),
     }
 }
@@ -325,6 +327,21 @@ fn RequestCard(request: PrintRequest, on_change: Callback<()>) -> impl IntoView 
             match api::approve_request(request_id).await {
                 Ok(()) => on_change.run(()),
                 Err(message) => error.set(Some(format!("No se pudo aprobar: {}", message))),
+            }
+            working.set(false);
+        });
+    };
+
+    let rejecting = RwSignal::new(false);
+    let reason = RwSignal::new(String::new());
+    let reason_id = format!("reject-reason-{}", request_id);
+    let on_reject = move |_| {
+        working.set(true);
+        error.set(None);
+        spawn_local(async move {
+            match api::reject_request(request_id, &reason.get_untracked()).await {
+                Ok(()) => on_change.run(()),
+                Err(message) => error.set(Some(format!("No se pudo rechazar: {}", message))),
             }
             working.set(false);
         });
@@ -406,8 +423,38 @@ fn RequestCard(request: PrintRequest, on_change: Callback<()>) -> impl IntoView 
                     <button class="button" type="button" disabled=move || working.get() on:click=on_approve>
                         {move || if working.get() { "Aprobando..." } else { "Aprobar solicitud" }}
                     </button>
+                    <button
+                        class="button button-danger"
+                        type="button"
+                        disabled=move || working.get() || rejecting.get()
+                        on:click=move |_| rejecting.set(true)
+                    >
+                        "Rechazar"
+                    </button>
                     <small>"Al aprobarla, sus piezas aparecen como sugerencias en la agenda."</small>
                 </div>
+                {move || rejecting.get().then(|| view! {
+                    <div class="reject-form">
+                        <label for=reason_id.clone()>"Motivo del rechazo (se le envía al solicitante por mail)"</label>
+                        <textarea id=reason_id.clone() rows="3" maxlength="500" bind:value=reason></textarea>
+                        <div class="request-actions">
+                            <button
+                                class="button button-danger"
+                                type="button"
+                                disabled=move || working.get() || reason.with(|text| text.trim().is_empty())
+                                on:click=on_reject
+                            >
+                                {move || if working.get() { "Rechazando..." } else { "Confirmar rechazo" }}
+                            </button>
+                            <button type="button" class="link-button" on:click=move |_| rejecting.set(false)>
+                                "Cancelar"
+                            </button>
+                        </div>
+                    </div>
+                })}
+            })}
+            {request.rejection_reason.map(|reason| view! {
+                <p class="rejection-reason"><strong>"Motivo del rechazo: "</strong>{reason}</p>
             })}
             {move || error.get().map(|message| view! { <p class="message error">{message}</p> })}
             <details class="request-section">
@@ -676,6 +723,7 @@ pub(super) mod tests {
             description: "Engranaje".to_string(),
             created_at: "2026-10-25 03:08:19".to_string(),
             status: "pendiente".to_string(),
+            rejection_reason: None,
             files: status
                 .map(|slicing_status| PrintFile {
                     file_number: 1,

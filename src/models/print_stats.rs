@@ -19,7 +19,7 @@ use chrono::{DateTime, Datelike, NaiveDate, Utc};
 
 use crate::models::print_run::PrintRun;
 use crate::models::scheduler::Priority;
-use crate::models::status::PieceStatus;
+use crate::models::status::{PieceStatus, PrintRequestStatus};
 
 /// Diámetro del filamento que usa el LMA (el mismo que `filament_diameter` del perfil).
 pub const FILAMENT_DIAMETER_MM: f64 = 1.75;
@@ -346,6 +346,7 @@ pub struct RequestRow {
     pub id: i64,
     /// Cuándo se creó, en la hora del laboratorio.
     pub created_at: DateTime<Utc>,
+    pub status: PrintRequestStatus,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -359,11 +360,15 @@ pub struct PieceRow {
 pub struct JobCounts {
     /// Solicitudes creadas en el período.
     pub requests_received: usize,
+    /// De esas solicitudes, cuántas aprobó un operador (estén o no terminadas).
+    pub approved: usize,
+    /// Cuántas rechazó un operador.
+    pub rejected: usize,
     /// Piezas de esas solicitudes.
     pub pieces: usize,
     /// De esas piezas, cuántas ya se imprimieron.
     pub finished: usize,
-    /// Cuántas se cancelaron (lo más parecido a "rechazadas" que guarda el sistema).
+    /// Cuántas se cancelaron (también las de las solicitudes rechazadas).
     pub cancelled: usize,
     /// Cuántas siguen esperando o imprimiéndose.
     pub pending: usize,
@@ -377,14 +382,29 @@ pub fn job_counts(
     from: DateTime<Utc>,
     to: DateTime<Utc>,
 ) -> JobCounts {
-    let in_period: Vec<i64> = requests
+    let requests_in_period: Vec<&RequestRow> = requests
         .iter()
         .filter(|request| from <= request.created_at && request.created_at < to)
+        .collect();
+    let in_period: Vec<i64> = requests_in_period
+        .iter()
         .map(|request| request.id)
         .collect();
+    let with_status = |statuses: &[PrintRequestStatus]| {
+        requests_in_period
+            .iter()
+            .filter(|request| statuses.contains(&request.status))
+            .count()
+    };
 
     let mut counts = JobCounts {
         requests_received: in_period.len(),
+        approved: with_status(&[
+            PrintRequestStatus::Aprobada,
+            PrintRequestStatus::EnEjecucion,
+            PrintRequestStatus::Finalizada,
+        ]),
+        rejected: with_status(&[PrintRequestStatus::Rechazada]),
         pieces: 0,
         finished: 0,
         cancelled: 0,
@@ -835,23 +855,18 @@ mod tests {
 
     #[test]
     fn job_counts_only_look_at_requests_of_the_period() {
+        let request = |id: i64, created_at: DateTime<Utc>, status: PrintRequestStatus| RequestRow {
+            id,
+            created_at,
+            status,
+        };
         let requests = [
-            RequestRow {
-                id: 1,
-                created_at: at(16, 8, 0),
-            },
-            RequestRow {
-                id: 2,
-                created_at: at(17, 8, 0),
-            },
-            RequestRow {
-                id: 3,
-                created_at: at(18, 0, 0),
-            }, // el límite final no entra
-            RequestRow {
-                id: 4,
-                created_at: at(10, 8, 0),
-            }, // antes del período
+            request(1, at(16, 8, 0), PrintRequestStatus::Finalizada),
+            request(2, at(17, 8, 0), PrintRequestStatus::EnEjecucion),
+            request(5, at(17, 9, 0), PrintRequestStatus::Rechazada),
+            request(6, at(17, 10, 0), PrintRequestStatus::Pendiente),
+            request(3, at(18, 0, 0), PrintRequestStatus::Aprobada), // el límite final no entra
+            request(4, at(10, 8, 0), PrintRequestStatus::Rechazada), // antes del período
         ];
         let piece = |request: i64, status: PieceStatus| PieceRow {
             print_request_id: request,
@@ -872,7 +887,9 @@ mod tests {
         assert_eq!(
             counts,
             JobCounts {
-                requests_received: 2,
+                requests_received: 4,
+                approved: 2,
+                rejected: 1,
                 pieces: 5,
                 finished: 1,
                 cancelled: 1,

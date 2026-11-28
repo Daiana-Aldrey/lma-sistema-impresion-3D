@@ -663,14 +663,14 @@ mod tests {
             .into_iter()
             .filter(|item| item.print_request_id == req_global)
             .collect();
-        assert_eq!(pending_global.len(), 3);
+        assert_eq!(pending_global.len(), 4);
         assert!(
             pending_global
                 .iter()
                 .all(|item| item.sender_email.is_none())
         );
 
-        // 2) Modo operador: 'recibida' usa None (global), 'inicio' y 'listo' usan el email quien aprobó.
+        // 2) Modo operador: 'recibida' usa None (global); 'aprobada', 'inicio' y 'listo' usan el email de quien aprobó.
         assert_eq!(
             status(&send(
                 &database,
@@ -733,6 +733,7 @@ mod tests {
             senders_for(req_pepe),
             vec![
                 ("recibida".to_string(), None),
+                ("aprobada".to_string(), Some("pepe@fi.uba.ar".to_string())),
                 ("inicio".to_string(), Some("pepe@fi.uba.ar".to_string())),
                 ("listo".to_string(), Some("pepe@fi.uba.ar".to_string())),
             ]
@@ -741,6 +742,7 @@ mod tests {
             senders_for(req_laura),
             vec![
                 ("recibida".to_string(), None),
+                ("aprobada".to_string(), Some("laura@fi.uba.ar".to_string())),
                 ("inicio".to_string(), Some("laura@fi.uba.ar".to_string())),
                 ("listo".to_string(), Some("laura@fi.uba.ar".to_string())),
             ]

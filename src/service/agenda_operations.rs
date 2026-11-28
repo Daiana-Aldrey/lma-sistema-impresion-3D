@@ -7,7 +7,8 @@ use chrono::{DateTime, Days, NaiveDate, Utc};
 use crate::constants::model_constants::{LAB_HOURS, READY_MARGIN_DAYS, TOTAL_MARGIN_MINUTES};
 use crate::db::{Database, Transaction};
 use crate::models::agenda::{
-    EmailSenderMode, EntryState, NewNotification, Notification, PieceCounts, WaitingPiece,
+    EmailSenderMode, EntryState, NewNotification, Notification, PieceCounts, RequestSummary,
+    WaitingPiece,
 };
 use crate::models::lma::Ticket;
 use crate::models::print_file::{FileKey, Gcode};
@@ -99,20 +100,85 @@ pub fn approve(
     database: &Database,
     print_request_id: i64,
     approved_by_user_id: Option<i64>,
-) -> Result<(), ApplicationError> {
+) -> Result<Notification, ApplicationError> {
     let mut transaction = database.begin()?;
-    match transaction.request_summary(print_request_id)? {
-        None => Err(ApplicationError::NotFound(format!(
-            "la solicitud {}",
-            print_request_id
-        ))),
-        Some(request) if request.status != PrintRequestStatus::Pendiente => {
-            Err(conflict("la solicitud ya estaba aprobada"))
-        }
-        Some(_) => {
-            transaction.set_request_approved(print_request_id, approved_by_user_id)?;
-            transaction.commit()
-        }
+    let request = pending_request(&mut transaction, print_request_id)?;
+    transaction.set_request_approved(print_request_id, approved_by_user_id)?;
+    let ticket = ticket_code(print_request_id, &request.created_at);
+    let notification = queue_requester_mail(
+        &mut transaction,
+        print_request_id,
+        &request,
+        approved_by_user_id,
+        "aprobada",
+        format!("Tu solicitud {} fue aprobada", ticket),
+        format!(
+            "Hola {}: aprobamos tu solicitud {}. El laboratorio la va a programar en sus \
+             impresoras. Cuando empiece a imprimirse te vamos a avisar por mail con la fecha \
+             estimada de finalización.",
+            request.name, ticket
+        ),
+    )?;
+    transaction.commit()?;
+    Ok(notification)
+}
+
+/// Rechaza una solicitud pendiente: es definitivo. Sus piezas quedan canceladas y el
+/// solicitante recibe el motivo por mail.
+pub fn reject(
+    database: &Database,
+    print_request_id: i64,
+    reason: &str,
+    rejected_by_user_id: Option<i64>,
+) -> Result<Notification, ApplicationError> {
+    let reason = reason.trim();
+    if reason.is_empty() {
+        return Err(ApplicationError::BadRequest(
+            "hay que indicar el motivo del rechazo".to_string(),
+        ));
+    }
+    validate_notes(Some(reason))?;
+    let mut transaction = database.begin()?;
+    let request = pending_request(&mut transaction, print_request_id)?;
+    transaction.set_request_rejected(print_request_id, reason, rejected_by_user_id)?;
+    let ticket = ticket_code(print_request_id, &request.created_at);
+    let notification = queue_requester_mail(
+        &mut transaction,
+        print_request_id,
+        &request,
+        rejected_by_user_id,
+        "rechazada",
+        format!("Tu solicitud {} fue rechazada", ticket),
+        format!(
+            "Hola {}: tu solicitud {} no fue aprobada por el laboratorio. Motivo: {}",
+            request.name,
+            ticket,
+            with_final_period(reason)
+        ),
+    )?;
+    transaction.commit()?;
+    Ok(notification)
+}
+
+fn pending_request(
+    transaction: &mut Transaction,
+    print_request_id: i64,
+) -> Result<RequestSummary, ApplicationError> {
+    let request = transaction
+        .request_summary(print_request_id)?
+        .ok_or_else(|| ApplicationError::NotFound(format!("la solicitud {}", print_request_id)))?;
+    match request.status {
+        PrintRequestStatus::Pendiente => Ok(request),
+        PrintRequestStatus::Rechazada => Err(conflict("la solicitud ya fue rechazada")),
+        _ => Err(conflict("la solicitud ya estaba aprobada")),
+    }
+}
+
+fn with_final_period(text: &str) -> String {
+    if text.ends_with(['.', '!', '?']) {
+        text.to_string()
+    } else {
+        format!("{}.", text)
     }
 }
 
@@ -448,7 +514,30 @@ fn refresh_request_status(
         ),
         _ => return Ok(None),
     };
-    let sender_email = operator_sender(transaction, request.approved_by_user_id)?;
+    queue_requester_mail(
+        transaction,
+        print_request_id,
+        &request,
+        request.approved_by_user_id,
+        kind,
+        subject,
+        body,
+    )
+    .map(Some)
+}
+
+/// Deja registrado un mail para el solicitante. Sale con el remitente que corresponda
+/// al modo activo (`operator_sender`).
+fn queue_requester_mail(
+    transaction: &mut Transaction,
+    print_request_id: i64,
+    request: &RequestSummary,
+    operator_user_id: Option<i64>,
+    kind: &'static str,
+    subject: String,
+    body: String,
+) -> Result<Notification, ApplicationError> {
+    let sender_email = operator_sender(transaction, operator_user_id)?;
     transaction.insert_notification(&NewNotification {
         print_request_id,
         kind,
@@ -457,10 +546,10 @@ fn refresh_request_status(
         subject: subject.clone(),
         body,
     })?;
-    Ok(Some(Notification {
-        email: request.email,
+    Ok(Notification {
+        email: request.email.clone(),
         subject,
-    }))
+    })
 }
 
 /// Cuándo estaría listo el pedido según el último turno de la agenda (confirmado o
@@ -821,6 +910,112 @@ mod tests {
                 "hasta que no te llegue ese mail, las piezas no están listas para retirar"
             )
         );
+    }
+
+    fn mail(database: &Database, request: i64, kind: &str) -> String {
+        database
+            .list_notifications()
+            .unwrap()
+            .into_iter()
+            .find(|notification| {
+                notification.print_request_id == request && notification.kind == kind
+            })
+            .unwrap()
+            .body
+    }
+
+    fn pending_request(database: &Database, copies: u32) -> i64 {
+        let (request, _, _) = database
+            .create_print_request_with_files(
+                &NewPrintRequest {
+                    name: "Ana".to_string(),
+                    email: "ana@fi.uba.ar".to_string(),
+                    description: "Pieza".to_string(),
+                    parameters: unknown_parameters(),
+                },
+                &[NewPrintFile {
+                    file_name: "pieza.stl".to_string(),
+                    bytes: b"solid pieza".to_vec(),
+                    copies,
+                }],
+            )
+            .unwrap();
+        request.id
+    }
+
+    #[test]
+    fn approving_queues_the_approval_mail() {
+        let database = test_database();
+        let request = approved_request(&database, "ana@fi.uba.ar", 1, 60);
+
+        assert!(mail(&database, request, "aprobada").contains("aprobamos tu solicitud"));
+        assert!(matches!(
+            approve(&database, request, None),
+            Err(ApplicationError::Conflict(_))
+        ));
+    }
+
+    #[test]
+    fn rejecting_needs_a_reason_and_is_final() {
+        let database = test_database();
+        let request = pending_request(&database, 2);
+
+        assert!(matches!(
+            reject(&database, request, "   ", None),
+            Err(ApplicationError::BadRequest(_))
+        ));
+        assert!(matches!(
+            reject(&database, request, &"x".repeat(501), None),
+            Err(ApplicationError::BadRequest(_))
+        ));
+        reject(&database, request, "  La pieza no entra en la cama  ", None).unwrap();
+
+        let rejected = database
+            .list_print_requests()
+            .unwrap()
+            .into_iter()
+            .find(|item| item.id == request)
+            .unwrap();
+        assert_eq!(rejected.status, PrintRequestStatus::Rechazada);
+        assert_eq!(
+            rejected.rejection_reason.as_deref(),
+            Some("La pieza no entra en la cama")
+        );
+        assert!(
+            mail(&database, request, "rechazada").contains("Motivo: La pieza no entra en la cama.")
+        );
+        assert!(
+            database
+                .list_pieces_for_stats()
+                .unwrap()
+                .iter()
+                .filter(|piece| piece.print_request_id == request)
+                .all(|piece| piece.status == PieceStatus::Cancelada)
+        );
+        assert!(matches!(
+            approve(&database, request, None),
+            Err(ApplicationError::Conflict(message)) if message.contains("rechazada")
+        ));
+        assert!(matches!(
+            reject(&database, request, "otra vez", None),
+            Err(ApplicationError::Conflict(_))
+        ));
+        assert_eq!(plan(&database, monday(13, 0)), 0);
+    }
+
+    #[test]
+    fn only_pending_requests_can_be_rejected() {
+        let database = test_database();
+        let request = approved_request(&database, "ana@fi.uba.ar", 1, 60);
+
+        assert!(matches!(
+            reject(&database, request, "tarde", None),
+            Err(ApplicationError::Conflict(message)) if message.contains("aprobada")
+        ));
+        assert!(matches!(
+            reject(&database, 999, "no existe", None),
+            Err(ApplicationError::NotFound(_))
+        ));
     }
 
     #[test]

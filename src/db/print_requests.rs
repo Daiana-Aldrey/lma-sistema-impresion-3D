@@ -31,7 +31,7 @@ const INSERT_PLACEHOLDERS: &str = "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?";
 const REQUEST_COLUMNS: &str = "id, name, email, description, created_at, status, material, \
      layer_height, infill_percent, infill_pattern, supports, orientation, quality, params_unknown, \
      material_updated, layer_height_updated, infill_percent_updated, infill_pattern_updated, \
-     supports_updated, orientation_updated, quality_updated";
+     supports_updated, orientation_updated, quality_updated, rejection_reason";
 
 /// Una fila de `print_requests`. Es un struct y no una tupla porque sqlx no lee tuplas
 /// de más de 16 columnas. Los nombres de los campos son los de las columnas.
@@ -58,6 +58,7 @@ struct PrintRequestRow {
     supports_updated: Option<bool>,
     orientation_updated: Option<String>,
     quality_updated: Option<String>,
+    rejection_reason: Option<String>,
 }
 
 fn row_to_print_request(row: PrintRequestRow) -> Result<PrintRequest, ApplicationError> {
@@ -68,6 +69,7 @@ fn row_to_print_request(row: PrintRequestRow) -> Result<PrintRequest, Applicatio
         description: row.description,
         created_at: row.created_at,
         status: PrintRequestStatus::parse(&row.status)?,
+        rejection_reason: row.rejection_reason,
         parameters: PrintParameters {
             material: row.material,
             layer_height: row.layer_height,
@@ -793,6 +795,7 @@ mod tests {
     use super::*;
     use crate::db::test_support::{create_test_request, test_database, unknown_parameters};
     use crate::models::status::{PieceStatus, PrintRequestStatus};
+    use crate::service::email_service::EmailNotifier;
     use crate::service::{agenda_operations, print_requests_service};
     use crate::slicer::gcode_info::read_gcode;
 
@@ -1203,15 +1206,23 @@ mod tests {
         );
     }
     #[test]
-    fn test_create_empty_print_request_queues_recibida_notification() {
+    fn test_recibida_is_queued_only_after_the_upload_is_confirmed() {
         let database = test_database();
-        let created = print_requests_service::register_request(&database, &new_request()).unwrap();
+        let created = print_requests_service::create_request(&database, &new_request()).unwrap();
 
         assert_eq!(created.status, PrintRequestStatus::Pendiente);
+        assert!(database.notification_kinds(created.id).unwrap().is_empty());
+        let notifier = EmailNotifier::noop();
+        print_requests_service::confirm_received(&database, &notifier, created.id).unwrap();
+        print_requests_service::confirm_received(&database, &notifier, created.id).unwrap();
         assert_eq!(
             database.notification_kinds(created.id).unwrap(),
             vec!["recibida"]
         );
+        assert!(matches!(
+            print_requests_service::confirm_received(&database, &notifier, 999),
+            Err(ApplicationError::NotFound(_))
+        ));
         assert_eq!(
             database.list_print_requests_with_files().unwrap(),
             vec![(created, vec![], vec![])]
@@ -1221,7 +1232,7 @@ mod tests {
     #[test]
     fn test_incremental_blob_write_and_chunk_reads() {
         let database = test_database();
-        let request = print_requests_service::register_request(&database, &new_request()).unwrap();
+        let request = print_requests_service::create_request(&database, &new_request()).unwrap();
 
         let mut original = vec![0x00; 80];
         original.extend((0..140_000u32).map(|i| (i % 251) as u8));
@@ -1284,7 +1295,7 @@ mod tests {
     #[test]
     fn test_models_and_gcode_live_on_disk_and_the_database_keeps_their_paths() {
         let database = test_database();
-        let request = print_requests_service::register_request(&database, &new_request()).unwrap();
+        let request = print_requests_service::create_request(&database, &new_request()).unwrap();
         let (rowid, file_key) = database
             .create_empty_stl_file(request.id, "Avión.STL", 7, 1)
             .unwrap();

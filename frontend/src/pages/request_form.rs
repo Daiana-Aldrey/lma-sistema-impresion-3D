@@ -155,6 +155,14 @@ fn NewRequestForm() -> impl IntoView {
             }
 
             upload_status.set(None);
+            if let Err(message) = api::confirm_request_received(created.id).await {
+                error.set(Some(format!(
+                    "Los archivos se subieron, pero no se pudo confirmar la solicitud {}: {}",
+                    created.ticket, message
+                )));
+                sending.set(false);
+                return;
+            }
 
             success.set(Some(format!(
                 "Solicitud {} creada: {} {} y {} {} para imprimir.",

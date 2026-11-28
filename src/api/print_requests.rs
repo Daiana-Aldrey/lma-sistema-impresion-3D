@@ -50,13 +50,14 @@ pub(super) fn updated_parameters_to_json(updated: &UpdatedParameters) -> String 
 /// Serializa los campos planos de una solicitud de impresión al formato JSON inline de la API.
 fn print_request_json_fields(request: &PrintRequest) -> String {
     format!(
-        "\"id\":{},\"name\":\"{}\",\"email\":\"{}\",\"description\":\"{}\",\"created_at\":\"{}\",\"status\":\"{}\",{},\"updated\":{}",
+        "\"id\":{},\"name\":\"{}\",\"email\":\"{}\",\"description\":\"{}\",\"created_at\":\"{}\",\"status\":\"{}\",\"rejection_reason\":{},{},\"updated\":{}",
         request.id,
         json_escape(&request.name),
         json_escape(&request.email),
         json_escape(&request.description),
         json_escape(&request.created_at),
         request.status.as_str(),
+        json_opt_string(&request.rejection_reason),
         print_parameters_json_fields(&request.parameters),
         updated_parameters_to_json(&request.updated_parameters),
     )
@@ -158,13 +159,12 @@ fn json_opt_bool(value: Option<bool>) -> String {
 pub(super) fn create_print_requests(
     request: &Request,
     database: &Database,
-    email_notifier: &EmailNotifier,
 ) -> Result<String, ApplicationError> {
     let text = std::str::from_utf8(&request.body)
         .map_err(|_| ApplicationError::BadRequest("el cuerpo no es UTF-8".into()))?;
     let form = parse_form(text);
     let new_request = NewPrintRequest::from_form(&form)?;
-    let created = print_requests_service::create_request(database, email_notifier, &new_request)?;
+    let created = print_requests_service::create_request(database, &new_request)?;
     Ok(json_response(
         201,
         &print_request_to_json_with_files(&created, &[], &[]),
@@ -180,10 +180,42 @@ pub(super) fn approve_print_request(
     request: &Request,
     database: &Database,
     approved_by_user_id: i64,
+    email_notifier: &EmailNotifier,
 ) -> Result<String, ApplicationError> {
     let id = request_id_from_path(&request.path, "/approve")?;
-    agenda_service::approve_request(database, id, Some(approved_by_user_id))?;
+    agenda_service::approve_request(database, id, Some(approved_by_user_id), email_notifier)?;
     Ok(json_response(200, "{\"message\":\"Solicitud aprobada\"}"))
+}
+
+/// Un operador rechaza la solicitud (campo `reason`): el motivo le llega al solicitante.
+pub(super) fn reject_print_request(
+    request: &Request,
+    database: &Database,
+    rejected_by_user_id: i64,
+    email_notifier: &EmailNotifier,
+) -> Result<String, ApplicationError> {
+    let id = request_id_from_path(&request.path, "/reject")?;
+    let form = parse_form(std::str::from_utf8(&request.body).unwrap_or(""));
+    let reason = form.get("reason").map(String::as_str).unwrap_or("");
+    agenda_service::reject_request(
+        database,
+        id,
+        reason,
+        Some(rejected_by_user_id),
+        email_notifier,
+    )?;
+    Ok(json_response(200, "{\"message\":\"Solicitud rechazada\"}"))
+}
+
+/// El solicitante avisa que terminó de subir sus archivos: se le manda el mail de recibida.
+pub(super) fn confirm_print_request_received(
+    request: &Request,
+    database: &Database,
+    email_notifier: &EmailNotifier,
+) -> Result<String, ApplicationError> {
+    let id = request_id_from_path(&request.path, "/submitted")?;
+    print_requests_service::confirm_received(database, email_notifier, id)?;
+    Ok(json_response(200, "{\"message\":\"Solicitud recibida\"}"))
 }
 
 /// Un operador ajusta los parámetros de impresión (formulario con los mismos campos que
@@ -332,10 +364,12 @@ mod tests {
 
         let requests = database.list_print_requests().unwrap();
         assert_eq!(requests.len(), 1);
-        assert_eq!(
-            database.notification_kinds(requests[0].id).unwrap(),
-            vec!["recibida"]
-        );
+        let id = requests[0].id;
+        assert!(database.notification_kinds(id).unwrap().is_empty());
+
+        let path = format!("/api/v1/print-requests/{}/submitted", id);
+        assert_eq!(status(&send(&database, "POST", &path, None, "")), 200);
+        assert_eq!(database.notification_kinds(id).unwrap(), vec!["recibida"]);
     }
 
     #[test]
@@ -522,6 +556,7 @@ mod tests {
             description: "línea 1\nlínea 2".to_string(),
             created_at: "2026-10-11 12:00:00".to_string(),
             status: PrintRequestStatus::Pendiente,
+            rejection_reason: None,
             parameters: PrintParameters {
                 material: Some("PLA".to_string()),
                 layer_height: Some(0.2),
@@ -539,7 +574,7 @@ mod tests {
         };
         assert_eq!(
             print_request_to_json_with_files(&print_request, &[], &[]),
-            "{\"id\":1,\"name\":\"Ana \\\"la\\\" ingeniera\",\"email\":\"ana@fi.uba.ar\",\"description\":\"línea 1\\nlínea 2\",\"created_at\":\"2026-10-11 12:00:00\",\"status\":\"pendiente\",\"material\":\"PLA\",\"layer_height\":0.2,\"infill_percent\":20,\"infill_pattern\":null,\"supports\":true,\"orientation\":null,\"quality\":null,\"params_unknown\":true,\"updated\":{\"material\":\"PETG\",\"layer_height\":null,\"infill_percent\":null,\"infill_pattern\":null,\"supports\":null,\"orientation\":null,\"quality\":null},\"ticket\":\"LMA-2026-10-00001\",\"files\":[],\"pieces\":[]}"
+            "{\"id\":1,\"name\":\"Ana \\\"la\\\" ingeniera\",\"email\":\"ana@fi.uba.ar\",\"description\":\"línea 1\\nlínea 2\",\"created_at\":\"2026-10-11 12:00:00\",\"status\":\"pendiente\",\"rejection_reason\":null,\"material\":\"PLA\",\"layer_height\":0.2,\"infill_percent\":20,\"infill_pattern\":null,\"supports\":true,\"orientation\":null,\"quality\":null,\"params_unknown\":true,\"updated\":{\"material\":\"PETG\",\"layer_height\":null,\"infill_percent\":null,\"infill_pattern\":null,\"supports\":null,\"orientation\":null,\"quality\":null},\"ticket\":\"LMA-2026-10-00001\",\"files\":[],\"pieces\":[]}"
         );
     }
 
@@ -552,6 +587,7 @@ mod tests {
             description: "Avión".to_string(),
             created_at: "2026-11-09 15:30:00".to_string(),
             status: PrintRequestStatus::Pendiente,
+            rejection_reason: None,
             parameters: crate::db::test_support::unknown_parameters(),
             updated_parameters: UpdatedParameters::default(),
         };

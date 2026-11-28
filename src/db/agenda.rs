@@ -462,6 +462,30 @@ impl Transaction<'_> {
         Ok(())
     }
 
+    pub fn set_request_rejected(
+        &mut self,
+        print_request_id: i64,
+        reason: &str,
+        reviewed_by_user_id: Option<i64>,
+    ) -> Result<(), ApplicationError> {
+        self.runtime.block_on(
+            sqlx::query(
+                "UPDATE print_requests SET status = 'rechazada', rejection_reason = ?, approved_by_user_id = ? \
+                 WHERE id = ?",
+            )
+            .bind(reason)
+            .bind(reviewed_by_user_id)
+            .bind(print_request_id)
+            .execute(&mut *self.connection),
+        )?;
+        self.runtime.block_on(
+            sqlx::query("UPDATE pieces SET status = 'cancelada' WHERE print_request_id = ?")
+                .bind(print_request_id)
+                .execute(&mut *self.connection),
+        )?;
+        Ok(())
+    }
+
     pub fn set_request_approved(
         &mut self,
         print_request_id: i64,
