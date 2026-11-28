@@ -1,9 +1,38 @@
 use crate::db::Database;
+use crate::models::agenda::NotificationRecord;
 use crate::server::http::{Request, json_response};
 use super::session::authorize;
 use crate::service::auth_service::STAFF;
 use crate::service::email_service::{self, EmailNotifier};
 use crate::utils::error::ApplicationError;
+use crate::utils::json::json_escape;
+
+/// Serializa una notificación al formato JSON de la API.
+/// Movido desde `src/models/agenda.rs` (`NotificationRecord::to_json`).
+fn notification_record_to_json(record: &NotificationRecord, global_from: &str) -> String {
+    let from = record.sender_email.as_deref().unwrap_or(global_from);
+    let sent_at = record
+        .sent_at
+        .as_ref()
+        .map_or_else(|| "null".to_string(), |ts| format!("\"{}\"", json_escape(ts)));
+    format!(
+        "{{\"id\":{},\"print_request_id\":{},\"ticket\":\"{}\",\"requester\":\"{}\",\
+         \"kind\":\"{}\",\"from\":\"{}\",\"is_operator_sender\":{},\"to\":\"{}\",\
+         \"subject\":\"{}\",\"body\":\"{}\",\"created_at\":\"{}\",\"sent_at\":{}}}",
+        record.id,
+        record.print_request_id,
+        json_escape(&record.ticket),
+        json_escape(&record.requester),
+        json_escape(&record.kind),
+        json_escape(from),
+        record.sender_email.is_some(),
+        json_escape(&record.email),
+        json_escape(&record.subject),
+        json_escape(&record.body),
+        json_escape(&record.created_at),
+        sent_at,
+    )
+}
 
 pub(super) fn list_notifications(
     request: &Request,
@@ -13,7 +42,7 @@ pub(super) fn list_notifications(
     authorize(request, database, STAFF)?;
     let items: Vec<String> = email_service::list_notifications(database)?
         .iter()
-        .map(|item| item.to_json(email_notifier.global_from()))
+        .map(|item| notification_record_to_json(item, email_notifier.global_from()))
         .collect();
     Ok(json_response(200, &format!("[{}]", items.join(","))))
 }

@@ -6,16 +6,75 @@ use std::collections::HashMap;
 use chrono::{Duration, NaiveDate};
 
 use crate::db::Database;
-use crate::models::agenda::{AgendaEntry, list_to_json};
-use crate::models::lma::PrinterStatus;
-use crate::models::scheduler::agenda_json::{parse_agenda_date_time, printers_json};
+use crate::models::agenda::AgendaEntry;
+use crate::models::lma::{Printer, PrinterStatus};
+use crate::models::scheduler::agenda_time::parse_agenda_date_time;
 use crate::server::http::{Request, json_response, parse_form};
 use crate::service::agenda_service;
 use crate::service::email_service::EmailNotifier;
 use crate::utils::error::ApplicationError;
+use crate::utils::json::json_escape;
 
 const API_PREFIX: &str = "/api/v1/";
 const DATE_FORMAT: &str = "%Y-%m-%d";
+
+// ── Serialización de transporte (movida desde src/models/agenda.rs y scheduler/agenda_json.rs) ──
+
+/// Serializa una lista de impresoras al formato JSON de la API.
+fn printers_json(printers: &[Printer]) -> String {
+    let items: Vec<String> = printers
+        .iter()
+        .map(|printer| {
+            format!(
+                "{{\"id\":{},\"name\":\"{}\",\"status\":\"{}\",\"max_capacity_mm3\":{}}}",
+                printer.id,
+                json_escape(&printer.name),
+                printer.status.as_str(),
+                printer
+                    .max_capacity_mm3
+                    .map_or_else(|| "null".to_string(), |capacity| capacity.to_string())
+            )
+        })
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
+/// Serializa una entrada de la agenda al formato JSON de la API.
+fn agenda_entry_to_json(entry: &AgendaEntry) -> String {
+    let result = entry
+        .result
+        .as_ref()
+        .map_or_else(|| "null".to_string(), |result| format!("\"{}\"", json_escape(result)));
+    format!(
+        "{{\"id\":{},\"print_request_id\":{},\"piece_number\":{},\"code\":\"{}\",\
+         \"file_number\":{},\"file_name\":\"{}\",\"requester\":\"{}\",\"email\":\"{}\",\
+         \"priority\":\"{}\",\"printer_id\":{},\"start\":\"{}\",\"end\":\"{}\",\
+         \"duration_minutes\":{},\"confirmed\":{},\"result\":{},\"piece_status\":\"{}\",\"gcode_source\":\"{}\"}}",
+        entry.id,
+        entry.print_request_id,
+        entry.piece_number,
+        json_escape(&entry.code()),
+        entry.file_number,
+        json_escape(&entry.file_name),
+        json_escape(&entry.requester),
+        json_escape(&entry.email),
+        json_escape(entry.priority()),
+        entry.printer_id,
+        json_escape(&entry.start),
+        json_escape(&entry.end),
+        entry.duration_minutes(),
+        entry.confirmed,
+        result,
+        entry.piece_status.as_str(),
+        json_escape(&entry.gcode_source),
+    )
+}
+
+/// Serializa una lista de items al formato JSON de la API.
+fn list_to_json<T>(items: &[T], to_json: fn(&T) -> String) -> String {
+    let items: Vec<String> = items.iter().map(to_json).collect();
+    format!("[{}]", items.join(","))
+}
 
 pub fn is_agenda_path(path: &str) -> bool {
     path.starts_with("/api/v1/printers") || path.starts_with("/api/v1/agenda")
@@ -51,7 +110,7 @@ pub fn handle_agenda_request(
         ("GET", ["agenda"]) => {
             let (from, to) = date_range(&parse_form(&request.query))?;
             let entries = agenda_service::agenda(database, &from, &to, email_notifier)?;
-            Ok(json_response(200, &list_to_json(&entries, AgendaEntry::to_json)))
+            Ok(json_response(200, &list_to_json(&entries, agenda_entry_to_json)))
         }
         ("PATCH", ["agenda", id]) => {
             let id = parse_id(id)?;
@@ -143,7 +202,7 @@ fn date_range(query: &HashMap<String, String>) -> Result<(String, String), Appli
 }
 
 fn entry_response(database: &Database, id: i64) -> Result<String, ApplicationError> {
-    Ok(json_response(200, &agenda_service::entry(database, id)?.to_json()))
+    Ok(json_response(200, &agenda_entry_to_json(&agenda_service::entry(database, id)?)))
 }
 
 fn parse_id(text: &str) -> Result<i64, ApplicationError> {
@@ -172,6 +231,7 @@ mod tests {
     use crate::db::test_support::{test_database, unknown_parameters};
     use crate::models::print_request::{NewPrintFile, NewPrintRequest};
     use crate::models::print_file::FileKey;
+    use crate::models::status::PieceStatus;
 
     fn send(database: &Database, method: &str, path: &str, body: &str) -> String {
         let raw = format!("{method} {path} HTTP/1.1\r\nHost: test\r\n\r\n{body}");
@@ -220,6 +280,8 @@ mod tests {
             .find(|request| request.id == id)
             .unwrap()
             .status
+            .as_str()
+            .to_string()
     }
 
     fn notifications(database: &Database, id: i64) -> Vec<String> {
@@ -337,7 +399,7 @@ mod tests {
         // Antes de la hora no arranca nada.
         let before = parse_agenda_date_time("2030-01-07T12:59").unwrap();
         assert!(agenda_operations::start_due_entries(&database, before).unwrap().is_empty());
-        assert_eq!(piece_status(first), "programada");
+        assert_eq!(piece_status(first), PieceStatus::Programada);
 
         // A las 16:00 ya vencieron las dos, pero la impresora es una sola: arranca la primera.
         let late = parse_agenda_date_time("2030-01-07T16:00").unwrap();
@@ -352,7 +414,7 @@ mod tests {
         // Cuando la primera termina, la segunda arranca sola en la próxima revisión.
         send(&database, "POST", &format!("/api/v1/agenda/{first}/finish"), "");
         assert!(agenda_operations::start_due_entries(&database, late).unwrap().is_empty()); // sin mail nuevo
-        assert_eq!(piece_status(second), "en_ejecucion");
+        assert_eq!(piece_status(second), PieceStatus::EnEjecucion);
         assert_eq!(notifications(&database, id), vec!["recibida", "inicio"]);
     }
 
@@ -457,5 +519,24 @@ mod tests {
             ("2026-11-09T00:00".to_string(), "2026-11-16T00:00".to_string())
         );
         assert!(date_range(&query(&[("from", "9/11/2026")])).is_err());
+    }
+
+    #[test]
+    fn printers_json_escapes_names() {
+        let printer = Printer::with_details(3, "Prusa \"MK4\"".to_string(), Some(100));
+        assert_eq!(
+            printers_json(&[printer]),
+            r#"[{"id":3,"name":"Prusa \"MK4\"","status":"available","max_capacity_mm3":100}]"#
+        );
+    }
+
+    #[test]
+    fn printers_json_shows_busy_status() {
+        let mut printer = Printer::with_details(1, "Prusa".to_string(), None);
+        printer.status = PrinterStatus::Busy;
+        assert_eq!(
+            printers_json(&[printer]),
+            r#"[{"id":1,"name":"Prusa","status":"busy","max_capacity_mm3":null}]"#
+        );
     }
 }

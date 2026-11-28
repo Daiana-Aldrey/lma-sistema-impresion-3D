@@ -142,6 +142,7 @@ mod tests {
     use crate::service::{agenda_operations, print_requests_service};
     use std::sync::mpsc::channel;
 
+    use crate::models::status::SlicingStatus;
     use crate::slicer::gcode_info::read_gcode;
 
     use crate::api::router::test_support::{
@@ -481,7 +482,7 @@ mod tests {
 
         let (_, files, pieces) = &database.list_print_requests_with_files().unwrap()[0];
         assert_eq!(files.len(), 1);
-        assert_eq!(files[0].slicing_status, "error");
+        assert_eq!(files[0].slicing_status, SlicingStatus::Error);
         assert!(files[0].slicing_error.is_some());
         assert!(pieces.is_empty());
     }

@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use crate::config::AuthConfig;
 use crate::db::Database;
 use crate::models::agenda::EmailSenderMode;
-use crate::models::user::{NewOperator, OperatorChanges};
+use crate::models::user::{NewOperator, OperatorChanges, User};
 use crate::server::http::{Request, json_response, parse_form, with_header};
 use crate::utils::json::json_escape;
 use super::session::{
@@ -29,6 +29,27 @@ fn form_value<'a>(
         .ok_or_else(|| ApplicationError::BadRequest(format!("falta el campo '{}'", name)))
 }
 
+/// Serializa un `User` al formato JSON de la API.
+/// Esta lógica vivía antes en `src/models/user.rs` (`User::to_json`) y se movió
+/// a la capa de transporte para no acoplar el dominio al formato de salida.
+fn user_to_json(user: &User) -> String {
+    let username = match &user.username {
+        Some(username) => format!("\"{}\"", json_escape(username)),
+        None => "null".to_string(),
+    };
+    format!(
+        "{{\"id\":{},\"username\":{},\"email\":\"{}\",\"first_name\":\"{}\",\"last_name\":\"{}\",\"role\":\"{}\",\"active\":{},\"created_at\":\"{}\"}}",
+        user.id,
+        username,
+        json_escape(&user.email),
+        json_escape(&user.first_name),
+        json_escape(&user.last_name),
+        user.role.as_str(),
+        user.active,
+        json_escape(&user.created_at),
+    )
+}
+
 pub(super) fn handle_login(
     request: &Request,
     database: &Database,
@@ -43,7 +64,7 @@ pub(super) fn handle_login(
     )?;
     // El token viaja solo en la cookie: el JavaScript de la página nunca lo ve.
     Ok(with_header(
-        json_response(200, &format!("{{\"user\":{}}}", user.to_json())),
+        json_response(200, &format!("{{\"user\":{}}}", user_to_json(&user))),
         &session_cookie_header(&token, auth_config.session_hours),
     ))
 }
@@ -65,7 +86,7 @@ pub(super) fn current_user(
     database: &Database,
 ) -> Result<String, ApplicationError> {
     let user = authenticate(request, database)?;
-    Ok(json_response(200, &user.to_json()))
+    Ok(json_response(200, &user_to_json(&user)))
 }
 
 pub(super) fn update_own_password(
@@ -94,7 +115,7 @@ pub(super) fn list_operators(
     authorize(request, database, SUPERADMIN)?;
     let operators: Vec<String> = auth_service::list_operators(database)?
         .iter()
-        .map(|operator| operator.to_json())
+        .map(user_to_json)
         .collect();
     Ok(json_response(200, &format!("[{}]", operators.join(","))))
 }
@@ -106,7 +127,7 @@ pub(super) fn create_operator(
     authorize(request, database, SUPERADMIN)?;
     let operator = NewOperator::from_form(&body_form(request))?;
     let created = auth_service::create_operator(database, &operator)?;
-    Ok(json_response(201, &created.to_json()))
+    Ok(json_response(201, &user_to_json(&created)))
 }
 
 pub(super) fn update_operator(
@@ -117,7 +138,7 @@ pub(super) fn update_operator(
     let id = operator_id_from_path(&request.path, "")?;
     let changes = OperatorChanges::from_form(&body_form(request))?;
     let updated = auth_service::update_operator(database, id, &changes)?;
-    Ok(json_response(200, &updated.to_json()))
+    Ok(json_response(200, &user_to_json(&updated)))
 }
 
 pub(super) fn set_operator_active(
@@ -137,7 +158,7 @@ pub(super) fn set_operator_active(
     };
 
     let updated = auth_service::set_operator_active(database, id, active)?;
-    Ok(json_response(200, &updated.to_json()))
+    Ok(json_response(200, &user_to_json(&updated)))
 }
 
 fn email_settings_json(mode: EmailSenderMode, global_from: &str) -> String {
@@ -196,7 +217,8 @@ mod tests {
     use crate::service::agenda_operations;
     use super::super::router::test_support::{body_text, send, session_for, status};
     use crate::db::test_support::test_database;
-    use crate::models::user::Role;
+    use super::user_to_json;
+    use crate::models::user::{Role, User};
     use crate::service::auth_service::{ensure_superadmin, hash_password};
 
     const OPERATOR_FORM: &str = "username=jperez&email=jperez%40fi.uba.ar&first_name=Juan&last_name=P%C3%A9rez&password=secreto123";
@@ -713,6 +735,24 @@ mod tests {
                 ("inicio".to_string(), Some("laura@fi.uba.ar".to_string())),
                 ("listo".to_string(), Some("laura@fi.uba.ar".to_string())),
             ]
+        );
+    }
+
+    #[test]
+    fn test_user_to_json() {
+        let user = User {
+            id: 2,
+            username: None,
+            email: "ana@fi.uba.ar".to_string(),
+            first_name: "Ana \"la\"".to_string(),
+            last_name: "Gómez".to_string(),
+            role: Role::Solicitante,
+            active: true,
+            created_at: "2026-10-31 12:00:00".to_string(),
+        };
+        assert_eq!(
+            user_to_json(&user),
+            "{\"id\":2,\"username\":null,\"email\":\"ana@fi.uba.ar\",\"first_name\":\"Ana \\\"la\\\"\",\"last_name\":\"Gómez\",\"role\":\"solicitante\",\"active\":true,\"created_at\":\"2026-10-31 12:00:00\"}"
         );
     }
 }

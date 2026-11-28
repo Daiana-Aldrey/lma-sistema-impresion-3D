@@ -4,11 +4,13 @@
 use chrono::{Datelike, Duration, NaiveDate};
 
 use crate::db::Database;
-use crate::models::print_stats::Granularity;
+use crate::models::print_stats::{grams_from_mm, Granularity};
+use crate::models::stats_report::StatsReport;
 use crate::server::http::{Request, json_response, parse_form};
 use crate::service::agenda_service::lab_now;
 use crate::service::stats_service::build_report;
 use crate::utils::error::ApplicationError;
+use crate::utils::json::json_escape;
 
 pub const STATS_PATH: &str = "/api/v1/stats";
 
@@ -68,7 +70,94 @@ pub fn get_stats(request: &Request, database: &Database) -> Result<String, Appli
     };
 
     let report = build_report(database, from, to, granularity, now)?;
-    Ok(json_response(200, &report.to_json()))
+    Ok(json_response(200, &stats_report_to_json(&report)))
+}
+
+// ── Serialización de transporte (movida desde src/models/stats_report.rs) ──
+
+fn stats_report_to_json(report: &StatsReport) -> String {
+    let jobs = &report.jobs;
+    let prints = &report.prints;
+    format!(
+        "{{\"from\":\"{}\",\"to\":\"{}\",\"group\":\"{}\",\
+         \"requests\":{{\"received\":{},\"pieces\":{},\"finished\":{},\"cancelled\":{},\"pending\":{}}},\
+         \"prints\":{{\"total\":{},\"successes\":{},\"failures\":{},\"success_rate\":{},\"reprints\":{},\
+         \"total_hours\":{},\"failed_hours\":{},\"average_minutes\":{},\"average_wait_minutes\":{},\
+         \"average_deviation_minutes\":{},\"overruns\":{}}},\
+         \"material\":{{\"filament_mm\":{},\"filament_grams\":{},\"produced_grams\":{},\
+         \"wasted_grams\":{},\"prints_without_data\":{}}},\
+         \"printers\":{},\"by_user_type\":{},\"by_material\":{},\"per_period\":{}}}",
+        report.from.format("%Y-%m-%d"),
+        report.to.format("%Y-%m-%d"),
+        report.granularity.as_str(),
+        jobs.requests_received,
+        jobs.pieces,
+        jobs.finished,
+        jobs.cancelled,
+        jobs.pending,
+        prints.total,
+        prints.successes,
+        prints.failures,
+        number(prints.success_rate),
+        prints.reprints,
+        minutes_to_hours(report.printers.iter().map(|printer| printer.used_minutes).sum()),
+        minutes_to_hours(report.printers.iter().map(|printer| printer.failed_minutes).sum()),
+        number(prints.average_minutes),
+        number(prints.average_wait_minutes),
+        number(prints.average_deviation_minutes),
+        prints.overruns,
+        prints.filament_mm,
+        grams(prints.filament_mm),
+        grams(prints.produced_mm),
+        grams(prints.wasted_mm),
+        prints.without_filament,
+        array(&report.printers, |printer| {
+            format!(
+                "{{\"id\":{},\"name\":\"{}\",\"prints\":{},\"successes\":{},\"failures\":{},\
+                 \"used_hours\":{},\"available_hours\":{},\"occupancy\":{},\"filament_mm\":{},\
+                 \"filament_grams\":{},\"produced_grams\":{},\"prints_without_data\":{}}}",
+                printer.id,
+                json_escape(&printer.name),
+                printer.prints,
+                printer.successes,
+                printer.failures,
+                minutes_to_hours(printer.used_minutes),
+                minutes_to_hours(printer.available_minutes),
+                number(printer.occupancy),
+                printer.filament_mm,
+                grams(printer.filament_mm),
+                grams(printer.produced_mm),
+                printer.without_filament,
+            )
+        }),
+        array(&report.by_user_type, |(priority, count)| {
+            format!("{{\"type\":\"{}\",\"jobs\":{}}}", priority.as_str(), count)
+        }),
+        array(&report.by_material, |(material, count)| {
+            format!("{{\"material\":\"{}\",\"jobs\":{}}}", json_escape(material), count)
+        }),
+        array(&report.per_period, |(label, count)| {
+            format!("{{\"label\":\"{}\",\"jobs\":{}}}", json_escape(label), count)
+        }),
+    )
+}
+
+fn minutes_to_hours(minutes: i64) -> f64 {
+    (minutes as f64 / 60.0 * 100.0).round() / 100.0
+}
+
+fn number(value: Option<f64>) -> String {
+    value.map_or_else(|| "null".to_string(), |number| format!("{number}"))
+}
+
+/// Gramos con un decimal: son una estimación, no tiene sentido mostrar más.
+fn grams(millimeters: f64) -> f64 {
+    (grams_from_mm(millimeters) * 10.0).round() / 10.0 + 0.0
+}
+
+fn array<T>(items: &[T], to_json: impl Fn(&T) -> String) -> String {
+    let items: Vec<String> = items.iter().map(to_json).collect();
+    format!("[{}]", items.join(","))
 }
 
 #[cfg(test)]
@@ -76,6 +165,8 @@ mod tests {
     use super::*;
     use crate::api::router::test_support::{body_text, send, session_for, status};
     use crate::db::test_support::test_database;
+    use crate::models::print_stats::{JobCounts, PrinterUsage};
+    use crate::models::scheduler::Priority;
     use crate::models::user::Role;
 
     fn day(year: i32, month: u32, day: u32) -> NaiveDate {
@@ -143,5 +234,50 @@ mod tests {
 
             assert_eq!(status(&response), 400, "query: {query}");
         }
+    }
+
+    fn report() -> StatsReport {
+        StatsReport {
+            from: NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(),
+            to: NaiveDate::from_ymd_opt(2026, 11, 30).unwrap(),
+            granularity: Granularity::Week,
+            jobs: JobCounts { requests_received: 5, pieces: 7, finished: 4, cancelled: 1, pending: 2 },
+            prints: crate::models::print_stats::summarize(&[]),
+            printers: vec![PrinterUsage {
+                id: 1,
+                name: "Impresora \"1\"".to_string(),
+                prints: 3,
+                successes: 2,
+                failures: 1,
+                used_minutes: 150,
+                failed_minutes: 30,
+                available_minutes: 600,
+                occupancy: Some(0.25),
+                filament_mm: 335_000.0,
+                produced_mm: 0.0,
+                without_filament: 1,
+            }],
+            by_user_type: vec![(Priority::Fiuba, 3)],
+            by_material: vec![("PLA".to_string(), 3)],
+            per_period: vec![("2026-W47".to_string(), 3)],
+        }
+    }
+
+    #[test]
+    fn the_json_has_every_section() {
+        let json = stats_report_to_json(&report());
+
+        assert!(json.starts_with("{\"from\":\"2026-11-01\",\"to\":\"2026-11-30\",\"group\":\"week\","));
+        assert!(json.contains("\"requests\":{\"received\":5,\"pieces\":7,\"finished\":4,\"cancelled\":1,\"pending\":2}"));
+        assert!(json.contains("\"success_rate\":null"));
+        assert!(json.contains("\"total_hours\":2.5,\"failed_hours\":0.5,"), "{json}");
+        assert!(json.contains(
+            "\"printers\":[{\"id\":1,\"name\":\"Impresora \\\"1\\\"\",\"prints\":3,\"successes\":2,\"failures\":1,\
+             \"used_hours\":2.5,\"available_hours\":10,\"occupancy\":0.25,\"filament_mm\":335000,\
+             \"filament_grams\":999.2,"
+        ), "{json}");
+        assert!(json.contains("\"by_user_type\":[{\"type\":\"fiuba\",\"jobs\":3}]"));
+        assert!(json.contains("\"by_material\":[{\"material\":\"PLA\",\"jobs\":3}]"));
+        assert!(json.ends_with("\"per_period\":[{\"label\":\"2026-W47\",\"jobs\":3}]}"));
     }
 }

@@ -1,15 +1,155 @@
 use std::sync::mpsc::Sender;
 
 use crate::db::Database;
-use crate::models::print_request::{ NewPrintRequest, UpdatedParameters, print_requests_to_json};
+use crate::models::print_request::{
+    NewPrintRequest, PrintParameters, Piece, PrintRequest, PrintRequestDetail, UpdatedParameters,
+};
+use crate::models::print_file::{FileKey, StlFile};
 use crate::server::http::{Request, json_response, parse_form};
 use crate::server::multipart::parse_multipart;
 use crate::service::{agenda_service, print_requests_service};
 use crate::service::email_service::EmailNotifier;
-use crate::models::print_file::FileKey;
 use crate::utils::error::ApplicationError;
+use crate::utils::json::json_escape;
 
 pub(super) const PRINT_REQUEST_PREFIX: &str = "/api/v1/print-requests/";
+
+// ── Serialización de transporte (movida desde src/models/print_request.rs) ──
+
+/// Serializa los parámetros de impresión al formato JSON inline de la API.
+fn print_parameters_json_fields(params: &PrintParameters) -> String {
+    format!(
+        "\"material\":{},\"layer_height\":{},\"infill_percent\":{},\"infill_pattern\":{},\
+         \"supports\":{},\"orientation\":{},\"quality\":{},\"params_unknown\":{}",
+        json_opt_string(&params.material),
+        json_opt_number(params.layer_height),
+        json_opt_int(params.infill_percent),
+        json_opt_string(&params.infill_pattern),
+        json_opt_bool(params.supports),
+        json_opt_string(&params.orientation),
+        json_opt_string(&params.quality),
+        params.params_unknown,
+    )
+}
+
+/// Serializa los parámetros actualizados por el laboratorio al formato JSON inline de la API.
+pub(super) fn updated_parameters_to_json(updated: &UpdatedParameters) -> String {
+    format!(
+        "{{\"material\":{},\"layer_height\":{},\"infill_percent\":{},\"infill_pattern\":{},\
+         \"supports\":{},\"orientation\":{},\"quality\":{}}}",
+        json_opt_string(&updated.material),
+        json_opt_number(updated.layer_height),
+        json_opt_int(updated.infill_percent),
+        json_opt_string(&updated.infill_pattern),
+        json_opt_bool(updated.supports),
+        json_opt_string(&updated.orientation),
+        json_opt_string(&updated.quality),
+    )
+}
+
+/// Serializa los campos planos de una solicitud de impresión al formato JSON inline de la API.
+fn print_request_json_fields(request: &PrintRequest) -> String {
+    format!(
+        "\"id\":{},\"name\":\"{}\",\"email\":\"{}\",\"description\":\"{}\",\"created_at\":\"{}\",\"status\":\"{}\",{},\"updated\":{}",
+        request.id,
+        json_escape(&request.name),
+        json_escape(&request.email),
+        json_escape(&request.description),
+        json_escape(&request.created_at),
+        request.status.as_str(),
+        print_parameters_json_fields(&request.parameters),
+        updated_parameters_to_json(&request.updated_parameters),
+    )
+}
+
+/// Serializa una pieza individual al formato JSON inline de la API.
+fn piece_to_json(piece: &Piece, ticket: &str) -> String {
+    format!(
+        "{{\"piece_number\":{},\"code\":\"{}\",\"file_number\":{},\"status\":\"{}\"}}",
+        piece.piece_number,
+        piece.code(ticket),
+        piece.file_number,
+        piece.status.as_str(),
+    )
+}
+
+/// Serializa un archivo STL al formato JSON inline de la API.
+/// Movido desde `src/models/print_file.rs` (`StlFile::to_json`).
+fn stl_file_to_json(file: &StlFile) -> String {
+    let slicing_error = match &file.slicing_error {
+        Some(message) => format!("\"{}\"", json_escape(message)),
+        None => "null".to_string(),
+    };
+    let estimated_minutes = file
+        .estimated_minutes
+        .map_or_else(|| "null".to_string(), |minutes| format!("{minutes:.0}"));
+    format!(
+        "{{\"file_number\":{},\"file_name\":\"{}\",\"size_bytes\":{},\"created_at\":\"{}\",\"slicing_status\":\"{}\",\"slicing_error\":{},\"gcode_origin\":\"{}\",\"estimated_minutes\":{}}}",
+        file.file_number,
+        json_escape(&file.file_name),
+        file.size_bytes,
+        json_escape(&file.created_at),
+        file.slicing_status.as_str(),
+        slicing_error,
+        file.gcode_origin.as_str(),
+        estimated_minutes,
+    )
+}
+
+/// Serializa una solicitud con sus archivos y piezas al formato JSON de la API.
+pub(super) fn print_request_to_json_with_files(
+    request: &PrintRequest,
+    files: &[StlFile],
+    pieces: &[Piece],
+) -> String {
+    let ticket = request.ticket();
+    let files: Vec<String> = files.iter().map(stl_file_to_json).collect();
+    let pieces: Vec<String> = pieces.iter().map(|piece| piece_to_json(piece, &ticket)).collect();
+    format!(
+        "{{{},\"ticket\":\"{}\",\"files\":[{}],\"pieces\":[{}]}}",
+        print_request_json_fields(request),
+        ticket,
+        files.join(","),
+        pieces.join(","),
+    )
+}
+
+/// Serializa una lista de (solicitud, archivos, piezas) al formato JSON de la API.
+pub(super) fn print_requests_to_json(items: &[PrintRequestDetail]) -> String {
+    let items: Vec<String> = items
+        .iter()
+        .map(|(request, files, pieces)| print_request_to_json_with_files(request, files, pieces))
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
+fn json_opt_string(value: &Option<String>) -> String {
+    match value {
+        Some(text) => format!("\"{}\"", json_escape(text)),
+        None => "null".to_string(),
+    }
+}
+
+fn json_opt_number(value: Option<f64>) -> String {
+    match value {
+        Some(number) => format!("{}", number),
+        None => "null".to_string(),
+    }
+}
+
+fn json_opt_int(value: Option<i64>) -> String {
+    match value {
+        Some(number) => number.to_string(),
+        None => "null".to_string(),
+    }
+}
+
+fn json_opt_bool(value: Option<bool>) -> String {
+    match value {
+        Some(flag) => flag.to_string(),
+        None => "null".to_string(),
+    }
+}
 
 /// Crea la solicitud sin archivos para obtener su `id` antes de subir los STL por chunks.
 pub(super) fn create_print_requests(
@@ -22,7 +162,7 @@ pub(super) fn create_print_requests(
     let form = parse_form(text);
     let new_request = NewPrintRequest::from_form(&form)?;
     let created = print_requests_service::create_request(database, email_notifier, &new_request)?;
-    Ok(json_response(201, &created.to_json_with_files(&[], &[])))
+    Ok(json_response(201, &print_request_to_json_with_files(&created, &[], &[])))
 }
 pub(super) fn list_print_requests(database: &Database) -> Result<String, ApplicationError> {
     let items = print_requests_service::list_requests(database)?;
@@ -52,7 +192,7 @@ pub(super) fn update_print_parameters(
     let form = parse_form(std::str::from_utf8(&request.body).unwrap_or(""));
     let updated = UpdatedParameters::from_form(&form)?;
     print_requests_service::update_parameters(database, slicer_queue, id, &updated)?;
-    Ok(json_response(200, &format!("{{\"updated\":{}}}", updated.to_json())))
+    Ok(json_response(200, &format!("{{\"updated\":{}}}", updated_parameters_to_json(&updated))))
 }
 
 /// Lee "/api/v1/print-requests/{id}{sufijo}".
@@ -119,6 +259,7 @@ mod tests {
     use super::*;
     use crate::api::router::test_support::{body_text, send, send_bytes, session_for, status};
     use crate::db::test_support::{create_test_request, test_database};
+    use crate::models::status::{GcodeOrigin, PieceStatus, PrintRequestStatus, SlicingStatus};
     use crate::models::user::Role;
     use crate::server::multipart::test_support::multipart_body;
 
@@ -217,7 +358,10 @@ mod tests {
 
         assert_eq!(status(&send(&database, "POST", &approve, Some(&token), "")), 200);
         assert_eq!(status(&send(&database, "POST", &approve, Some(&token), "")), 409);
-        assert_eq!(database.list_print_requests().unwrap()[0].status, "aprobada");
+        assert_eq!(
+            database.list_print_requests().unwrap()[0].status,
+            PrintRequestStatus::Aprobada
+        );
 
         let wrong = upload(&database, &gcode_path, Some(&token), "pieza.3mf", b"G28");
         assert_eq!(status(&wrong), 400);
@@ -275,5 +419,85 @@ mod tests {
         );
         assert_eq!(status(&response), 404);
         assert!(database.get_file(file_key(id, 1)).unwrap().is_none());
+    }
+
+    #[test]
+    fn test_print_request_to_json_escapes_text() {
+        let print_request = PrintRequest {
+            id: 1,
+            name: "Ana \"la\" ingeniera".to_string(),
+            email: "ana@fi.uba.ar".to_string(),
+            description: "línea 1\nlínea 2".to_string(),
+            created_at: "2026-10-11 12:00:00".to_string(),
+            status: PrintRequestStatus::Pendiente,
+            parameters: PrintParameters {
+                material: Some("PLA".to_string()),
+                layer_height: Some(0.2),
+                infill_percent: Some(20),
+                infill_pattern: None,
+                supports: Some(true),
+                orientation: None,
+                quality: None,
+                params_unknown: true,
+            },
+            updated_parameters: UpdatedParameters {
+                material: Some("PETG".to_string()),
+                ..UpdatedParameters::default()
+            },
+        };
+        assert_eq!(
+            print_request_to_json_with_files(&print_request, &[], &[]),
+            "{\"id\":1,\"name\":\"Ana \\\"la\\\" ingeniera\",\"email\":\"ana@fi.uba.ar\",\"description\":\"línea 1\\nlínea 2\",\"created_at\":\"2026-10-11 12:00:00\",\"status\":\"pendiente\",\"material\":\"PLA\",\"layer_height\":0.2,\"infill_percent\":20,\"infill_pattern\":null,\"supports\":true,\"orientation\":null,\"quality\":null,\"params_unknown\":true,\"updated\":{\"material\":\"PETG\",\"layer_height\":null,\"infill_percent\":null,\"infill_pattern\":null,\"supports\":null,\"orientation\":null,\"quality\":null},\"ticket\":\"LMA-2026-10-00001\",\"files\":[],\"pieces\":[]}"
+        );
+    }
+
+    #[test]
+    fn test_ticket_and_piece_codes() {
+        let request = PrintRequest {
+            id: 42,
+            name: "Ana".to_string(),
+            email: "ana@fi.uba.ar".to_string(),
+            description: "Avión".to_string(),
+            created_at: "2026-11-09 15:30:00".to_string(),
+            status: PrintRequestStatus::Pendiente,
+            parameters: crate::db::test_support::unknown_parameters(),
+            updated_parameters: UpdatedParameters::default(),
+        };
+        let piece = Piece {
+            piece_number: 3,
+            file_number: 2,
+            status: PieceStatus::Pendiente,
+        };
+        assert_eq!(request.ticket(), "LMA-2026-11-00042");
+        assert_eq!(piece.code(&request.ticket()), "LMA-2026-11-00042-03");
+        assert!(
+            print_request_to_json_with_files(&request, &[], &[piece])
+                .ends_with("\"pieces\":[{\"piece_number\":3,\"code\":\"LMA-2026-11-00042-03\",\"file_number\":2,\"status\":\"pendiente\"}]}")
+        );
+    }
+
+    #[test]
+    fn test_stl_file_to_json_with_and_without_error() {
+        let mut file = StlFile {
+            print_request_id: 2,
+            file_number: 1,
+            file_name: "beagle.stl".to_string(),
+            size_bytes: 10,
+            created_at: "2026-10-25 03:00:00".to_string(),
+            slicing_status: SlicingStatus::Pending,
+            slicing_error: None,
+            gcode_origin: GcodeOrigin::Auto,
+            estimated_minutes: None,
+        };
+        assert!(stl_file_to_json(&file).ends_with(
+            "\"slicing_status\":\"pending\",\"slicing_error\":null,\"gcode_origin\":\"auto\",\"estimated_minutes\":null}"
+        ));
+
+        file.slicing_status = SlicingStatus::Error;
+        file.slicing_error = Some("falló".to_string());
+        file.estimated_minutes = Some(83.6);
+        let json = stl_file_to_json(&file);
+        assert!(json.contains("\"slicing_error\":\"falló\""));
+        assert!(json.ends_with("\"estimated_minutes\":84}"));
     }
 }
