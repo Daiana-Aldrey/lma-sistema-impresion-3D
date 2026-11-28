@@ -1,4 +1,4 @@
-pub mod agenda_json;
+pub mod agenda_time;
 pub mod calendar;
 pub mod queue;
 #[allow(clippy::module_inception)]
