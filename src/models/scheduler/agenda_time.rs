@@ -2,15 +2,15 @@
 
 use chrono::{DateTime, NaiveDateTime, Utc};
 
-pub const AGENDA_DATE_TIME_FORMAT: &str = "%Y-%m-%dT%H:%M";
+pub(crate) const AGENDA_DATE_TIME_FORMAT: &str = "%Y-%m-%dT%H:%M";
 
-pub fn parse_agenda_date_time(text: &str) -> Option<DateTime<Utc>> {
+pub(crate) fn parse_agenda_date_time(text: &str) -> Option<DateTime<Utc>> {
     NaiveDateTime::parse_from_str(text.trim(), AGENDA_DATE_TIME_FORMAT)
         .ok()
         .map(|date_time| date_time.and_utc())
 }
 
-pub fn format_agenda_date_time(date_time: DateTime<Utc>) -> String {
+pub(crate) fn format_agenda_date_time(date_time: DateTime<Utc>) -> String {
     date_time.format(AGENDA_DATE_TIME_FORMAT).to_string()
 }
 

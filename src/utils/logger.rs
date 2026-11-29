@@ -3,7 +3,7 @@ use std::sync::OnceLock;
 
 /// El orden de las variantes importa: `Ord` las compara así para filtrar por nivel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum LogLevel {
+pub(crate) enum LogLevel {
     Info,
     Warn,
     Error,
@@ -21,17 +21,17 @@ impl LogLevel {
 
 static LOGGER_INSTANCE: OnceLock<Logger> = OnceLock::new();
 
-pub struct Logger {
+pub(crate) struct Logger {
     level: LogLevel,
 }
 
 impl Logger {
-    pub fn init(level: LogLevel) {
+    pub(crate) fn init(level: LogLevel) {
         let logger = Logger { level };
         let _ = LOGGER_INSTANCE.set(logger);
     }
 
-    pub fn log(level: LogLevel, message: &str) {
+    pub(crate) fn log(level: LogLevel, message: &str) {
         if let Some(logger) = LOGGER_INSTANCE.get() {
             if level < logger.level {
                 return;
@@ -53,10 +53,10 @@ impl Logger {
     }
 }
 
-pub fn log_info(message: &str) {
+pub(crate) fn log_info(message: &str) {
     Logger::log(LogLevel::Info, message);
 }
 
-pub fn log_error(message: &str) {
+pub(crate) fn log_error(message: &str) {
     Logger::log(LogLevel::Error, message);
 }

@@ -1,7 +1,7 @@
 use std::fmt;
 
 #[derive(Debug)]
-pub enum ApplicationError {
+pub(crate) enum ApplicationError {
     NotFound(String),
     InternalServerError(String),
     BadRequest(String),

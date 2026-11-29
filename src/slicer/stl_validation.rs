@@ -17,18 +17,18 @@ const BYTES_PER_TRIANGLE: u64 = 50;
 
 /// Metadatos sobre un archivo de modelo validado. Las medidas están en mm, redondeadas a 2 decimales.
 #[derive(Debug, Clone, PartialEq)]
-pub struct StlMetadata {
-    pub name: String,
-    pub format: ModelFormat,
-    pub file_size_bytes: usize,
-    pub width: f64,
-    pub depth: f64,
-    pub height: f64,
+pub(crate) struct StlMetadata {
+    pub(crate) name: String,
+    pub(crate) format: ModelFormat,
+    pub(crate) file_size_bytes: usize,
+    pub(crate) width: f64,
+    pub(crate) depth: f64,
+    pub(crate) height: f64,
 }
 
 /// Enum para los errores de validación del modelo.
 #[derive(Debug, PartialEq)]
-pub enum StlError {
+pub(crate) enum StlError {
     InvalidName,
     IncorrectExtension,
     EmptyFile,
@@ -90,7 +90,7 @@ impl Bounds {
 
 /// Validación profunda de un archivo STL u OBJ, devolviendo sus metadatos o el motivo por el que fue rechazado.
 /// El tamaño se verifica primero, antes de leer el contenido.
-pub fn validate_stl(
+pub(crate) fn validate_stl(
     file_name: &str,
     bytes: &[u8],
     max_size: usize,
@@ -276,7 +276,7 @@ fn obj_bounds(bytes: &[u8]) -> Result<Bounds, StlError> {
     Ok(bounds)
 }
 
-pub fn check_model(file_name: &str, bytes: &[u8]) -> Result<(), ApplicationError> {
+pub(crate) fn check_model(file_name: &str, bytes: &[u8]) -> Result<(), ApplicationError> {
     validate_stl(file_name, bytes, MAX_STL_BYTES)
         .map(|_| ())
         .map_err(|error| ApplicationError::BadRequest(error.to_string()))

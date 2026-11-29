@@ -9,7 +9,7 @@ use crate::utils::error::ApplicationError;
 use crate::utils::logger::{log_error, log_info};
 
 /// Crea la solicitud sin archivos, para tener su `id` antes de subir los modelos por chunks.
-pub fn create_request(
+pub(crate) fn create_request(
     database: &Database,
     email_notifier: &EmailNotifier,
     new_request: &NewPrintRequest,
@@ -25,7 +25,7 @@ pub fn create_request(
 }
 
 /// Guarda la solicitud junto con el mail de "recibida" para el solicitante.
-pub fn register_request(database: &Database, new_request: &NewPrintRequest) -> Result<PrintRequest, ApplicationError> {
+pub(crate) fn register_request(database: &Database, new_request: &NewPrintRequest) -> Result<PrintRequest, ApplicationError> {
     let mut transaction = database.begin()?;
     let created = transaction.insert_request(new_request)?;
     let ticket = created.ticket();
@@ -45,12 +45,12 @@ pub fn register_request(database: &Database, new_request: &NewPrintRequest) -> R
     Ok(created)
 }
 
-pub fn list_requests(database: &Database) -> Result<Vec<PrintRequestDetail>, ApplicationError> {
+pub(crate) fn list_requests(database: &Database) -> Result<Vec<PrintRequestDetail>, ApplicationError> {
     database.list_print_requests_with_files()
 }
 
 /// Si cambia algo que usa el slicer, los G-code automáticos se vuelven a generar.
-pub fn update_parameters(
+pub(crate) fn update_parameters(
     database: &Database,
     slicer_queue: &Sender<FileKey>,
     print_request_id: i64,
@@ -69,7 +69,7 @@ pub fn update_parameters(
 /// ajuste); los del solicitante no se tocan. Se puede hasta que alguna pieza empieza a
 /// imprimirse. Si cambió algo que usa el slicer, los G-code automáticos quedan viejos y se
 /// devuelven para volver a laminarlos.
-pub fn save_parameters(
+pub(crate) fn save_parameters(
     database: &Database,
     print_request_id: i64,
     updated: &UpdatedParameters,

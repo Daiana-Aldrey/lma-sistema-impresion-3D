@@ -10,7 +10,7 @@ use crate::slicer::gcode_info::read_gcode;
 use crate::slicer::slicer::slice;
 use crate::utils::{log_error, log_info};
 
-pub fn start_worker(config: SlicerConfig, database: Arc<Database>) -> Sender<FileKey> {
+pub(crate) fn start_worker(config: SlicerConfig, database: Arc<Database>) -> Sender<FileKey> {
     let (sender, receiver) = mpsc::channel::<FileKey>();
 
     thread::spawn(move || {
@@ -24,7 +24,7 @@ pub fn start_worker(config: SlicerConfig, database: Arc<Database>) -> Sender<Fil
 
 /// Lamina con los parámetros vigentes al momento de procesar el archivo: si el operador
 /// los cambió mientras esperaba en la cola, ya se usan los nuevos.
-pub fn process_file(config: &SlicerConfig, database: &Database, file: FileKey) {
+pub(crate) fn process_file(config: &SlicerConfig, database: &Database, file: FileKey) {
     let model_and_parameters = database.model_location(file).and_then(|model_path| {
         let parameters = database.get_slicing_parameters(file.print_request_id)?;
         Ok(model_path.zip(parameters))

@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TimeRange {
+pub(crate) enum TimeRange {
     Absolute {
         start: DateTime<Utc>,
         end: DateTime<Utc>,
@@ -9,7 +9,7 @@ pub enum TimeRange {
 }
 
 impl TimeRange {
-    pub fn overlaps(&self, other: &Self) -> bool {
+    pub(crate) fn overlaps(&self, other: &Self) -> bool {
         match (self, other) {
             (
                 TimeRange::Absolute { start: s1, end: e1 },

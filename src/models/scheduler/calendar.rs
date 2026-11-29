@@ -8,20 +8,20 @@ const ROUNDING_MINUTES: i64 = 5;
 
 /// Cuándo hay alguien en el laboratorio para arrancar una impresión.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LabHours {
+pub(crate) struct LabHours {
     /// De lunes (0) a domingo (6): (apertura, cierre), o `None` si ese día está cerrado.
-    pub days: [Option<(NaiveTime, NaiveTime)>; 7],
+    pub(crate) days: [Option<(NaiveTime, NaiveTime)>; 7],
     /// La última sugerencia del día arranca estos minutos antes del cierre.
-    pub last_start_minutes: i64,
+    pub(crate) last_start_minutes: i64,
 }
 
 impl LabHours {
     /// El horario del laboratorio (`LAB_HOURS` en model_constants.rs).
-    pub fn standard() -> Self {
+    pub(crate) fn standard() -> Self {
         Self::from_hours(&LAB_HOURS, LAST_SUGGESTED_START_MINUTES)
     }
 
-    pub fn from_hours(hours: &[Option<(u32, u32)>; 7], last_start_minutes: i64) -> Self {
+    pub(crate) fn from_hours(hours: &[Option<(u32, u32)>; 7], last_start_minutes: i64) -> Self {
         let time = |hour: u32| NaiveTime::from_hms_opt(hour.min(23), 0, 0).unwrap_or(NaiveTime::MIN);
         Self {
             days: hours.map(|day| day.map(|(opening, closing)| (time(opening), time(closing)))),
@@ -45,7 +45,7 @@ impl LabHours {
 
     /// Si un operador puede arrancar una impresión a esa hora: dentro del horario del
     /// laboratorio, cierre incluido (a mano se puede poner a imprimir hasta las 22).
-    pub fn allows_start(&self, start: DateTime<Utc>) -> bool {
+    pub(crate) fn allows_start(&self, start: DateTime<Utc>) -> bool {
         self.open_hours(start.date_naive())
             .is_some_and(|(opening, closing)| opening <= start && start <= closing)
     }
@@ -54,7 +54,7 @@ impl LabHours {
 // Busca el primer turno libre desde `current_time`, según el horario del laboratorio de
 // cada día. La impresión puede terminar después del cierre (lo que se limita es la hora de
 // arranque) y los horarios se redondean a múltiplos de 5 minutos.
-pub fn find_available_slot(
+pub(crate) fn find_available_slot(
     current_time: DateTime<Utc>,
     duration_minutes: u32,
     hours: &LabHours,

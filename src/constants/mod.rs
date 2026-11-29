@@ -1,1 +1,1 @@
-pub mod model_constants;
+pub(crate) mod model_constants;

@@ -66,7 +66,7 @@ fn unique_violation_to_conflict(error: sqlx::Error) -> ApplicationError {
 }
 
 impl Database {
-    pub fn create_user(
+    pub(crate) fn create_user(
         &self,
         user: &NewOperator,
         role: Role,
@@ -92,7 +92,7 @@ impl Database {
         row_to_user(row)
     }
 
-    pub fn find_user_for_login(
+    pub(crate) fn find_user_for_login(
         &self,
         login: &str,
     ) -> Result<Option<(User, String)>, ApplicationError> {
@@ -117,7 +117,7 @@ impl Database {
         }
     }
 
-    pub fn superadmin_exists(&self) -> Result<bool, ApplicationError> {
+    pub(crate) fn superadmin_exists(&self) -> Result<bool, ApplicationError> {
         let (count,): (i64,) = self.runtime.block_on(
             sqlx::query_as("SELECT COUNT(*) FROM users WHERE role = 'superadmin'")
                 .fetch_one(&self.pool),
@@ -125,7 +125,7 @@ impl Database {
         Ok(count > 0)
     }
 
-    pub fn list_operators(&self) -> Result<Vec<User>, ApplicationError> {
+    pub(crate) fn list_operators(&self) -> Result<Vec<User>, ApplicationError> {
         let rows: Vec<UserRow> = self.runtime.block_on(
             sqlx::query_as(
                 "SELECT id, username, email, first_name, last_name, role, active, created_at \
@@ -136,7 +136,7 @@ impl Database {
         rows_to_users(rows)
     }
 
-    pub fn update_operator(
+    pub(crate) fn update_operator(
         &self,
         id: i64,
         changes: &OperatorChanges,
@@ -180,7 +180,7 @@ impl Database {
         row.map(row_to_user).transpose()
     }
 
-    pub fn set_operator_active(
+    pub(crate) fn set_operator_active(
         &self,
         id: i64,
         active: bool,
@@ -210,7 +210,7 @@ impl Database {
         row.map(row_to_user).transpose()
     }
 
-    pub fn password_hash_of(&self, user_id: i64) -> Result<Option<String>, ApplicationError> {
+    pub(crate) fn password_hash_of(&self, user_id: i64) -> Result<Option<String>, ApplicationError> {
         let row: Option<(String,)> = self.runtime.block_on(
             sqlx::query_as("SELECT password_hash FROM users WHERE id = ?")
                 .bind(user_id)
@@ -219,7 +219,7 @@ impl Database {
         Ok(row.map(|(hash,)| hash))
     }
 
-    pub fn update_own_password(
+    pub(crate) fn update_own_password(
         &self,
         user_id: i64,
         password_hash: &str,
@@ -247,7 +247,7 @@ impl Database {
 
     /// Solo para los tests: pone un hash de verdad a un usuario creado con uno de mentira.
     #[cfg(test)]
-    pub fn update_password(
+    pub(crate) fn update_password(
         &self,
         user_id: i64,
         password_hash: &str,
@@ -261,7 +261,7 @@ impl Database {
         Ok(())
     }
 
-    pub fn create_session(
+    pub(crate) fn create_session(
         &self,
         token: &str,
         user_id: i64,
@@ -279,7 +279,7 @@ impl Database {
         Ok(())
     }
 
-    pub fn find_session_user(&self, token: &str) -> Result<Option<User>, ApplicationError> {
+    pub(crate) fn find_session_user(&self, token: &str) -> Result<Option<User>, ApplicationError> {
         let row: Option<UserRow> = self.runtime.block_on(
             sqlx::query_as(
                 "SELECT id, username, email, first_name, last_name, role, active, created_at \
@@ -292,7 +292,7 @@ impl Database {
         row.map(row_to_user).transpose()
     }
 
-    pub fn delete_session(&self, token: &str) -> Result<(), ApplicationError> {
+    pub(crate) fn delete_session(&self, token: &str) -> Result<(), ApplicationError> {
         self.runtime.block_on(
             sqlx::query("DELETE FROM sessions WHERE token = ?")
                 .bind(token)
@@ -301,7 +301,7 @@ impl Database {
         Ok(())
     }
 
-    pub fn delete_expired_sessions(&self) -> Result<(), ApplicationError> {
+    pub(crate) fn delete_expired_sessions(&self) -> Result<(), ApplicationError> {
         self.runtime.block_on(
             sqlx::query("DELETE FROM sessions WHERE expires_at <= datetime('now')")
                 .execute(&self.pool),

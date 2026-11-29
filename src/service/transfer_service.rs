@@ -10,12 +10,12 @@ use crate::utils::error::ApplicationError;
 use crate::utils::logger::log_error;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FileKind {
+pub(crate) enum FileKind {
     Model,
     Gcode,
 }
 
-pub fn start_upload(
+pub(crate) fn start_upload(
     database: &Database,
     transfers: &TransferRegistry,
     print_request_id: i64,
@@ -29,7 +29,7 @@ pub fn start_upload(
 
 /// Cuando llega el último segmento valida el modelo: si es válido lo encola para laminar,
 /// si no, le saca las piezas y deja el error a la vista del laboratorio.
-pub fn receive_chunk(
+pub(crate) fn receive_chunk(
     database: &Database,
     transfers: &TransferRegistry,
     slicer_queue: &Sender<FileKey>,
@@ -66,7 +66,7 @@ fn finish_upload(database: &Database, slicer_queue: &Sender<FileKey>, key: FileK
 }
 
 /// Devuelve la transferencia y el nombre con el que el navegador guarda el archivo.
-pub fn start_download(
+pub(crate) fn start_download(
     database: &Database,
     transfers: &TransferRegistry,
     key: FileKey,
@@ -93,7 +93,7 @@ pub fn start_download(
     Ok((transfers.start(Direction::Download, encoded_id, &header), download_name))
 }
 
-pub fn next_chunk(
+pub(crate) fn next_chunk(
     database: &Database,
     transfers: &TransferRegistry,
     transfer_id: &str,

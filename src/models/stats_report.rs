@@ -6,15 +6,15 @@ use crate::models::print_stats::{Granularity, JobCounts, PrintStats, PrinterUsag
 use crate::models::scheduler::Priority;
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct StatsReport {
+pub(crate) struct StatsReport {
     /// Primer y último día del período (los dos incluidos).
-    pub from: NaiveDate,
-    pub to: NaiveDate,
-    pub granularity: Granularity,
-    pub jobs: JobCounts,
-    pub prints: PrintStats,
-    pub printers: Vec<PrinterUsage>,
-    pub by_user_type: Vec<(Priority, usize)>,
-    pub by_material: Vec<(String, usize)>,
-    pub per_period: Vec<(String, usize)>,
+    pub(crate) from: NaiveDate,
+    pub(crate) to: NaiveDate,
+    pub(crate) granularity: Granularity,
+    pub(crate) jobs: JobCounts,
+    pub(crate) prints: PrintStats,
+    pub(crate) printers: Vec<PrinterUsage>,
+    pub(crate) by_user_type: Vec<(Priority, usize)>,
+    pub(crate) by_material: Vec<(String, usize)>,
+    pub(crate) per_period: Vec<(String, usize)>,
 }

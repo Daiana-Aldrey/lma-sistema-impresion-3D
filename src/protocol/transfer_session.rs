@@ -2,10 +2,10 @@ use std::time::Instant;
 
 use super::initial_header::InitialHeader;
 
-pub const FILE_SEGMENT_BYTES: usize = 64 * 1024; // 64 KB
+pub(crate) const FILE_SEGMENT_BYTES: usize = 64 * 1024; // 64 KB
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Direction {
+pub(crate) enum Direction {
     Upload,
     Download,
 }

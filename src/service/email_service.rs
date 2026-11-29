@@ -24,7 +24,7 @@ const SMTP_TIMEOUT: Duration = Duration::from_secs(15);
 
 
 #[derive(Clone)]
-pub struct EmailNotifier {
+pub(crate) struct EmailNotifier {
     sender: Option<Sender<()>>,
     global_from: String,
 }
@@ -36,25 +36,25 @@ impl Default for EmailNotifier {
 }
 
 impl EmailNotifier {
-    pub fn noop() -> Self {
+    pub(crate) fn noop() -> Self {
         Self {
             sender: None,
             global_from: LAB_EMAIL_FROM.to_string(),
         }
     }
 
-    pub fn with_global_from(global_from: impl Into<String>) -> Self {
+    pub(crate) fn with_global_from(global_from: impl Into<String>) -> Self {
         Self {
             sender: None,
             global_from: global_from.into(),
         }
     }
 
-    pub fn global_from(&self) -> &str {
+    pub(crate) fn global_from(&self) -> &str {
         &self.global_from
     }
 
-    pub fn wake(&self) {
+    pub(crate) fn wake(&self) {
         if let Some(sender) = &self.sender {
             let _ = sender.send(());
         }
@@ -65,7 +65,7 @@ impl EmailNotifier {
 /// configurado, devuelve un notificador inactivo y los correos solo quedan en la base.
 /// Si `SMTP_HOST=mock`, levanta un servidor SMTP de juguete en `127.0.0.1` que registra
 /// cada correo recibido en la consola.
-pub fn start_worker(mut config: EmailConfig, database: Arc<Database>) -> EmailNotifier {
+pub(crate) fn start_worker(mut config: EmailConfig, database: Arc<Database>) -> EmailNotifier {
     if config.smtp_host.is_none() {
         log_info(&format!(
             "Email worker disabled (SMTP_HOST not set; sender configured as {})",
@@ -140,7 +140,7 @@ pub fn start_worker(mut config: EmailConfig, database: Arc<Database>) -> EmailNo
 
 /// Intenta enviar todas las notificaciones pendientes (`sent_at IS NULL`) usando `send_fn`.
 /// Las que se envían se marcan con `sent_at`; las que fallan quedan pendientes para reintentar.
-pub fn process_pending<F>(database: &Database, mut send_fn: F)
+pub(crate) fn process_pending<F>(database: &Database, mut send_fn: F)
 where
     F: FnMut(&PendingNotification) -> Result<(), String>,
 {
@@ -484,15 +484,15 @@ fn decode_base64_utf8(input: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-pub fn list_notifications(database: &Database) -> Result<Vec<NotificationRecord>, ApplicationError> {
+pub(crate) fn list_notifications(database: &Database) -> Result<Vec<NotificationRecord>, ApplicationError> {
     database.list_notifications()
 }
 
-pub fn sender_mode(database: &Database) -> Result<EmailSenderMode, ApplicationError> {
+pub(crate) fn sender_mode(database: &Database) -> Result<EmailSenderMode, ApplicationError> {
     database.email_sender_mode()
 }
 
-pub fn set_sender_mode(database: &Database, mode: EmailSenderMode) -> Result<(), ApplicationError> {
+pub(crate) fn set_sender_mode(database: &Database, mode: EmailSenderMode) -> Result<(), ApplicationError> {
     database.set_email_sender_mode(mode)
 }
 

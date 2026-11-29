@@ -23,7 +23,7 @@ static AGENDA_LOCK: Mutex<()> = Mutex::new(());
 
 /// La hora del laboratorio. La agenda guarda horas "de reloj" (sin zona horaria), así
 /// que se usa la hora local del servidor (TZ en docker-compose.yml).
-pub fn lab_now() -> DateTime<Utc> {
+pub(crate) fn lab_now() -> DateTime<Utc> {
     Local::now().naive_local().and_utc()
 }
 
@@ -55,13 +55,13 @@ fn notify(notification: Option<Notification>, email_notifier: &EmailNotifier) {
 }
 
 /// Calcula las sugerencias pendientes (al arrancar el servidor, por ejemplo).
-pub fn refresh_suggestions(database: &Database) -> Result<(), ApplicationError> {
+pub(crate) fn refresh_suggestions(database: &Database) -> Result<(), ApplicationError> {
     locked(|| replan(database))
 }
 
 /// Los turnos del período, con las sugerencias al día y los que ya tenían que empezar
 /// arrancados.
-pub fn agenda(
+pub(crate) fn agenda(
     database: &Database,
     from: &str,
     to: &str,
@@ -81,7 +81,7 @@ pub fn agenda(
 
 /// Arranca los turnos confirmados cuya hora llegó. El servidor lo llama cada tanto
 /// (ver main.rs) para que la pieza pase a imprimiéndose aunque nadie mire la agenda.
-pub fn start_due(database: &Database, email_notifier: &EmailNotifier) -> Result<(), ApplicationError> {
+pub(crate) fn start_due(database: &Database, email_notifier: &EmailNotifier) -> Result<(), ApplicationError> {
     let notifications = locked(|| start_due_entries(database))?;
     for notification in notifications {
         notify(Some(notification), email_notifier);
@@ -93,7 +93,7 @@ fn start_due_entries(database: &Database) -> Result<Vec<Notification>, Applicati
     agenda_operations::start_due_entries(database, lab_now())
 }
 
-pub fn approve_request(
+pub(crate) fn approve_request(
     database: &Database,
     print_request_id: i64,
     approved_by_user_id: Option<i64>,
@@ -104,18 +104,18 @@ pub fn approve_request(
     })
 }
 
-pub fn upload_gcode(database: &Database, key: FileKey, gcode: &str) -> Result<(), ApplicationError> {
+pub(crate) fn upload_gcode(database: &Database, key: FileKey, gcode: &str) -> Result<(), ApplicationError> {
     locked(|| {
         agenda_operations::replace_gcode(database, key, &read_gcode(gcode))?;
         replan(database)
     })
 }
 
-pub fn confirm(database: &Database, id: i64) -> Result<(), ApplicationError> {
+pub(crate) fn confirm(database: &Database, id: i64) -> Result<(), ApplicationError> {
     locked(|| agenda_operations::confirm_entry(database, id))
 }
 
-pub fn start(
+pub(crate) fn start(
     database: &Database,
     id: i64,
     email_notifier: &EmailNotifier,
@@ -126,7 +126,7 @@ pub fn start(
 }
 
 /// Si la impresión falló, la pieza vuelve a la agenda con una sugerencia nueva.
-pub fn finish(
+pub(crate) fn finish(
     database: &Database,
     id: i64,
     succeeded: bool,
@@ -144,7 +144,7 @@ pub fn finish(
     Ok(())
 }
 
-pub fn cancel(
+pub(crate) fn cancel(
     database: &Database,
     id: i64,
     email_notifier: &EmailNotifier,
@@ -156,11 +156,11 @@ pub fn cancel(
 
 /// El mensaje con el que se rechaza mover un turno fuera del horario. El frontend lo
 /// reconoce para preguntarle al operador si igual quiere hacerlo.
-pub const OUTSIDE_LAB_HOURS: &str = "comienzo de impresión fuera de horario laboral";
+pub(crate) const OUTSIDE_LAB_HOURS: &str = "comienzo de impresión fuera de horario laboral";
 
 /// Mueve un turno. Si arranca fuera del horario del laboratorio solo se acepta cuando el
 /// operador lo pidió explícitamente (`allow_outside_hours`).
-pub fn move_entry(
+pub(crate) fn move_entry(
     database: &Database,
     id: i64,
     printer_id: i64,
@@ -173,15 +173,15 @@ pub fn move_entry(
     locked(|| agenda_operations::relocate_entry(database, id, printer_id, start))
 }
 
-pub fn printers(database: &Database) -> Result<Vec<Printer>, ApplicationError> {
+pub(crate) fn printers(database: &Database) -> Result<Vec<Printer>, ApplicationError> {
     database.list_printers()
 }
 
-pub fn entry(database: &Database, id: i64) -> Result<AgendaEntry, ApplicationError> {
+pub(crate) fn entry(database: &Database, id: i64) -> Result<AgendaEntry, ApplicationError> {
     database.get_agenda_entry(id)
 }
 
-pub fn create_printer(
+pub(crate) fn create_printer(
     database: &Database,
     name: &str,
     max_capacity_mm3: Option<i64>,
@@ -193,14 +193,14 @@ pub fn create_printer(
     })
 }
 
-pub fn set_printer_status(database: &Database, printer_id: i64, status: &str) -> Result<(), ApplicationError> {
+pub(crate) fn set_printer_status(database: &Database, printer_id: i64, status: &str) -> Result<(), ApplicationError> {
     locked(|| {
         agenda_operations::change_printer_status(database, printer_id, status)?;
         replan(database)
     })
 }
 
-pub fn deactivate_printer(database: &Database, printer_id: i64) -> Result<(), ApplicationError> {
+pub(crate) fn deactivate_printer(database: &Database, printer_id: i64) -> Result<(), ApplicationError> {
     locked(|| {
         agenda_operations::retire_printer(database, printer_id)?;
         replan(database)

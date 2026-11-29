@@ -1,15 +1,15 @@
-pub const MAX_UPLOAD_BYTES: u64 = 256 * 1024 * 1024; // 256 MB
+pub(crate) const MAX_UPLOAD_BYTES: u64 = 256 * 1024 * 1024; // 256 MB
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct InitialHeader {
-    pub name: String,
-    pub created_at: String,
-    pub total_size: u32,
-    pub session_token: String,
+pub(crate) struct InitialHeader {
+    pub(crate) name: String,
+    pub(crate) created_at: String,
+    pub(crate) total_size: u32,
+    pub(crate) session_token: String,
 }
 
 impl InitialHeader {
-    pub fn new(
+    pub(crate) fn new(
         name: String,
         created_at: String,
         total_size: u32,

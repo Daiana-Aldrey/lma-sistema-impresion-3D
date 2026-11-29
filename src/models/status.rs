@@ -6,7 +6,7 @@ use std::fmt;
 /// Valores válidos en SQLite (columna `print_requests.status`):
 /// `pendiente`, `aprobada`, `en_ejecucion`, `finalizada`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PrintRequestStatus {
+pub(crate) enum PrintRequestStatus {
     Pendiente,
     Aprobada,
     EnEjecucion,
@@ -14,7 +14,7 @@ pub enum PrintRequestStatus {
 }
 
 impl PrintRequestStatus {
-    pub fn as_str(&self) -> &'static str {
+    pub(crate) fn as_str(&self) -> &'static str {
         match self {
             PrintRequestStatus::Pendiente => "pendiente",
             PrintRequestStatus::Aprobada => "aprobada",
@@ -23,7 +23,7 @@ impl PrintRequestStatus {
         }
     }
 
-    pub fn parse(s: &str) -> Result<Self, ApplicationError> {
+    pub(crate) fn parse(s: &str) -> Result<Self, ApplicationError> {
         match s.trim() {
             "pendiente" => Ok(PrintRequestStatus::Pendiente),
             "aprobada" => Ok(PrintRequestStatus::Aprobada),
@@ -47,7 +47,7 @@ impl fmt::Display for PrintRequestStatus {
 /// Valores válidos en SQLite (columna `pieces.status`):
 /// `pendiente`, `programada`, `en_ejecucion`, `finalizada`, `cancelada`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PieceStatus {
+pub(crate) enum PieceStatus {
     Pendiente,
     Programada,
     EnEjecucion,
@@ -56,7 +56,7 @@ pub enum PieceStatus {
 }
 
 impl PieceStatus {
-    pub fn as_str(&self) -> &'static str {
+    pub(crate) fn as_str(&self) -> &'static str {
         match self {
             PieceStatus::Pendiente => "pendiente",
             PieceStatus::Programada => "programada",
@@ -66,7 +66,7 @@ impl PieceStatus {
         }
     }
 
-    pub fn parse(s: &str) -> Result<Self, ApplicationError> {
+    pub(crate) fn parse(s: &str) -> Result<Self, ApplicationError> {
         match s.trim() {
             "pendiente" => Ok(PieceStatus::Pendiente),
             "programada" => Ok(PieceStatus::Programada),
@@ -91,14 +91,14 @@ impl fmt::Display for PieceStatus {
 /// Valores válidos en SQLite (columna `print_files.slicing_status`):
 /// `pending`, `done`, `error`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SlicingStatus {
+pub(crate) enum SlicingStatus {
     Pending,
     Done,
     Error,
 }
 
 impl SlicingStatus {
-    pub fn as_str(&self) -> &'static str {
+    pub(crate) fn as_str(&self) -> &'static str {
         match self {
             SlicingStatus::Pending => "pending",
             SlicingStatus::Done => "done",
@@ -106,7 +106,7 @@ impl SlicingStatus {
         }
     }
 
-    pub fn parse(s: &str) -> Result<Self, ApplicationError> {
+    pub(crate) fn parse(s: &str) -> Result<Self, ApplicationError> {
         match s.trim() {
             "pending" => Ok(SlicingStatus::Pending),
             "done" => Ok(SlicingStatus::Done),
@@ -129,20 +129,20 @@ impl fmt::Display for SlicingStatus {
 /// Valores válidos en SQLite (columna `print_files.gcode_origin`):
 /// `auto`, `operador`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GcodeOrigin {
+pub(crate) enum GcodeOrigin {
     Auto,
     Operador,
 }
 
 impl GcodeOrigin {
-    pub fn as_str(&self) -> &'static str {
+    pub(crate) fn as_str(&self) -> &'static str {
         match self {
             GcodeOrigin::Auto => "auto",
             GcodeOrigin::Operador => "operador",
         }
     }
 
-    pub fn parse(s: &str) -> Result<Self, ApplicationError> {
+    pub(crate) fn parse(s: &str) -> Result<Self, ApplicationError> {
         match s.trim() {
             "auto" => Ok(GcodeOrigin::Auto),
             "operador" => Ok(GcodeOrigin::Operador),

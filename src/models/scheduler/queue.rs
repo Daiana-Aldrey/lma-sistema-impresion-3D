@@ -4,21 +4,21 @@ use std::collections::BinaryHeap;
 use crate::models::lma::ticket::Ticket;
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
-pub enum Priority {
+pub(crate) enum Priority {
     External,
     Uba,
     Fiuba,
 }
 
 impl Priority {
-    pub fn from_email(email: &str) -> Self {
+    pub(crate) fn from_email(email: &str) -> Self {
         match email.rsplit_once('@').map(|(_, domain)| domain) {
             Some("fi.uba.ar" | "fiuba") => Priority::Fiuba,
             Some("uba.ar") => Priority::Uba,
             _ => Priority::External,
         }
     }
-    pub fn as_str(&self) -> &'static str {
+    pub(crate) fn as_str(&self) -> &'static str {
         match self {
             Priority::External => "external",
             Priority::Uba => "uba",
@@ -28,28 +28,28 @@ impl Priority {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum JobStatus {
+pub(crate) enum JobStatus {
     Pending,
     Scheduled,
 }
 
 /// Un trabajo se identifica por su subticket: (solicitud, número de pieza).
-pub type JobId = (i64, i64);
+pub(crate) type JobId = (i64, i64);
 
 /// Una pieza a imprimir. `ticket` es la solicitud a la que pertenece.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct JobRequest {
-    pub ticket: Ticket,
-    pub piece_number: i64,
-    pub priority: Priority,
-    pub duration_minutes: u32,
-    pub required_capacity_mm3: Option<u64>,
-    pub required_material: Option<String>,
-    pub status: JobStatus,
+pub(crate) struct JobRequest {
+    pub(crate) ticket: Ticket,
+    pub(crate) piece_number: i64,
+    pub(crate) priority: Priority,
+    pub(crate) duration_minutes: u32,
+    pub(crate) required_capacity_mm3: Option<u64>,
+    pub(crate) required_material: Option<String>,
+    pub(crate) status: JobStatus,
 }
 
 impl JobRequest {
-    pub fn id(&self) -> JobId {
+    pub(crate) fn id(&self) -> JobId {
         (self.ticket.id, self.piece_number)
     }
 }
@@ -76,26 +76,26 @@ impl PartialOrd for JobRequest {
     }
 }
 
-pub struct JobQueue {
+pub(crate) struct JobQueue {
     queue: BinaryHeap<JobRequest>,
 }
 
 impl JobQueue {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             queue: BinaryHeap::new(),
         }
     }
 
-    pub fn enqueue(&mut self, job: JobRequest) {
+    pub(crate) fn enqueue(&mut self, job: JobRequest) {
         self.queue.push(job);
     }
 
-    pub fn dequeue(&mut self) -> Option<JobRequest> {
+    pub(crate) fn dequeue(&mut self) -> Option<JobRequest> {
         self.queue.pop()
     }
 
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.queue.is_empty()
     }
 }

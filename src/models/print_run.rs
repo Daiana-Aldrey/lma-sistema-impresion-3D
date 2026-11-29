@@ -10,7 +10,7 @@ use crate::utils::error::ApplicationError;
 
 const MAX_NOTES: usize = 500;
 
-pub fn validate_notes(notes: Option<&str>) -> Result<(), ApplicationError> {
+pub(crate) fn validate_notes(notes: Option<&str>) -> Result<(), ApplicationError> {
     if notes.is_some_and(|notes| notes.chars().count() > MAX_NOTES) {
         return Err(ApplicationError::BadRequest(format!(
             "las notas no pueden superar los {MAX_NOTES} caracteres"
@@ -20,42 +20,42 @@ pub fn validate_notes(notes: Option<&str>) -> Result<(), ApplicationError> {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct PrintRun {
-    pub entry_id: i64,
-    pub print_request_id: i64,
-    pub piece_number: i64,
-    pub printer_id: i64,
+pub(crate) struct PrintRun {
+    pub(crate) entry_id: i64,
+    pub(crate) print_request_id: i64,
+    pub(crate) piece_number: i64,
+    pub(crate) printer_id: i64,
     /// Cuándo empezó de verdad. En los intentos anteriores a registrar la hora real, es el
     /// comienzo del turno planeado.
-    pub started_at: DateTime<Utc>,
-    pub finished_at: DateTime<Utc>,
+    pub(crate) started_at: DateTime<Utc>,
+    pub(crate) finished_at: DateTime<Utc>,
     /// El turno que planeó la agenda.
-    pub scheduled_start: DateTime<Utc>,
-    pub scheduled_end: DateTime<Utc>,
-    pub succeeded: bool,
-    pub notes: Option<String>,
+    pub(crate) scheduled_start: DateTime<Utc>,
+    pub(crate) scheduled_end: DateTime<Utc>,
+    pub(crate) succeeded: bool,
+    pub(crate) notes: Option<String>,
     /// Es un intento posterior a uno fallido de la misma pieza.
-    pub is_reprint: bool,
+    pub(crate) is_reprint: bool,
     /// Filamento que dice el G-code, en mm. En una impresión fallida es lo que habría gastado
     /// completa: lo realmente gastado no se sabe.
-    pub filament_mm: Option<f64>,
-    pub material: Option<String>,
-    pub requester_email: String,
+    pub(crate) filament_mm: Option<f64>,
+    pub(crate) material: Option<String>,
+    pub(crate) requester_email: String,
     /// Cuándo se creó la solicitud, pasada a la hora del laboratorio.
-    pub request_created_at: DateTime<Utc>,
+    pub(crate) request_created_at: DateTime<Utc>,
 }
 
 impl PrintRun {
-    pub fn duration_minutes(&self) -> i64 {
+    pub(crate) fn duration_minutes(&self) -> i64 {
         (self.finished_at - self.started_at).num_minutes()
     }
 
-    pub fn scheduled_minutes(&self) -> i64 {
+    pub(crate) fn scheduled_minutes(&self) -> i64 {
         (self.scheduled_end - self.scheduled_start).num_minutes()
     }
 
     /// Cuánto pasó desde que se creó la solicitud hasta que empezó este intento.
-    pub fn wait_minutes(&self) -> i64 {
+    pub(crate) fn wait_minutes(&self) -> i64 {
         (self.started_at - self.request_created_at).num_minutes()
     }
 }

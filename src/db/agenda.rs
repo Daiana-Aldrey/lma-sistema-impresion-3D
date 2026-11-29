@@ -149,14 +149,14 @@ async fn load_printers(connection: &mut SqliteConnection) -> Result<Vec<Printer>
 type EntryStateRow = (i64, i64, bool, bool, String, bool, i64, String, String);
 
 impl Database {
-    pub fn list_printers(&self) -> Result<Vec<Printer>, ApplicationError> {
+    pub(crate) fn list_printers(&self) -> Result<Vec<Printer>, ApplicationError> {
         self.runtime.block_on(async {
             let mut connection = self.pool.acquire().await?;
             load_printers(&mut connection).await
         })
     }
 
-    pub fn create_printer(&self, name: &str, max_capacity_mm3: Option<i64>) -> Result<i64, ApplicationError> {
+    pub(crate) fn create_printer(&self, name: &str, max_capacity_mm3: Option<i64>) -> Result<i64, ApplicationError> {
         let (id,): (i64,) = self.runtime.block_on(
             sqlx::query_as("INSERT INTO printers (name, max_capacity_mm3) VALUES (?, ?) RETURNING id")
                 .bind(name)
@@ -167,7 +167,7 @@ impl Database {
     }
 
     /// Los intentos que se cruzan con el período [desde, hasta), en "AAAA-MM-DDTHH:MM".
-    pub fn list_agenda(&self, from: &str, to: &str) -> Result<Vec<AgendaEntry>, ApplicationError> {
+    pub(crate) fn list_agenda(&self, from: &str, to: &str) -> Result<Vec<AgendaEntry>, ApplicationError> {
         let query = format!("{ENTRY_SELECT} WHERE e.start_at < ? AND e.end_at > ? ORDER BY e.start_at, e.id");
         let rows: Vec<EntryRow> = self.runtime.block_on(
             sqlx::query_as(sqlx::AssertSqlSafe(query))
@@ -181,7 +181,7 @@ impl Database {
             .collect::<Result<Vec<AgendaEntry>, ApplicationError>>()
     }
 
-    pub fn get_agenda_entry(&self, id: i64) -> Result<AgendaEntry, ApplicationError> {
+    pub(crate) fn get_agenda_entry(&self, id: i64) -> Result<AgendaEntry, ApplicationError> {
         let query = format!("{ENTRY_SELECT} WHERE e.id = ?");
         let row: Option<EntryRow> = self.runtime.block_on(
             sqlx::query_as(sqlx::AssertSqlSafe(query))
@@ -196,11 +196,11 @@ impl Database {
 }
 
 impl Transaction<'_> {
-    pub fn printers(&mut self) -> Result<Vec<Printer>, ApplicationError> {
+    pub(crate) fn printers(&mut self) -> Result<Vec<Printer>, ApplicationError> {
         self.runtime.block_on(load_printers(&mut self.connection))
     }
 
-    pub fn entry_state(&mut self, id: i64) -> Result<EntryState, ApplicationError> {
+    pub(crate) fn entry_state(&mut self, id: i64) -> Result<EntryState, ApplicationError> {
         let row: Option<EntryStateRow> = self.runtime.block_on(
             sqlx::query_as(
                 "SELECT e.print_request_id, e.piece_number, e.confirmed_at IS NOT NULL, e.result IS NULL, \
@@ -228,7 +228,7 @@ impl Transaction<'_> {
         })
     }
 
-    pub fn printer_is_printing(&mut self, printer_id: i64) -> Result<bool, ApplicationError> {
+    pub(crate) fn printer_is_printing(&mut self, printer_id: i64) -> Result<bool, ApplicationError> {
         let (printing,): (bool,) = self.runtime.block_on(
             sqlx::query_as(
                 "SELECT EXISTS (SELECT 1 FROM agenda_entries e \
@@ -241,7 +241,7 @@ impl Transaction<'_> {
         Ok(printing)
     }
 
-    pub fn mark_entry_confirmed(&mut self, id: i64) -> Result<(), ApplicationError> {
+    pub(crate) fn mark_entry_confirmed(&mut self, id: i64) -> Result<(), ApplicationError> {
         self.runtime.block_on(
             sqlx::query("UPDATE agenda_entries SET confirmed_at = datetime('now') WHERE id = ?")
                 .bind(id)
@@ -250,7 +250,7 @@ impl Transaction<'_> {
         Ok(())
     }
 
-    pub fn set_piece_status(&mut self, print_request_id: i64, piece_number: i64, status: &str) -> Result<(), ApplicationError> {
+    pub(crate) fn set_piece_status(&mut self, print_request_id: i64, piece_number: i64, status: &str) -> Result<(), ApplicationError> {
         self.runtime.block_on(
             sqlx::query("UPDATE pieces SET status = ? WHERE print_request_id = ? AND piece_number = ?")
                 .bind(status)
@@ -263,7 +263,7 @@ impl Transaction<'_> {
 
     /// Guarda cuándo empezó de verdad el intento y copia el filamento del G-code con el que
     /// se imprime: si después se cambia el G-code, este intento conserva el suyo.
-    pub fn record_start(&mut self, entry_id: i64, print_request_id: i64, piece_number: i64, now: DateTime<Utc>) -> Result<(), ApplicationError> {
+    pub(crate) fn record_start(&mut self, entry_id: i64, print_request_id: i64, piece_number: i64, now: DateTime<Utc>) -> Result<(), ApplicationError> {
         self.runtime.block_on(
             sqlx::query(
                 "UPDATE agenda_entries SET started_at = ?, filament_mm = \
@@ -282,7 +282,7 @@ impl Transaction<'_> {
     }
 
     /// Nunca termina antes de haber empezado, aunque el reloj se haya movido.
-    pub fn record_finish(&mut self, entry_id: i64, result: &str, now: DateTime<Utc>, notes: Option<&str>) -> Result<(), ApplicationError> {
+    pub(crate) fn record_finish(&mut self, entry_id: i64, result: &str, now: DateTime<Utc>, notes: Option<&str>) -> Result<(), ApplicationError> {
         self.runtime.block_on(
             sqlx::query(
                 "UPDATE agenda_entries SET result = ?, finished_at = MAX(?2, COALESCE(started_at, ?2)), \
@@ -297,7 +297,7 @@ impl Transaction<'_> {
         Ok(())
     }
 
-    pub fn set_entry_result(&mut self, entry_id: i64, result: &str) -> Result<(), ApplicationError> {
+    pub(crate) fn set_entry_result(&mut self, entry_id: i64, result: &str) -> Result<(), ApplicationError> {
         self.runtime.block_on(
             sqlx::query("UPDATE agenda_entries SET result = ? WHERE id = ?")
                 .bind(result)
@@ -307,7 +307,7 @@ impl Transaction<'_> {
         Ok(())
     }
 
-    pub fn due_entries(&mut self, now: DateTime<Utc>) -> Result<Vec<i64>, ApplicationError> {
+    pub(crate) fn due_entries(&mut self, now: DateTime<Utc>) -> Result<Vec<i64>, ApplicationError> {
         let rows: Vec<(i64,)> = self.runtime.block_on(
             sqlx::query_as(
                 "SELECT e.id FROM agenda_entries e \
@@ -323,7 +323,7 @@ impl Transaction<'_> {
         Ok(rows.into_iter().map(|(id,)| id).collect())
     }
 
-    pub fn update_entry_slot(&mut self, id: i64, printer_id: i64, start: DateTime<Utc>, end: DateTime<Utc>) -> Result<(), ApplicationError> {
+    pub(crate) fn update_entry_slot(&mut self, id: i64, printer_id: i64, start: DateTime<Utc>, end: DateTime<Utc>) -> Result<(), ApplicationError> {
         self.runtime.block_on(
             sqlx::query("UPDATE agenda_entries SET printer_id = ?, start_at = ?, end_at = ? WHERE id = ?")
                 .bind(printer_id)
@@ -335,7 +335,7 @@ impl Transaction<'_> {
         Ok(())
     }
 
-    pub fn request_summary(&mut self, print_request_id: i64) -> Result<Option<RequestSummary>, ApplicationError> {
+    pub(crate) fn request_summary(&mut self, print_request_id: i64) -> Result<Option<RequestSummary>, ApplicationError> {
         let row: Option<(String, String, String, String, Option<i64>)> = self.runtime.block_on(
             sqlx::query_as(
                 "SELECT status, name, email, created_at, approved_by_user_id FROM print_requests WHERE id = ?",
@@ -357,7 +357,7 @@ impl Transaction<'_> {
         .transpose()
     }
 
-    pub fn piece_counts(&mut self, print_request_id: i64) -> Result<PieceCounts, ApplicationError> {
+    pub(crate) fn piece_counts(&mut self, print_request_id: i64) -> Result<PieceCounts, ApplicationError> {
         let (pieces, started, finished): (i64, i64, i64) = self.runtime.block_on(
             sqlx::query_as(
                 "SELECT COUNT(*), \
@@ -371,7 +371,7 @@ impl Transaction<'_> {
         Ok(PieceCounts { pieces, started, finished })
     }
 
-    pub fn set_request_status(&mut self, print_request_id: i64, status: &str) -> Result<(), ApplicationError> {
+    pub(crate) fn set_request_status(&mut self, print_request_id: i64, status: &str) -> Result<(), ApplicationError> {
         self.runtime.block_on(
             sqlx::query("UPDATE print_requests SET status = ? WHERE id = ?")
                 .bind(status)
@@ -381,7 +381,7 @@ impl Transaction<'_> {
         Ok(())
     }
 
-    pub fn set_request_approved(&mut self, print_request_id: i64, approved_by_user_id: Option<i64>) -> Result<(), ApplicationError> {
+    pub(crate) fn set_request_approved(&mut self, print_request_id: i64, approved_by_user_id: Option<i64>) -> Result<(), ApplicationError> {
         self.runtime.block_on(
             sqlx::query("UPDATE print_requests SET status = 'aprobada', approved_by_user_id = ? WHERE id = ?")
                 .bind(approved_by_user_id)
@@ -391,7 +391,7 @@ impl Transaction<'_> {
         Ok(())
     }
 
-    pub fn waiting_pieces(&mut self) -> Result<Vec<WaitingPiece>, ApplicationError> {
+    pub(crate) fn waiting_pieces(&mut self) -> Result<Vec<WaitingPiece>, ApplicationError> {
         let query = format!(
             "{WAITING_SELECT} \
              WHERE r.status IN ('aprobada', 'en_ejecucion') AND p.status = 'pendiente' \
@@ -404,7 +404,7 @@ impl Transaction<'_> {
         Ok(rows.into_iter().map(row_to_waiting).collect())
     }
 
-    pub fn piece_to_schedule(&mut self, print_request_id: i64, piece_number: i64) -> Result<WaitingPiece, ApplicationError> {
+    pub(crate) fn piece_to_schedule(&mut self, print_request_id: i64, piece_number: i64) -> Result<WaitingPiece, ApplicationError> {
         let query = format!("{WAITING_SELECT} WHERE p.print_request_id = ? AND p.piece_number = ?");
         let row: WaitingRow = self.runtime.block_on(
             sqlx::query_as(sqlx::AssertSqlSafe(query))
@@ -415,7 +415,7 @@ impl Transaction<'_> {
         Ok(row_to_waiting(row))
     }
 
-    pub fn discard_past_suggestions(&mut self, now: DateTime<Utc>) -> Result<(), ApplicationError> {
+    pub(crate) fn discard_past_suggestions(&mut self, now: DateTime<Utc>) -> Result<(), ApplicationError> {
         self.runtime.block_on(
             sqlx::query("DELETE FROM agenda_entries WHERE result IS NULL AND confirmed_at IS NULL AND start_at < ?")
                 .bind(format_time(now))
@@ -424,7 +424,7 @@ impl Transaction<'_> {
         Ok(())
     }
 
-    pub fn insert_suggestion(&mut self, print_request_id: i64, piece_number: i64, printer_id: i64, start: DateTime<Utc>, end: DateTime<Utc>) -> Result<(), ApplicationError> {
+    pub(crate) fn insert_suggestion(&mut self, print_request_id: i64, piece_number: i64, printer_id: i64, start: DateTime<Utc>, end: DateTime<Utc>) -> Result<(), ApplicationError> {
         self.runtime.block_on(
             sqlx::query(
                 "INSERT INTO agenda_entries (print_request_id, piece_number, printer_id, start_at, end_at) \
@@ -441,7 +441,7 @@ impl Transaction<'_> {
     }
 
     /// Devuelve si existía una impresora activa con ese id.
-    pub fn set_printer_status(&mut self, printer_id: i64, status: &str) -> Result<bool, ApplicationError> {
+    pub(crate) fn set_printer_status(&mut self, printer_id: i64, status: &str) -> Result<bool, ApplicationError> {
         let updated = self.runtime.block_on(
             sqlx::query("UPDATE printers SET status = ? WHERE id = ? AND active = 1")
                 .bind(status)
@@ -452,7 +452,7 @@ impl Transaction<'_> {
     }
 
     /// No se borra para no perder su historial en la agenda. Devuelve si existía activa.
-    pub fn deactivate_printer(&mut self, printer_id: i64) -> Result<bool, ApplicationError> {
+    pub(crate) fn deactivate_printer(&mut self, printer_id: i64) -> Result<bool, ApplicationError> {
         let updated = self.runtime.block_on(
             sqlx::query("UPDATE printers SET active = 0 WHERE id = ? AND active = 1")
                 .bind(printer_id)
@@ -463,7 +463,7 @@ impl Transaction<'_> {
 
     /// Saca de la agenda los intentos de una impresora que todavía no terminaron, y sus
     /// piezas programadas vuelven a esperar turno.
-    pub fn unschedule_printer(&mut self, printer_id: i64) -> Result<(), ApplicationError> {
+    pub(crate) fn unschedule_printer(&mut self, printer_id: i64) -> Result<(), ApplicationError> {
         self.runtime.block_on(async {
             sqlx::query(
                 "UPDATE pieces SET status = 'pendiente' WHERE status = 'programada' AND \
@@ -484,7 +484,7 @@ impl Transaction<'_> {
     }
 
     /// (existe el archivo, alguna de sus piezas se está imprimiendo)
-    pub fn file_state(&mut self, key: FileKey) -> Result<(bool, bool), ApplicationError> {
+    pub(crate) fn file_state(&mut self, key: FileKey) -> Result<(bool, bool), ApplicationError> {
         Ok(self.runtime.block_on(
             sqlx::query_as(
                 "SELECT EXISTS (SELECT 1 FROM print_files WHERE print_request_id = ?1 AND file_number = ?2), \
@@ -498,7 +498,7 @@ impl Transaction<'_> {
     }
 
     /// Guarda el G-code de un operador, que reemplaza al automático.
-    pub fn save_operator_gcode(&mut self, key: FileKey, gcode: &Gcode) -> Result<(), ApplicationError> {
+    pub(crate) fn save_operator_gcode(&mut self, key: FileKey, gcode: &Gcode) -> Result<(), ApplicationError> {
         let gcode_path = FileStore::gcode_path(key);
         self.runtime.block_on(
             sqlx::query(
@@ -520,7 +520,7 @@ impl Transaction<'_> {
 
     /// Saca los intentos sin terminar de las piezas de un archivo (solo los sin confirmar
     /// si `only_unconfirmed`), y sus piezas programadas vuelven a esperar turno.
-    pub fn unschedule_file(&mut self, key: FileKey, only_unconfirmed: bool) -> Result<(), ApplicationError> {
+    pub(crate) fn unschedule_file(&mut self, key: FileKey, only_unconfirmed: bool) -> Result<(), ApplicationError> {
         let condition = if only_unconfirmed { " AND confirmed_at IS NULL" } else { "" };
         let delete = format!(
             "DELETE FROM agenda_entries WHERE result IS NULL{condition} AND print_request_id = ?1 AND piece_number IN \

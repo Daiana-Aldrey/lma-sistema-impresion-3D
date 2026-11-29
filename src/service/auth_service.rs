@@ -14,8 +14,8 @@ use crate::utils::{LogLevel, Logger, log_info};
 
 const TOKEN_BYTES: usize = 32;
 
-pub const STAFF: &[Role] = &[Role::Operador, Role::Superadmin];
-pub const SUPERADMIN: &[Role] = &[Role::Superadmin];
+pub(crate) const STAFF: &[Role] = &[Role::Operador, Role::Superadmin];
+pub(crate) const SUPERADMIN: &[Role] = &[Role::Superadmin];
 
 fn random_bytes<const N: usize>() -> Result<[u8; N], ApplicationError> {
     let mut bytes = [0u8; N];
@@ -23,14 +23,14 @@ fn random_bytes<const N: usize>() -> Result<[u8; N], ApplicationError> {
     Ok(bytes)
 }
 
-pub fn generate_token() -> Result<String, ApplicationError> {
+pub(crate) fn generate_token() -> Result<String, ApplicationError> {
     let bytes = random_bytes::<TOKEN_BYTES>()?;
     Ok(bytes.iter().map(|byte| format!("{:02x}", byte)).collect())
 }
 
 /// La sal (un valor aleatorio que hace que dos contraseñas iguales den hashes distintos) la
 /// genera argon2 y queda guardada dentro del mismo texto del hash.
-pub fn hash_password(password: &str) -> Result<String, ApplicationError> {
+pub(crate) fn hash_password(password: &str) -> Result<String, ApplicationError> {
     let salt = SaltString::generate(&mut OsRng);
     let hash = Argon2::default()
         .hash_password(password.as_bytes(), &salt)
@@ -38,7 +38,7 @@ pub fn hash_password(password: &str) -> Result<String, ApplicationError> {
     Ok(hash.to_string())
 }
 
-pub fn verify_password(password: &str, stored_hash: &str) -> bool {
+pub(crate) fn verify_password(password: &str, stored_hash: &str) -> bool {
     match PasswordHash::new(stored_hash) {
         Ok(hash) => Argon2::default()
             .verify_password(password.as_bytes(), &hash)
@@ -47,7 +47,7 @@ pub fn verify_password(password: &str, stored_hash: &str) -> bool {
     }
 }
 
-pub fn login(
+pub(crate) fn login(
     database: &Database,
     login: &str,
     password: &str,
@@ -71,14 +71,14 @@ pub fn login(
     Ok((token, user))
 }
 
-pub fn logout(database: &Database, token: Option<&str>) -> Result<(), ApplicationError> {
+pub(crate) fn logout(database: &Database, token: Option<&str>) -> Result<(), ApplicationError> {
     if let Some(token) = token {
         database.delete_session(token)?;
     }
     Ok(())
 }
 
-pub fn authenticate(database: &Database, token: Option<&str>) -> Result<User, ApplicationError> {
+pub(crate) fn authenticate(database: &Database, token: Option<&str>) -> Result<User, ApplicationError> {
     let token = token
         .ok_or_else(|| ApplicationError::Unauthorized("falta iniciar sesión".to_string()))?;
 
@@ -87,7 +87,7 @@ pub fn authenticate(database: &Database, token: Option<&str>) -> Result<User, Ap
     })
 }
 
-pub fn require_role(user: &User, allowed: &[Role]) -> Result<(), ApplicationError> {
+pub(crate) fn require_role(user: &User, allowed: &[Role]) -> Result<(), ApplicationError> {
     if allowed.contains(&user.role) {
         Ok(())
     } else {
@@ -97,7 +97,7 @@ pub fn require_role(user: &User, allowed: &[Role]) -> Result<(), ApplicationErro
     }
 }
 
-pub fn authorize(
+pub(crate) fn authorize(
     database: &Database,
     token: Option<&str>,
     allowed: &[Role],
@@ -107,7 +107,7 @@ pub fn authorize(
     Ok(user)
 }
 
-pub fn change_password(
+pub(crate) fn change_password(
     database: &Database,
     user: &User,
     current_token: &str,
@@ -128,7 +128,7 @@ pub fn change_password(
     database.update_own_password(user.id, &hash_password(new)?, current_token)
 }
 
-pub fn ensure_superadmin(database: &Database, config: &AuthConfig) -> Result<(), ApplicationError> {
+pub(crate) fn ensure_superadmin(database: &Database, config: &AuthConfig) -> Result<(), ApplicationError> {
     if database.superadmin_exists()? {
         return Ok(());
     }
@@ -160,23 +160,23 @@ pub fn ensure_superadmin(database: &Database, config: &AuthConfig) -> Result<(),
     Ok(())
 }
 
-pub fn list_operators(database: &Database) -> Result<Vec<User>, ApplicationError> {
+pub(crate) fn list_operators(database: &Database) -> Result<Vec<User>, ApplicationError> {
     database.list_operators()
 }
 
-pub fn create_operator(database: &Database, operator: &NewOperator) -> Result<User, ApplicationError> {
+pub(crate) fn create_operator(database: &Database, operator: &NewOperator) -> Result<User, ApplicationError> {
     let password_hash = hash_password(&operator.password)?;
     database.create_user(operator, Role::Operador, &password_hash)
 }
 
-pub fn update_operator(database: &Database, id: i64, changes: &OperatorChanges) -> Result<User, ApplicationError> {
+pub(crate) fn update_operator(database: &Database, id: i64, changes: &OperatorChanges) -> Result<User, ApplicationError> {
     let password_hash = changes.password.as_deref().map(hash_password).transpose()?;
     database
         .update_operator(id, changes, password_hash.as_deref())?
         .ok_or_else(|| ApplicationError::NotFound(format!("el operador {}", id)))
 }
 
-pub fn set_operator_active(database: &Database, id: i64, active: bool) -> Result<User, ApplicationError> {
+pub(crate) fn set_operator_active(database: &Database, id: i64, active: bool) -> Result<User, ApplicationError> {
     database
         .set_operator_active(id, active)?
         .ok_or_else(|| ApplicationError::NotFound(format!("el operador {}", id)))

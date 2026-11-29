@@ -22,17 +22,17 @@ use crate::models::scheduler::Priority;
 use crate::models::status::PieceStatus;
 
 /// Diámetro del filamento que usa el LMA (el mismo que `filament_diameter` del perfil).
-pub const FILAMENT_DIAMETER_MM: f64 = 1.75;
+pub(crate) const FILAMENT_DIAMETER_MM: f64 = 1.75;
 
 /// Densidad que se supone para pasar de largo a gramos: la del PLA. El PETG es parecido
 /// (1,27); el ABS es más liviano (1,04), así que para ABS los gramos salen algo altos.
-pub const FILAMENT_DENSITY_G_PER_CM3: f64 = 1.24;
+pub(crate) const FILAMENT_DENSITY_G_PER_CM3: f64 = 1.24;
 
 /// Cómo se muestra un trabajo sin material indicado.
-pub const NO_MATERIAL: &str = "sin indicar";
+pub(crate) const NO_MATERIAL: &str = "sin indicar";
 
 /// Gramos aproximados de un largo de filamento (ver `FILAMENT_DENSITY_G_PER_CM3`).
-pub fn grams_from_mm(millimeters: f64) -> f64 {
+pub(crate) fn grams_from_mm(millimeters: f64) -> f64 {
     let section_mm2 = PI * (FILAMENT_DIAMETER_MM / 2.0).powi(2);
     millimeters * section_mm2 / 1000.0 * FILAMENT_DENSITY_G_PER_CM3
 }
@@ -51,34 +51,34 @@ fn ratio(numerator: f64, denominator: f64) -> Option<f64> {
 // ---------- resumen de impresiones ----------
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct PrintStats {
-    pub total: usize,
-    pub successes: usize,
-    pub failures: usize,
+pub(crate) struct PrintStats {
+    pub(crate) total: usize,
+    pub(crate) successes: usize,
+    pub(crate) failures: usize,
     /// Fracción de impresiones exitosas (de 0 a 1). `None` si no hay impresiones.
-    pub success_rate: Option<f64>,
+    pub(crate) success_rate: Option<f64>,
     /// Cuántas son un nuevo intento de una pieza que había fallado.
-    pub reprints: usize,
+    pub(crate) reprints: usize,
     /// Duración promedio de una impresión exitosa (las fallidas se cortan a mitad de camino).
-    pub average_minutes: Option<f64>,
+    pub(crate) average_minutes: Option<f64>,
     /// Espera promedio desde que se creó la solicitud hasta que empezó a imprimirse, contando
     /// solo el primer intento de cada pieza.
-    pub average_wait_minutes: Option<f64>,
+    pub(crate) average_wait_minutes: Option<f64>,
     /// Lo real menos lo planeado, en promedio. Positivo: tardaron más de lo planeado.
-    pub average_deviation_minutes: Option<f64>,
+    pub(crate) average_deviation_minutes: Option<f64>,
     /// Cuántas tardaron más de lo planeado.
-    pub overruns: usize,
+    pub(crate) overruns: usize,
     /// Filamento total de todas las impresiones, en mm.
-    pub filament_mm: f64,
+    pub(crate) filament_mm: f64,
     /// De ese total, el de las impresiones exitosas: lo que se produjo.
-    pub produced_mm: f64,
+    pub(crate) produced_mm: f64,
     /// De ese total, el de las que fallaron (un máximo, ver arriba).
-    pub wasted_mm: f64,
+    pub(crate) wasted_mm: f64,
     /// Impresiones cuyo G-code no traía el filamento: no entran en los totales de material.
-    pub without_filament: usize,
+    pub(crate) without_filament: usize,
 }
 
-pub fn summarize(runs: &[PrintRun]) -> PrintStats {
+pub(crate) fn summarize(runs: &[PrintRun]) -> PrintStats {
     let total = runs.len();
     let failures = runs.iter().filter(|run| !run.succeeded).count();
     let successes = total - failures;
@@ -127,41 +127,41 @@ pub fn summarize(runs: &[PrintRun]) -> PrintStats {
 
 /// Una impresora tal como la necesitan las estadísticas.
 #[derive(Debug, Clone, PartialEq)]
-pub struct PrinterInfo {
-    pub id: i64,
-    pub name: String,
+pub(crate) struct PrinterInfo {
+    pub(crate) id: i64,
+    pub(crate) name: String,
     /// Las dadas de baja solo aparecen si imprimieron algo en el período.
-    pub active: bool,
+    pub(crate) active: bool,
     /// Desde cuándo existe: antes de eso no cuenta como disponible.
-    pub created_at: DateTime<Utc>,
+    pub(crate) created_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct PrinterUsage {
-    pub id: i64,
-    pub name: String,
-    pub prints: usize,
-    pub successes: usize,
-    pub failures: usize,
+pub(crate) struct PrinterUsage {
+    pub(crate) id: i64,
+    pub(crate) name: String,
+    pub(crate) prints: usize,
+    pub(crate) successes: usize,
+    pub(crate) failures: usize,
     /// Minutos que estuvo imprimiendo.
-    pub used_minutes: i64,
-    pub failed_minutes: i64,
+    pub(crate) used_minutes: i64,
+    pub(crate) failed_minutes: i64,
     /// Minutos del período en que existió (ver el supuesto de arriba).
-    pub available_minutes: i64,
+    pub(crate) available_minutes: i64,
     /// `used / available`. `None` si no hubo tiempo disponible.
-    pub occupancy: Option<f64>,
+    pub(crate) occupancy: Option<f64>,
     /// Filamento de todas sus impresiones, en mm.
-    pub filament_mm: f64,
-    pub produced_mm: f64,
-    pub without_filament: usize,
+    pub(crate) filament_mm: f64,
+    pub(crate) produced_mm: f64,
+    pub(crate) without_filament: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct BusyPeriod {
-    pub printer_id: i64,
-    pub start: DateTime<Utc>,
-    pub end: Option<DateTime<Utc>>,
-    pub failed: bool,
+pub(crate) struct BusyPeriod {
+    pub(crate) printer_id: i64,
+    pub(crate) start: DateTime<Utc>,
+    pub(crate) end: Option<DateTime<Utc>>,
+    pub(crate) failed: bool,
 }
 
 fn minutes_within(period: &BusyPeriod, from: DateTime<Utc>, to: DateTime<Utc>) -> i64 {
@@ -171,7 +171,7 @@ fn minutes_within(period: &BusyPeriod, from: DateTime<Utc>, to: DateTime<Utc>) -
 
 /// Uso de cada impresora entre `from` (incluido) y `to` (excluido), sin contar el futuro:
 /// el tiempo disponible llega hasta `now`. Ordenadas por id.
-pub fn printer_usage(
+pub(crate) fn printer_usage(
     runs: &[PrintRun],
     busy: &[BusyPeriod],
     printers: &[PrinterInfo],
@@ -237,7 +237,7 @@ fn completed(runs: &[PrintRun]) -> impl Iterator<Item = &PrintRun> {
 }
 
 /// Trabajos realizados por tipo de usuario (según su mail), de más a menos.
-pub fn jobs_by_user_type(runs: &[PrintRun]) -> Vec<(Priority, usize)> {
+pub(crate) fn jobs_by_user_type(runs: &[PrintRun]) -> Vec<(Priority, usize)> {
     let mut counts: BTreeMap<Priority, usize> = BTreeMap::new();
     for run in completed(runs) {
         *counts.entry(Priority::from_email(&run.requester_email)).or_insert(0) += 1;
@@ -248,7 +248,7 @@ pub fn jobs_by_user_type(runs: &[PrintRun]) -> Vec<(Priority, usize)> {
 }
 
 /// Trabajos realizados por material, de más a menos. Sin material indicado, `NO_MATERIAL`.
-pub fn jobs_by_material(runs: &[PrintRun]) -> Vec<(String, usize)> {
+pub(crate) fn jobs_by_material(runs: &[PrintRun]) -> Vec<(String, usize)> {
     let mut counts: HashMap<String, usize> = HashMap::new();
     for run in completed(runs) {
         let material = run
@@ -266,7 +266,7 @@ pub fn jobs_by_material(runs: &[PrintRun]) -> Vec<(String, usize)> {
 
 /// Cómo se agrupan los trabajos en el tiempo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Granularity {
+pub(crate) enum Granularity {
     Day,
     Week,
     Month,
@@ -274,7 +274,7 @@ pub enum Granularity {
 }
 
 impl Granularity {
-    pub fn parse(text: &str) -> Option<Self> {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
         match text.trim().to_lowercase().as_str() {
             "day" => Some(Granularity::Day),
             "week" => Some(Granularity::Week),
@@ -284,7 +284,7 @@ impl Granularity {
         }
     }
 
-    pub fn as_str(&self) -> &'static str {
+    pub(crate) fn as_str(&self) -> &'static str {
         match self {
             Granularity::Day => "day",
             Granularity::Week => "week",
@@ -295,7 +295,7 @@ impl Granularity {
 
     /// La etiqueta del grupo al que pertenece un día: "2026-11-16", "2026-W47", "2026-11"
     /// o "2026". Las semanas son las ISO (de lunes a domingo).
-    pub fn key(&self, date: NaiveDate) -> String {
+    pub(crate) fn key(&self, date: NaiveDate) -> String {
         match self {
             Granularity::Day => date.format("%Y-%m-%d").to_string(),
             Granularity::Week => format!("{}-W{:02}", date.iso_week().year(), date.iso_week().week()),
@@ -307,7 +307,7 @@ impl Granularity {
 
 /// Trabajos realizados por período, en orden cronológico. Los períodos sin trabajos no
 /// aparecen.
-pub fn jobs_per_period(runs: &[PrintRun], granularity: Granularity) -> Vec<(String, usize)> {
+pub(crate) fn jobs_per_period(runs: &[PrintRun], granularity: Granularity) -> Vec<(String, usize)> {
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     for run in completed(runs) {
         *counts.entry(granularity.key(run.started_at.date_naive())).or_insert(0) += 1;
@@ -318,36 +318,36 @@ pub fn jobs_per_period(runs: &[PrintRun], granularity: Granularity) -> Vec<(Stri
 // ---------- solicitudes y piezas ----------
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct RequestRow {
-    pub id: i64,
+pub(crate) struct RequestRow {
+    pub(crate) id: i64,
     /// Cuándo se creó, en la hora del laboratorio.
-    pub created_at: DateTime<Utc>,
+    pub(crate) created_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct PieceRow {
-    pub print_request_id: i64,
+pub(crate) struct PieceRow {
+    pub(crate) print_request_id: i64,
     /// 'pendiente', 'programada', 'en_ejecucion', 'finalizada' o 'cancelada'.
-    pub status: PieceStatus,
+    pub(crate) status: PieceStatus,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct JobCounts {
+pub(crate) struct JobCounts {
     /// Solicitudes creadas en el período.
-    pub requests_received: usize,
+    pub(crate) requests_received: usize,
     /// Piezas de esas solicitudes.
-    pub pieces: usize,
+    pub(crate) pieces: usize,
     /// De esas piezas, cuántas ya se imprimieron.
-    pub finished: usize,
+    pub(crate) finished: usize,
     /// Cuántas se cancelaron (lo más parecido a "rechazadas" que guarda el sistema).
-    pub cancelled: usize,
+    pub(crate) cancelled: usize,
     /// Cuántas siguen esperando o imprimiéndose.
-    pub pending: usize,
+    pub(crate) pending: usize,
 }
 
 /// Cuenta las solicitudes creadas entre `from` (incluido) y `to` (excluido), y el estado
 /// actual de sus piezas.
-pub fn job_counts(
+pub(crate) fn job_counts(
     requests: &[RequestRow],
     pieces: &[PieceRow],
     from: DateTime<Utc>,

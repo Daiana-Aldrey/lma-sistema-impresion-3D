@@ -59,7 +59,7 @@ fn to_job(piece: WaitingPiece) -> JobRequest {
 /// Busca turno para todas las piezas de solicitudes aprobadas que no tienen uno y los
 /// guarda como sugerencias. Antes descarta las sugerencias que quedaron en el pasado
 /// sin confirmar, para proponerlas de nuevo. Devuelve cuántas sugerencias creó.
-pub fn plan_suggestions(database: &Database, now: DateTime<Utc>, hours: &LabHours) -> Result<usize, ApplicationError> {
+pub(crate) fn plan_suggestions(database: &Database, now: DateTime<Utc>, hours: &LabHours) -> Result<usize, ApplicationError> {
     let mut transaction = database.begin()?;
     transaction.discard_past_suggestions(now)?;
 
@@ -87,7 +87,7 @@ pub fn plan_suggestions(database: &Database, now: DateTime<Utc>, hours: &LabHour
 
 /// Aprueba una solicitud pendiente y registra quién la aprobó. A partir de ahí sus piezas
 /// entran en la agenda.
-pub fn approve(database: &Database, print_request_id: i64, approved_by_user_id: Option<i64>) -> Result<(), ApplicationError> {
+pub(crate) fn approve(database: &Database, print_request_id: i64, approved_by_user_id: Option<i64>) -> Result<(), ApplicationError> {
     let mut transaction = database.begin()?;
     match transaction.request_summary(print_request_id)? {
         None => Err(ApplicationError::NotFound(format!("la solicitud {}", print_request_id))),
@@ -104,7 +104,7 @@ pub fn approve(database: &Database, print_request_id: i64, approved_by_user_id: 
 /// Guarda el G-code que subió un operador: reemplaza al automático. Si alguna pieza de
 /// ese archivo ya tenía turno (sin empezar), se saca para volver a sugerirla con la
 /// duración nueva y que el operador la revise y confirme otra vez.
-pub fn replace_gcode(database: &Database, key: FileKey, gcode: &Gcode) -> Result<(), ApplicationError> {
+pub(crate) fn replace_gcode(database: &Database, key: FileKey, gcode: &Gcode) -> Result<(), ApplicationError> {
     let mut transaction = database.begin()?;
     let (exists, printing) = transaction.file_state(key)?;
     if !exists {
@@ -126,7 +126,7 @@ pub fn replace_gcode(database: &Database, key: FileKey, gcode: &Gcode) -> Result
 /// Guarda el G-code que generó el slicer, salvo que un operador ya haya subido el suyo.
 /// Las sugerencias sin confirmar de ese archivo se descartan, porque se calcularon sin
 /// saber cuánto dura: la agenda las vuelve a proponer con la duración real.
-pub fn save_sliced_gcode(database: &Database, key: FileKey, gcode: &Gcode) -> Result<(), ApplicationError> {
+pub(crate) fn save_sliced_gcode(database: &Database, key: FileKey, gcode: &Gcode) -> Result<(), ApplicationError> {
     let mut transaction = database.begin()?;
     if transaction.save_auto_gcode(key, gcode)? {
         transaction.unschedule_file(key, true)?;
@@ -136,7 +136,7 @@ pub fn save_sliced_gcode(database: &Database, key: FileKey, gcode: &Gcode) -> Re
 
 /// El operador confirma la sugerencia y la pieza queda programada. Se imprime con el
 /// G-code del operador si lo subió, o con el automático si le sirve ese.
-pub fn confirm_entry(database: &Database, id: i64) -> Result<(), ApplicationError> {
+pub(crate) fn confirm_entry(database: &Database, id: i64) -> Result<(), ApplicationError> {
     let mut transaction = database.begin()?;
     let state = transaction.entry_state(id)?;
     require_active(&state)?;
@@ -154,7 +154,7 @@ pub fn confirm_entry(database: &Database, id: i64) -> Result<(), ApplicationErro
 }
 
 /// Arranca a mano la impresión de una pieza confirmada (por ejemplo, antes de su hora).
-pub fn start_entry(database: &Database, id: i64, now: DateTime<Utc>) -> Result<Option<Notification>, ApplicationError> {
+pub(crate) fn start_entry(database: &Database, id: i64, now: DateTime<Utc>) -> Result<Option<Notification>, ApplicationError> {
     let mut transaction = database.begin()?;
     let state = transaction.entry_state(id)?;
     require_active(&state)?;
@@ -173,7 +173,7 @@ pub fn start_entry(database: &Database, id: i64, now: DateTime<Utc>) -> Result<O
 
 /// Arranca solos los turnos confirmados cuya hora ya llegó. Si la impresora sigue con
 /// otra pieza (porque se atrasó), ese turno espera hasta que la anterior termine.
-pub fn start_due_entries(database: &Database, now: DateTime<Utc>) -> Result<Vec<Notification>, ApplicationError> {
+pub(crate) fn start_due_entries(database: &Database, now: DateTime<Utc>) -> Result<Vec<Notification>, ApplicationError> {
     let mut transaction = database.begin()?;
     let mut notifications = Vec::new();
     for id in transaction.due_entries(now)? {
@@ -192,7 +192,7 @@ pub fn start_due_entries(database: &Database, now: DateTime<Utc>) -> Result<Vec<
 /// Termina la impresión de una pieza: bien (queda finalizada) o mal (el intento queda
 /// como fallido y la pieza vuelve a esperar turno). Guarda cuándo terminó y, si el
 /// operador las indicó, las notas.
-pub fn finish_entry(
+pub(crate) fn finish_entry(
     database: &Database,
     id: i64,
     succeeded: bool,
@@ -220,7 +220,7 @@ pub fn finish_entry(
 }
 
 /// La pieza no se va a imprimir. Si se está imprimiendo, hay que marcarla como fallida.
-pub fn cancel_entry(database: &Database, id: i64) -> Result<Option<Notification>, ApplicationError> {
+pub(crate) fn cancel_entry(database: &Database, id: i64) -> Result<Option<Notification>, ApplicationError> {
     let mut transaction = database.begin()?;
     let state = transaction.entry_state(id)?;
     require_active(&state)?;
@@ -237,7 +237,7 @@ pub fn cancel_entry(database: &Database, id: i64) -> Result<Option<Notification>
 /// Mueve un turno que no empezó a otra impresora u horario, con la misma duración. El
 /// scheduler valida el cambio: que la impresora exista y reciba trabajos, y que el turno
 /// no se superponga con otro (sin contar el suyo).
-pub fn relocate_entry(database: &Database, id: i64, printer_id: i64, start: DateTime<Utc>) -> Result<(), ApplicationError> {
+pub(crate) fn relocate_entry(database: &Database, id: i64, printer_id: i64, start: DateTime<Utc>) -> Result<(), ApplicationError> {
     let mut transaction = database.begin()?;
     let state = transaction.entry_state(id)?;
     require_active(&state)?;
@@ -270,7 +270,7 @@ pub fn relocate_entry(database: &Database, id: i64, printer_id: i64, start: Date
 
 /// Cambia el estado de una impresora. Si deja de estar disponible, sus turnos que no
 /// empezaron se sacan para volver a sugerirlos en otra.
-pub fn change_printer_status(database: &Database, printer_id: i64, status: &str) -> Result<(), ApplicationError> {
+pub(crate) fn change_printer_status(database: &Database, printer_id: i64, status: &str) -> Result<(), ApplicationError> {
     let mut transaction = database.begin()?;
     if !transaction.set_printer_status(printer_id, status)? {
         return Err(ApplicationError::NotFound(format!("la impresora {}", printer_id)));
@@ -282,7 +282,7 @@ pub fn change_printer_status(database: &Database, printer_id: i64, status: &str)
 }
 
 /// Da de baja una impresora y saca sus turnos que no empezaron.
-pub fn retire_printer(database: &Database, printer_id: i64) -> Result<(), ApplicationError> {
+pub(crate) fn retire_printer(database: &Database, printer_id: i64) -> Result<(), ApplicationError> {
     let mut transaction = database.begin()?;
     if !transaction.deactivate_printer(printer_id)? {
         return Err(ApplicationError::NotFound(format!("la impresora {}", printer_id)));

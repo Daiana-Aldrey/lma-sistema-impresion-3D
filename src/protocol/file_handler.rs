@@ -2,14 +2,14 @@ use crate::utils::error::ApplicationError;
 
 /// <= 64 KB `[sqn: u16][desc_len: u16][transfer_id: UTF-8][file_bytes]`
 #[derive(Debug, PartialEq)]
-pub struct FileHandler {
-    pub sqn: u16,
-    pub transfer_id: String,
-    pub file: Vec<u8>,
+pub(crate) struct FileHandler {
+    pub(crate) sqn: u16,
+    pub(crate) transfer_id: String,
+    pub(crate) file: Vec<u8>,
 }
 
 impl FileHandler {
-    pub fn to_bytes(&self) -> Vec<u8> {
+    pub(crate) fn to_bytes(&self) -> Vec<u8> {
         let desc = self.transfer_id.as_bytes();
         let desc_len = u16::try_from(desc.len()).expect("transfer_id too long");
         let mut out = Vec::with_capacity(4 + desc.len() + self.file.len());
@@ -20,7 +20,7 @@ impl FileHandler {
         out
     }
 
-    pub fn from_bytes(data: &[u8]) -> Result<Self, ApplicationError> {
+    pub(crate) fn from_bytes(data: &[u8]) -> Result<Self, ApplicationError> {
         if data.len() < 4 {
             return Err(ApplicationError::BadRequest("segmento binario muy corto".into()));
         }

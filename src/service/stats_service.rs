@@ -12,7 +12,7 @@ use crate::models::stats_report::StatsReport;
 use crate::utils::error::ApplicationError;
 
 /// El período más largo que se puede consultar, en días.
-pub const MAX_PERIOD_DAYS: i64 = 366;
+pub(crate) const MAX_PERIOD_DAYS: i64 = 366;
 
 fn midnight(day: NaiveDate) -> DateTime<Utc> {
     day.and_time(chrono::NaiveTime::MIN).and_utc()
@@ -20,7 +20,7 @@ fn midnight(day: NaiveDate) -> DateTime<Utc> {
 
 /// Las estadísticas entre `from` y `to` (los dos días incluidos). `now` es la hora del
 /// laboratorio: el tiempo disponible de las impresoras no cuenta el futuro.
-pub fn build_report(
+pub(crate) fn build_report(
     database: &Database,
     from: NaiveDate,
     to: NaiveDate,

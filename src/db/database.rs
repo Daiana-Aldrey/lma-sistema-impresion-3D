@@ -13,14 +13,14 @@ const MAX_CONNECTIONS: u32 = 5;
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(3);
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
-pub struct Database {
+pub(crate) struct Database {
     pub(super) runtime: Runtime,
     pub(super) pool: SqlitePool,
     pub(super) files: FileStore,
 }
 
 impl Database {
-    pub fn connect(database_url: &str, files_dir: &Path) -> Result<Self, ApplicationError> {
+    pub(crate) fn connect(database_url: &str, files_dir: &Path) -> Result<Self, ApplicationError> {
         let files = FileStore::new(files_dir)?;
         let runtime = Runtime::new()?;
 
@@ -43,7 +43,7 @@ impl Database {
 
     /// Abre una transacción: lo que se haga con ella queda todo junto al llamar a
     /// `commit`, o no queda nada si se descarta.
-    pub fn begin(&self) -> Result<Transaction<'_>, ApplicationError> {
+    pub(crate) fn begin(&self) -> Result<Transaction<'_>, ApplicationError> {
         let connection = self.runtime.block_on(self.pool.begin())?;
         Ok(Transaction {
             connection,
@@ -53,7 +53,7 @@ impl Database {
         })
     }
 
-    pub fn is_healthy(&self) -> bool {
+    pub(crate) fn is_healthy(&self) -> bool {
         self.runtime
             .block_on(sqlx::query("SELECT 1").execute(&self.pool))
             .is_ok()
@@ -63,7 +63,7 @@ impl Database {
 /// Los campos se liberan en el orden en que están declarados: la conexión se descarta
 /// (y se deshace lo que no se confirmó) mientras el contexto del runtime sigue activo,
 /// que es lo que sqlx necesita para devolverla al pool.
-pub struct Transaction<'a> {
+pub(crate) struct Transaction<'a> {
     pub(super) connection: sqlx::Transaction<'static, Sqlite>,
     pub(super) runtime: &'a Runtime,
     pub(super) files: &'a FileStore,
@@ -71,7 +71,7 @@ pub struct Transaction<'a> {
 }
 
 impl Transaction<'_> {
-    pub fn commit(self) -> Result<(), ApplicationError> {
+    pub(crate) fn commit(self) -> Result<(), ApplicationError> {
         let Transaction { connection, runtime, _context, .. } = self;
         runtime.block_on(connection.commit())?;
         Ok(())
@@ -79,7 +79,7 @@ impl Transaction<'_> {
 }
 
 #[cfg(test)]
-pub mod test_support {
+pub(crate) mod test_support {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::Database;
@@ -87,7 +87,7 @@ pub mod test_support {
     use crate::models::print_request::{NewPrintRequest, PrintParameters, PrintRequest};
 
     /// Parámetros vacíos marcados como desconocidos, para las solicitudes de prueba.
-    pub fn unknown_parameters() -> PrintParameters {
+    pub(crate) fn unknown_parameters() -> PrintParameters {
         PrintParameters {
             material: None,
             layer_height: None,
@@ -100,7 +100,7 @@ pub mod test_support {
         }
     }
 
-    pub fn test_database() -> Database {
+    pub(crate) fn test_database() -> Database {
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
         let number = COUNTER.fetch_add(1, Ordering::SeqCst);
         let path =
@@ -112,7 +112,7 @@ pub mod test_support {
         Database::connect(&format!("sqlite://{}", path.display()), &files_dir).unwrap()
     }
 
-    pub fn create_test_request(database: &Database) -> PrintRequest {
+    pub(crate) fn create_test_request(database: &Database) -> PrintRequest {
         database
             .create_print_request(&NewPrintRequest {
                 name: "Ana".to_string(),
@@ -123,7 +123,7 @@ pub mod test_support {
             .unwrap()
     }
 
-    pub fn create_test_user(database: &Database, role: Role, username: &str) -> User {
+    pub(crate) fn create_test_user(database: &Database, role: Role, username: &str) -> User {
         database
             .create_user(
                 &NewOperator {

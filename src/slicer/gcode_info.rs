@@ -2,7 +2,7 @@
 
 use crate::models::print_file::Gcode;
 
-pub fn read_gcode(text: &str) -> Gcode {
+pub(crate) fn read_gcode(text: &str) -> Gcode {
     Gcode {
         text: text.to_string(),
         estimated_minutes: estimated_minutes(text),
@@ -15,7 +15,7 @@ pub fn read_gcode(text: &str) -> Gcode {
 /// Reconoce los formatos más comunes:
 /// - PrusaSlicer / OrcaSlicer: `; estimated printing time (normal mode) = 1d 2h 3m 4s`
 /// - Cura: `;TIME:5025` (en segundos)
-pub fn estimated_minutes(gcode: &str) -> Option<f64> {
+pub(crate) fn estimated_minutes(gcode: &str) -> Option<f64> {
     gcode.lines().find_map(|line| {
         let comment = line.trim().strip_prefix(';')?.trim();
         if let Some(seconds) = comment.strip_prefix("TIME:") {
@@ -38,7 +38,7 @@ pub fn estimated_minutes(gcode: &str) -> Option<f64> {
 ///
 /// Se leen los mm y no los gramos porque los gramos dependen de la densidad del perfil
 /// (`filament_density` en `slicer/config.ini`, hoy 0, y entonces PrusaSlicer escribe 0 g).
-pub fn filament_mm(gcode: &str) -> Option<f64> {
+pub(crate) fn filament_mm(gcode: &str) -> Option<f64> {
     // los comentarios están al final (Prusa) o al principio (Cura): se mira todo el archivo
     gcode.lines().find_map(|line| {
         let comment = line.trim().strip_prefix(';')?.trim();

@@ -12,9 +12,9 @@ const MAX_ORIENTATION: usize = 200;
 
 /// Valores aceptados para los parámetros de lista. Si se agregan materiales,
 /// patrones o calidades en el laboratorio, se actualizan acá y en el frontend.
-pub const MATERIALS: [&str; 4] = ["PLA", "PETG", "ABS", "TPU"];
-pub const INFILL_PATTERNS: [&str; 4] = ["rectilíneo", "giroide", "panal", "concéntrico"];
-pub const QUALITIES: [&str; 3] = ["borrador", "normal", "alta"];
+pub(crate) const MATERIALS: [&str; 4] = ["PLA", "PETG", "ABS", "TPU"];
+pub(crate) const INFILL_PATTERNS: [&str; 4] = ["rectilíneo", "giroide", "panal", "concéntrico"];
+pub(crate) const QUALITIES: [&str; 3] = ["borrador", "normal", "alta"];
 
 const LAYER_HEIGHT_MIN: f64 = 0.08;
 const LAYER_HEIGHT_MAX: f64 = 0.40;
@@ -26,15 +26,15 @@ const INFILL_MAX: i64 = 100;
 /// `params_unknown` queda en `true` y el operador los completa luego con el perfil
 /// de la impresora.
 #[derive(Debug, Clone, PartialEq)]
-pub struct PrintParameters {
-    pub material: Option<String>,
-    pub layer_height: Option<f64>,
-    pub infill_percent: Option<i64>,
-    pub infill_pattern: Option<String>,
-    pub supports: Option<bool>,
-    pub orientation: Option<String>,
-    pub quality: Option<String>,
-    pub params_unknown: bool,
+pub(crate) struct PrintParameters {
+    pub(crate) material: Option<String>,
+    pub(crate) layer_height: Option<f64>,
+    pub(crate) infill_percent: Option<i64>,
+    pub(crate) infill_pattern: Option<String>,
+    pub(crate) supports: Option<bool>,
+    pub(crate) orientation: Option<String>,
+    pub(crate) quality: Option<String>,
+    pub(crate) params_unknown: bool,
 }
 
 impl PrintParameters {
@@ -63,35 +63,35 @@ impl PrintParameters {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct PrintRequest {
-    pub id: i64,
-    pub name: String,
-    pub email: String,
-    pub description: String,
-    pub created_at: String,
+pub(crate) struct PrintRequest {
+    pub(crate) id: i64,
+    pub(crate) name: String,
+    pub(crate) email: String,
+    pub(crate) description: String,
+    pub(crate) created_at: String,
     /// 'pendiente' | 'aprobada' | 'en_ejecucion' | 'finalizada'
-    pub status: PrintRequestStatus,
-    pub parameters: PrintParameters,
-    pub updated_parameters: UpdatedParameters,
+    pub(crate) status: PrintRequestStatus,
+    pub(crate) parameters: PrintParameters,
+    pub(crate) updated_parameters: UpdatedParameters,
 }
 
 /// Los parámetros que ajustó el laboratorio. `None` es "sin ajuste": al imprimir se usa
 /// el del solicitante.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct UpdatedParameters {
-    pub material: Option<String>,
-    pub layer_height: Option<f64>,
-    pub infill_percent: Option<i64>,
-    pub infill_pattern: Option<String>,
-    pub supports: Option<bool>,
-    pub orientation: Option<String>,
-    pub quality: Option<String>,
+pub(crate) struct UpdatedParameters {
+    pub(crate) material: Option<String>,
+    pub(crate) layer_height: Option<f64>,
+    pub(crate) infill_percent: Option<i64>,
+    pub(crate) infill_pattern: Option<String>,
+    pub(crate) supports: Option<bool>,
+    pub(crate) orientation: Option<String>,
+    pub(crate) quality: Option<String>,
 }
 
 impl UpdatedParameters {
     /// Lee el formulario del operador, con los mismos nombres de campo que el del
     /// solicitante. Puede dejar campos en blanco; los que completa se validan igual.
-    pub fn from_form(form: &HashMap<String, String>) -> Result<Self, ApplicationError> {
+    pub(crate) fn from_form(form: &HashMap<String, String>) -> Result<Self, ApplicationError> {
         Ok(Self {
             material: optional_choice(form, "material", &MATERIALS, true)?,
             layer_height: optional_number(form, "layer_height", LAYER_HEIGHT_MIN, LAYER_HEIGHT_MAX, true)?,
@@ -105,33 +105,33 @@ impl UpdatedParameters {
 }
 
 impl PrintRequest {
-    pub fn ticket(&self) -> String {
+    pub(crate) fn ticket(&self) -> String {
         ticket_code(self.id, &self.created_at)
     }
 }
 
 /// El código del ticket: año y mes de creación y el id de la solicitud, "LMA-2026-11-00042".
-pub fn ticket_code(id: i64, created_at: &str) -> String {
+pub(crate) fn ticket_code(id: i64, created_at: &str) -> String {
     let year_month = created_at.get(..7).unwrap_or("0000-00");
     format!("LMA-{}-{:05}", year_month, id)
 }
 
 /// El subticket: el código del ticket y el número de pieza, "LMA-2026-11-00042-03".
-pub fn piece_code(ticket: &str, piece_number: i64) -> String {
+pub(crate) fn piece_code(ticket: &str, piece_number: i64) -> String {
     format!("{}-{:02}", ticket, piece_number)
 }
 
 /// Una cosa a imprimir. Se identifica con (solicitud, número de pieza), que es el
 /// subticket, y apunta al archivo que hay que imprimir.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Piece {
-    pub piece_number: i64,
-    pub file_number: i64,
-    pub status: PieceStatus,
+pub(crate) struct Piece {
+    pub(crate) piece_number: i64,
+    pub(crate) file_number: i64,
+    pub(crate) status: PieceStatus,
 }
 
 impl Piece {
-    pub fn code(&self, ticket: &str) -> String {
+    pub(crate) fn code(&self, ticket: &str) -> String {
         piece_code(ticket, self.piece_number)
     }
 }
@@ -140,14 +140,14 @@ impl Piece {
 /// Se guarda una vez y se crea una pieza por cada copia.
 #[cfg(test)]
 #[derive(Debug, PartialEq)]
-pub struct NewPrintFile {
-    pub file_name: String,
-    pub bytes: Vec<u8>,
-    pub copies: u32,
+pub(crate) struct NewPrintFile {
+    pub(crate) file_name: String,
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) copies: u32,
 }
 /// Una solicitud puede recibir un archivo más mientras no llegue al máximo de archivos,
 /// y cada archivo pide entre 1 y el máximo de copias.
-pub fn validate_new_file(existing_files: i64, copies: u32) -> Result<(), ApplicationError> {
+pub(crate) fn validate_new_file(existing_files: i64, copies: u32) -> Result<(), ApplicationError> {
     if existing_files >= MAX_FILES_PER_REQUEST {
         return Err(ApplicationError::BadRequest(format!(
             "se pueden subir hasta {} archivos por solicitud",
@@ -164,18 +164,18 @@ pub fn validate_new_file(existing_files: i64, copies: u32) -> Result<(), Applica
 }
 
 /// Una solicitud con sus archivos y piezas, como la lista la devuelve.
-pub type PrintRequestDetail = (PrintRequest, Vec<StlFile>, Vec<Piece>);
+pub(crate) type PrintRequestDetail = (PrintRequest, Vec<StlFile>, Vec<Piece>);
 
 #[derive(Debug, PartialEq)]
-pub struct NewPrintRequest {
-    pub name: String,
-    pub email: String,
-    pub description: String,
-    pub parameters: PrintParameters,
+pub(crate) struct NewPrintRequest {
+    pub(crate) name: String,
+    pub(crate) email: String,
+    pub(crate) description: String,
+    pub(crate) parameters: PrintParameters,
 }
 
 impl NewPrintRequest {
-    pub fn from_form(form: &HashMap<String, String>) -> Result<Self, ApplicationError> {
+    pub(crate) fn from_form(form: &HashMap<String, String>) -> Result<Self, ApplicationError> {
         let name = required_field(form, "name", MAX_NAME)?;
         let email = required_field(form, "email", MAX_EMAIL)?;
         let description = required_field(form, "description", MAX_DESCRIPTION)?;

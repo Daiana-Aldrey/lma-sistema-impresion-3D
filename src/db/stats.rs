@@ -113,14 +113,14 @@ fn row_to_run(row: RunRow) -> Result<PrintRun, ApplicationError> {
 impl Database {
     /// Los intentos de impresión terminados (finalizados o fallidos) que empezaron entre
     /// `from` (incluido) y `to` (excluido), en el formato "AAAA-MM-DDTHH:MM" de la agenda.
-    pub fn list_print_runs(&self, from: &str, to: &str) -> Result<Vec<PrintRun>, ApplicationError> {
+    pub(crate) fn list_print_runs(&self, from: &str, to: &str) -> Result<Vec<PrintRun>, ApplicationError> {
         let rows: Vec<RunRow> = self
             .runtime
             .block_on(sqlx::query_as(RUNS_SQL).bind(from).bind(to).fetch_all(&self.pool))?;
         rows.into_iter().map(row_to_run).collect()
     }
 
-    pub fn list_busy_periods(&self, from: &str, to: &str) -> Result<Vec<BusyPeriod>, ApplicationError> {
+    pub(crate) fn list_busy_periods(&self, from: &str, to: &str) -> Result<Vec<BusyPeriod>, ApplicationError> {
         let rows: Vec<(i64, String, Option<String>, bool)> = self
             .runtime
             .block_on(sqlx::query_as(BUSY_SQL).bind(from).bind(to).fetch_all(&self.pool))?;
@@ -136,7 +136,7 @@ impl Database {
             .collect()
     }
 
-    pub fn list_requests_for_stats(&self) -> Result<Vec<RequestRow>, ApplicationError> {
+    pub(crate) fn list_requests_for_stats(&self) -> Result<Vec<RequestRow>, ApplicationError> {
         let rows: Vec<(i64, String)> = self.runtime.block_on(
             sqlx::query_as("SELECT id, created_at FROM print_requests ORDER BY id").fetch_all(&self.pool),
         )?;
@@ -145,7 +145,7 @@ impl Database {
             .collect()
     }
 
-    pub fn list_pieces_for_stats(&self) -> Result<Vec<PieceRow>, ApplicationError> {
+    pub(crate) fn list_pieces_for_stats(&self) -> Result<Vec<PieceRow>, ApplicationError> {
         let rows: Vec<(i64, String)> = self.runtime.block_on(
             sqlx::query_as("SELECT print_request_id, status FROM pieces").fetch_all(&self.pool),
         )?;
@@ -160,7 +160,7 @@ impl Database {
             .collect::<Result<Vec<PieceRow>, ApplicationError>>()
     }
 
-    pub fn list_printers_for_stats(&self) -> Result<Vec<PrinterInfo>, ApplicationError> {
+    pub(crate) fn list_printers_for_stats(&self) -> Result<Vec<PrinterInfo>, ApplicationError> {
         let rows: Vec<(i64, String, bool, String)> = self.runtime.block_on(
             sqlx::query_as("SELECT id, name, active, created_at FROM printers ORDER BY id").fetch_all(&self.pool),
         )?;

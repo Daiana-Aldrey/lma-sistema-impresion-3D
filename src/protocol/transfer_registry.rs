@@ -9,23 +9,25 @@ use super::initial_header::InitialHeader;
 use super::transfer_session::{Direction, TransferSession};
 use crate::utils::error::ApplicationError;
 
-pub struct TransferRegistry {
+// Mutex simple: cada operación toca una sola sesión y no hay lecturas dominantes,
+// así un RwLock sólo añadiría overhead. El guard se suelta antes de tocar la base.
+pub(crate) struct TransferRegistry {
     sessions: Mutex<HashMap<String, TransferSession>>,
 }
 
 #[derive(Debug, PartialEq)]
-pub struct TransferStarted {
-    pub transfer_id: String,
-    pub total_segments: u16,
-    pub total_size: u32,
+pub(crate) struct TransferStarted {
+    pub(crate) transfer_id: String,
+    pub(crate) total_segments: u16,
+    pub(crate) total_size: u32,
 }
 
 #[derive(Debug, PartialEq)]
-pub struct UploadProgress {
-    pub db_file_id: i64,
-    pub received_segments: u16,
-    pub total_segments: u16,
-    pub finished: bool,
+pub(crate) struct UploadProgress {
+    pub(crate) db_file_id: i64,
+    pub(crate) received_segments: u16,
+    pub(crate) total_segments: u16,
+    pub(crate) finished: bool,
 }
 
 impl Default for TransferRegistry {
@@ -35,13 +37,13 @@ impl Default for TransferRegistry {
 }
 
 impl TransferRegistry {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             sessions: Mutex::new(HashMap::new()),
         }
     }
 
-    pub fn start(&self, direction: Direction, db_file_id: i64, header: &InitialHeader) -> TransferStarted {
+    pub(crate) fn start(&self, direction: Direction, db_file_id: i64, header: &InitialHeader) -> TransferStarted {
         let transfer_id = Uuid::new_v4().to_string();
         let session = TransferSession::new(direction, db_file_id, header);
         let started = TransferStarted {
@@ -53,7 +55,7 @@ impl TransferRegistry {
         started
     }
 
-    pub fn receive_segment<F>(
+    pub(crate) fn receive_segment<F>(
         &self,
         segment: &FileHandler,
         session_token: &str,
@@ -113,7 +115,7 @@ impl TransferRegistry {
         })
     }
 
-    pub fn next_segment<F>(
+    pub(crate) fn next_segment<F>(
         &self,
         transfer_id: &str,
         session_token: &str,
@@ -169,7 +171,7 @@ impl TransferRegistry {
 
     /// Removes the sessions closed due to errores/disconections if max_idle seconds happened
     /// since its last call
-    pub fn reap_dead(&self, max_idle: Duration) {
+    pub(crate) fn reap_dead(&self, max_idle: Duration) {
         let now = Instant::now();
         self.sessions
             .lock()

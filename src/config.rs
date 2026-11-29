@@ -4,18 +4,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Lee un archivo .env sin modificar las variables del proceso.
-pub fn load_dotenv_file(path: &Path) -> HashMap<String, String> {
+pub(crate) fn load_dotenv_file(path: &Path) -> HashMap<String, String> {
     let Ok(content) = fs::read_to_string(path) else {
         return HashMap::new();
     };
     parse_dotenv(&content)
 }
 
-pub fn load_dotenv() -> HashMap<String, String> {
+pub(crate) fn load_dotenv() -> HashMap<String, String> {
     load_dotenv_file(Path::new(".env"))
 }
 
-pub fn parse_dotenv(content: &str) -> HashMap<String, String> {
+pub(crate) fn parse_dotenv(content: &str) -> HashMap<String, String> {
     let mut values = HashMap::new();
     for raw_line in content.lines() {
         let line = raw_line.trim();
@@ -47,26 +47,26 @@ fn unquote_env_value(value: &str) -> String {
 }
 
 /// Busca primero en las variables de entorno del proceso y, si no está, en el `.env`.
-pub fn lookup_env(dotenv: &HashMap<String, String>, name: &str) -> Option<String> {
+pub(crate) fn lookup_env(dotenv: &HashMap<String, String>, name: &str) -> Option<String> {
     env::var(name).ok().or_else(|| dotenv.get(name).cloned())
 }
 
 #[derive(Debug)]
-pub struct ServerConfiguration {
-    pub host: String,
-    pub port: u16,
-    pub database_url: String,
-    pub static_dir: PathBuf,
-    pub files_dir: PathBuf,
+pub(crate) struct ServerConfiguration {
+    pub(crate) host: String,
+    pub(crate) port: u16,
+    pub(crate) database_url: String,
+    pub(crate) static_dir: PathBuf,
+    pub(crate) files_dir: PathBuf,
 }
 
 impl ServerConfiguration {
     #[cfg(test)]
-    pub fn load_from_environment_variables() -> Self {
+    pub(crate) fn load_from_environment_variables() -> Self {
         Self::from_lookup(|name| env::var(name).ok())
     }
 
-    pub fn load_from_dotenv(dotenv: &HashMap<String, String>) -> Self {
+    pub(crate) fn load_from_dotenv(dotenv: &HashMap<String, String>) -> Self {
         Self::from_lookup(|name| lookup_env(dotenv, name))
     }
 
@@ -94,18 +94,18 @@ impl ServerConfiguration {
         }
     }
 
-    pub fn get_address(&self) -> String {
+    pub(crate) fn get_address(&self) -> String {
         format!("{}:{}", self.host, self.port)
     }
 }
 
-pub struct SlicerConfig {
-    pub program: String,
-    pub profile_path: String,
+pub(crate) struct SlicerConfig {
+    pub(crate) program: String,
+    pub(crate) profile_path: String,
 }
 
 impl SlicerConfig {
-    pub fn load_from_dotenv(dotenv: &HashMap<String, String>) -> Self {
+    pub(crate) fn load_from_dotenv(dotenv: &HashMap<String, String>) -> Self {
         Self::from_lookup(|name| lookup_env(dotenv, name))
     }
 
@@ -124,20 +124,20 @@ const DEFAULT_SESSION_HOURS: i64 = 8;
 const DEFAULT_ADMIN_PASSWORD: &str = "12345678";
 
 /// Datos del superadmin inicial (solo se usan si todavía no existe) y duración de las sesiones.
-pub struct AuthConfig {
-    pub admin_username: String,
-    pub admin_email: String,
-    pub admin_password: String,
-    pub session_hours: i64,
+pub(crate) struct AuthConfig {
+    pub(crate) admin_username: String,
+    pub(crate) admin_email: String,
+    pub(crate) admin_password: String,
+    pub(crate) session_hours: i64,
 }
 
 impl AuthConfig {
     #[cfg(test)]
-    pub fn load_from_environment_variables() -> Self {
+    pub(crate) fn load_from_environment_variables() -> Self {
         Self::from_lookup(|name| env::var(name).ok())
     }
 
-    pub fn load_from_dotenv(dotenv: &HashMap<String, String>) -> Self {
+    pub(crate) fn load_from_dotenv(dotenv: &HashMap<String, String>) -> Self {
         Self::from_lookup(|name| lookup_env(dotenv, name))
     }
 
@@ -158,7 +158,7 @@ impl AuthConfig {
         }
     }
 
-    pub fn uses_default_password(&self) -> bool {
+    pub(crate) fn uses_default_password(&self) -> bool {
         self.admin_password == DEFAULT_ADMIN_PASSWORD
     }
 }
@@ -172,10 +172,10 @@ fn parse_session_hours(value: Option<String>) -> i64 {
 
 const DEFAULT_SMTP_PORT: u16 = 587;
 /// Correo único obligatorio del laboratorio para el modo global y los avisos de recepción.
-pub const LAB_EMAIL_FROM: &str = "lma@fi.uba.ar";
+pub(crate) const LAB_EMAIL_FROM: &str = "lma@fi.uba.ar";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SmtpTlsMode {
+pub(crate) enum SmtpTlsMode {
     StartTls,
     Tls,
     None,
@@ -185,22 +185,22 @@ pub enum SmtpTlsMode {
 /// real queda deshabilitado y las notificaciones solo quedan registradas en la base.
 /// Si `smtp_host` es `"mock"`, el servidor levanta un SMTP de juguete local para pruebas/demos.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EmailConfig {
-    pub smtp_host: Option<String>,
-    pub smtp_port: u16,
-    pub smtp_user: Option<String>,
-    pub smtp_password: Option<String>,
-    pub from_address: String,
-    pub smtp_tls: SmtpTlsMode,
+pub(crate) struct EmailConfig {
+    pub(crate) smtp_host: Option<String>,
+    pub(crate) smtp_port: u16,
+    pub(crate) smtp_user: Option<String>,
+    pub(crate) smtp_password: Option<String>,
+    pub(crate) from_address: String,
+    pub(crate) smtp_tls: SmtpTlsMode,
 }
 
 impl EmailConfig {
     #[cfg(test)]
-    pub fn load_from_environment_variables() -> Self {
+    pub(crate) fn load_from_environment_variables() -> Self {
         Self::from_lookup(|name| env::var(name).ok())
     }
 
-    pub fn load_from_dotenv(dotenv: &HashMap<String, String>) -> Self {
+    pub(crate) fn load_from_dotenv(dotenv: &HashMap<String, String>) -> Self {
         Self::from_lookup(|name| lookup_env(dotenv, name))
     }
 
@@ -222,7 +222,7 @@ impl EmailConfig {
         }
     }
 
-    pub fn is_mock(&self) -> bool {
+    pub(crate) fn is_mock(&self) -> bool {
         self.smtp_host
             .as_deref()
             .is_some_and(|host| host.trim().eq_ignore_ascii_case("mock"))

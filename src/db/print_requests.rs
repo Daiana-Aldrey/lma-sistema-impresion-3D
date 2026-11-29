@@ -171,7 +171,7 @@ fn row_to_piece(
 
 impl Database {
 
-    pub fn list_print_requests(&self) -> Result<Vec<PrintRequest>, ApplicationError> {
+    pub(crate) fn list_print_requests(&self) -> Result<Vec<PrintRequest>, ApplicationError> {
         let list_query =
             format!("SELECT {REQUEST_COLUMNS} FROM print_requests ORDER BY id DESC");
         let rows: Vec<PrintRequestRow> = self.runtime.block_on(
@@ -186,7 +186,7 @@ impl Database {
 
     /// Todas las solicitudes con sus archivos y piezas. Son tres consultas en total
     /// (no tres por solicitud): se traen todos los archivos y piezas y se reparten acá.
-    pub fn list_print_requests_with_files(&self) -> Result<Vec<PrintRequestDetail>, ApplicationError> {
+    pub(crate) fn list_print_requests_with_files(&self) -> Result<Vec<PrintRequestDetail>, ApplicationError> {
         let requests = self.list_print_requests()?;
 
         let files_query = format!("SELECT {FILE_COLUMNS} FROM print_files ORDER BY print_request_id, file_number");
@@ -220,7 +220,7 @@ impl Database {
         )
     }
 
-    pub fn get_slicing_parameters(
+    pub(crate) fn get_slicing_parameters(
         &self,
         print_request_id: i64,
     ) -> Result<Option<SlicingParameters>, ApplicationError> {
@@ -233,7 +233,7 @@ impl Database {
     /// Solo para los tests: agrega un archivo, con el número siguiente, a una solicitud
     /// ya creada. En la aplicación los archivos llegan por la transferencia por chunks.
     #[cfg(test)]
-    pub fn save_stl(
+    pub(crate) fn save_stl(
         &self,
         print_request_id: i64,
         file_name: &str,
@@ -278,7 +278,7 @@ impl Database {
             .await?)
     }
 
-    pub fn get_file(&self, key: FileKey) -> Result<Option<StlFile>, ApplicationError> {
+    pub(crate) fn get_file(&self, key: FileKey) -> Result<Option<StlFile>, ApplicationError> {
         let query = format!(
             "SELECT {FILE_COLUMNS} FROM print_files WHERE print_request_id = ? AND file_number = ?"
         );
@@ -302,7 +302,7 @@ impl Database {
         )?)
     }
 
-    pub fn get_stl(&self, key: FileKey) -> Result<Option<Vec<u8>>, ApplicationError> {
+    pub(crate) fn get_stl(&self, key: FileKey) -> Result<Option<Vec<u8>>, ApplicationError> {
         match self.file_paths(key)? {
             Some((model_path, _)) => Ok(Some(self.files.read(&model_path)?)),
             None => Ok(None),
@@ -310,14 +310,14 @@ impl Database {
     }
 
     /// Dónde está el modelo en disco, para que el slicer lo lea sin copiarlo.
-    pub fn model_location(&self, key: FileKey) -> Result<Option<PathBuf>, ApplicationError> {
+    pub(crate) fn model_location(&self, key: FileKey) -> Result<Option<PathBuf>, ApplicationError> {
         Ok(self
             .file_paths(key)?
             .map(|(model_path, _)| self.files.absolute(&model_path)))
     }
 
     #[cfg(test)]
-    pub fn get_gcode(&self, key: FileKey) -> Result<Option<String>, ApplicationError> {
+    pub(crate) fn get_gcode(&self, key: FileKey) -> Result<Option<String>, ApplicationError> {
         match self.file_paths(key)? {
             Some((_, Some(gcode_path))) => {
                 let bytes = self.files.read(&gcode_path)?;
@@ -327,7 +327,7 @@ impl Database {
         }
     }
 
-    pub fn save_slicing_error(&self, key: FileKey, message: &str) -> Result<(), ApplicationError> {
+    pub(crate) fn save_slicing_error(&self, key: FileKey, message: &str) -> Result<(), ApplicationError> {
         self.runtime.block_on(
             sqlx::query(
                 "UPDATE print_files SET slicing_status = 'error', slicing_error = ? \
@@ -341,7 +341,7 @@ impl Database {
         Ok(())
     }
 
-    pub fn pending_stl_keys(&self) -> Result<Vec<FileKey>, ApplicationError> {
+    pub(crate) fn pending_stl_keys(&self) -> Result<Vec<FileKey>, ApplicationError> {
         let rows: Vec<(i64, i64)> = self.runtime.block_on(
             sqlx::query_as(
                 "SELECT print_request_id, file_number FROM print_files \
@@ -360,7 +360,7 @@ impl Database {
 
     /// Crea la fila en `print_files`, el archivo vacío en disco con su tamaño final y las
     /// `copies` piezas, en una transacción. Los chunks después se escriben en su lugar.
-    pub fn create_empty_stl_file(
+    pub(crate) fn create_empty_stl_file(
         &self,
         print_request_id: i64,
         file_name: &str,
@@ -427,7 +427,7 @@ impl Database {
 
     /// Escribe `chunk` en `offset` del archivo en disco, sin tocar el resto. No deja
     /// escribir más allá del tamaño que se declaró al crear el archivo.
-    pub fn append_stl_chunk(
+    pub(crate) fn append_stl_chunk(
         &self,
         rowid: i64,
         offset: u64,
@@ -449,7 +449,7 @@ impl Database {
         Ok(self.files.write_at(&model_path, offset, chunk)?)
     }
 
-    pub fn get_transfer_download_info(
+    pub(crate) fn get_transfer_download_info(
         &self,
         key: FileKey,
         is_gcode: bool,
@@ -480,7 +480,7 @@ impl Database {
         }
     }
 
-    pub fn get_transfer_chunk(
+    pub(crate) fn get_transfer_chunk(
         &self,
         rowid: i64,
         is_gcode: bool,
@@ -496,7 +496,7 @@ impl Database {
         Ok(self.files.read_at(&path, offset, len)?)
     }
     ///Indicates the state of the file for the slicer
-    pub fn mark_stl_ready(&self, rowid: i64) -> Result<Option<FileKey>, ApplicationError> {
+    pub(crate) fn mark_stl_ready(&self, rowid: i64) -> Result<Option<FileKey>, ApplicationError> {
         let row: Option<(i64, i64)> = self.runtime.block_on(
             sqlx::query_as(
                 "UPDATE print_files \
@@ -513,7 +513,7 @@ impl Database {
         }))
     }
     #[cfg(test)]
-    pub fn create_print_request(
+    pub(crate) fn create_print_request(
         &self,
         new_request: &NewPrintRequest,
     ) -> Result<PrintRequest, ApplicationError> {
@@ -527,7 +527,7 @@ impl Database {
         row_to_print_request(row)
     }
     #[cfg(test)]
-    pub fn create_print_request_with_files(
+    pub(crate) fn create_print_request_with_files(
         &self,
         new_request: &NewPrintRequest,
         files: &[NewPrintFile],
@@ -610,7 +610,7 @@ impl Database {
                 .collect::<Result<Vec<Piece>, ApplicationError>>()?,
         ))
     }
-    pub fn count_files(&self, print_request_id: i64) -> Result<i64, ApplicationError> {
+    pub(crate) fn count_files(&self, print_request_id: i64) -> Result<i64, ApplicationError> {
         let (count,): (i64,) = self.runtime.block_on(
             sqlx::query_as("SELECT COUNT(*) FROM print_files WHERE print_request_id = ?")
                 .bind(print_request_id)
@@ -619,7 +619,7 @@ impl Database {
         Ok(count)
     }
 
-    pub fn delete_pieces_for_file(&self, key: FileKey) -> Result<(), ApplicationError> {
+    pub(crate) fn delete_pieces_for_file(&self, key: FileKey) -> Result<(), ApplicationError> {
         self.runtime.block_on(
             sqlx::query("DELETE FROM pieces WHERE print_request_id = ? AND file_number = ?")
                 .bind(key.print_request_id)
@@ -632,7 +632,7 @@ impl Database {
 
 /// Los parámetros vigentes para el slicer: el ajuste del operador o, si no hay, el del solicitante.
 impl Transaction<'_> {
-    pub fn insert_request(&mut self, new_request: &NewPrintRequest) -> Result<PrintRequest, ApplicationError> {
+    pub(crate) fn insert_request(&mut self, new_request: &NewPrintRequest) -> Result<PrintRequest, ApplicationError> {
         let query = format!(
             "INSERT INTO print_requests ({INSERT_COLUMNS}) VALUES ({INSERT_PLACEHOLDERS}) \
              RETURNING {REQUEST_COLUMNS}"
@@ -645,7 +645,7 @@ impl Transaction<'_> {
 
     /// Guarda el G-code del slicer solo si el archivo sigue con el automático: si mientras
     /// tanto un operador subió el suyo, no se toca. Devuelve si lo guardó.
-    pub fn save_auto_gcode(&mut self, key: FileKey, gcode: &Gcode) -> Result<bool, ApplicationError> {
+    pub(crate) fn save_auto_gcode(&mut self, key: FileKey, gcode: &Gcode) -> Result<bool, ApplicationError> {
         let gcode_path = FileStore::gcode_path(key);
         let updated = self.runtime.block_on(
             sqlx::query(
@@ -667,11 +667,11 @@ impl Transaction<'_> {
         Ok(saved)
     }
 
-    pub fn slicing_parameters(&mut self, print_request_id: i64) -> Result<Option<SlicingParameters>, ApplicationError> {
+    pub(crate) fn slicing_parameters(&mut self, print_request_id: i64) -> Result<Option<SlicingParameters>, ApplicationError> {
         Ok(self.runtime.block_on(slicing_parameters(&mut self.connection, print_request_id))?)
     }
 
-    pub fn started_pieces(&mut self, print_request_id: i64) -> Result<i64, ApplicationError> {
+    pub(crate) fn started_pieces(&mut self, print_request_id: i64) -> Result<i64, ApplicationError> {
         let (started,): (i64,) = self.runtime.block_on(
             sqlx::query_as(
                 "SELECT COUNT(*) FROM pieces \
@@ -683,7 +683,7 @@ impl Transaction<'_> {
         Ok(started)
     }
 
-    pub fn set_updated_parameters(&mut self, print_request_id: i64, updated: &UpdatedParameters) -> Result<(), ApplicationError> {
+    pub(crate) fn set_updated_parameters(&mut self, print_request_id: i64, updated: &UpdatedParameters) -> Result<(), ApplicationError> {
         self.runtime.block_on(
             sqlx::query(
                 "UPDATE print_requests SET material_updated = ?, layer_height_updated = ?, \
@@ -706,7 +706,7 @@ impl Transaction<'_> {
 
     /// Los G-code automáticos de la solicitud vuelven a 'pending' (si el servidor se
     /// reinicia, se retoman). Devuelve esos archivos.
-    pub fn mark_auto_gcode_pending(&mut self, print_request_id: i64) -> Result<Vec<FileKey>, ApplicationError> {
+    pub(crate) fn mark_auto_gcode_pending(&mut self, print_request_id: i64) -> Result<Vec<FileKey>, ApplicationError> {
         let files: Vec<(i64,)> = self.runtime.block_on(
             sqlx::query_as(
                 "UPDATE print_files SET slicing_status = 'pending', slicing_error = NULL \

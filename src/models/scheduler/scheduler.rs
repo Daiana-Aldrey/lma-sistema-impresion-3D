@@ -7,7 +7,7 @@ use super::time_range::TimeRange;
 use crate::models::lma::printer::Printer;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SchedulerError {
+pub(crate) enum SchedulerError {
     JobNotFound(JobId),
     PrinterNotFound(i64),
     PrinterUnavailable(i64),
@@ -33,23 +33,23 @@ impl fmt::Display for SchedulerError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ScheduledJob {
-    pub printer_id: i64,
-    pub job: JobRequest,
-    pub slot: TimeRange,
+pub(crate) struct ScheduledJob {
+    pub(crate) printer_id: i64,
+    pub(crate) job: JobRequest,
+    pub(crate) slot: TimeRange,
 }
 
 // El estado vive en la base (db/agenda.rs): para cada operación se arma un Scheduler con
 // lo que hay guardado, se calcula y se guarda el resultado.
-pub struct Scheduler {
-    pub queue: JobQueue,
-    pub printers: Vec<Printer>,
-    pub scheduled_jobs: Vec<ScheduledJob>,
-    pub hours: LabHours,
+pub(crate) struct Scheduler {
+    pub(crate) queue: JobQueue,
+    pub(crate) printers: Vec<Printer>,
+    pub(crate) scheduled_jobs: Vec<ScheduledJob>,
+    pub(crate) hours: LabHours,
 }
 
 impl Scheduler {
-    pub fn new(printers: Vec<Printer>, hours: LabHours) -> Self {
+    pub(crate) fn new(printers: Vec<Printer>, hours: LabHours) -> Self {
         Self {
             queue: JobQueue::new(),
             printers,
@@ -58,14 +58,14 @@ impl Scheduler {
         }
     }
 
-    pub fn enqueue_job(&mut self, job: JobRequest) {
+    pub(crate) fn enqueue_job(&mut self, job: JobRequest) {
         self.queue.enqueue(job);
     }
 
     // Saca de la cola el próximo trabajo y lo ubica en la impresora donde pueda empezar
     // antes (si dos empiezan a la misma hora, gana la primera). Si ninguna puede
     // recibirlo, vuelve a la cola.
-    pub fn dispatch_next_job(
+    pub(crate) fn dispatch_next_job(
         &mut self,
         current_time: DateTime<Utc>,
     ) -> Option<(i64, JobRequest, TimeRange)> {
@@ -112,7 +112,7 @@ impl Scheduler {
     // Un trabajo que no entra en ninguna impresora vuelve a quedar primero en la cola: se
     // aparta para seguir con los demás (sigue esperando en la base y se vuelve a intentar
     // en la próxima planificación).
-    pub fn dispatch_all(&mut self, current_time: DateTime<Utc>) -> Vec<ScheduledJob> {
+    pub(crate) fn dispatch_all(&mut self, current_time: DateTime<Utc>) -> Vec<ScheduledJob> {
         let mut scheduled = Vec::new();
         while !self.queue.is_empty() {
             match self.dispatch_next_job(current_time) {
@@ -130,7 +130,7 @@ impl Scheduler {
     }
 
     // Mueve un trabajo agendado a otra impresora u horario, con la misma duración.
-    pub fn reschedule_job(
+    pub(crate) fn reschedule_job(
         &mut self,
         job_id: JobId,
         printer_id: i64,
@@ -158,7 +158,7 @@ impl Scheduler {
     }
 
     // Devuelve un trabajo agendado.
-    pub fn scheduled_job(&self, job_id: JobId) -> Result<&ScheduledJob, SchedulerError> {
+    pub(crate) fn scheduled_job(&self, job_id: JobId) -> Result<&ScheduledJob, SchedulerError> {
         Ok(&self.scheduled_jobs[self.scheduled_index(job_id)?])
     }
 
@@ -202,7 +202,7 @@ impl Scheduler {
     }
 }
 
-pub fn slot_bounds(slot: &TimeRange) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+pub(crate) fn slot_bounds(slot: &TimeRange) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
     match slot {
         TimeRange::Absolute { start, end } => Some((*start, *end)),
     }

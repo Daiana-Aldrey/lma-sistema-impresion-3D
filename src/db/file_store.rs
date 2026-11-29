@@ -6,19 +6,19 @@ use crate::models::print_file::{FileKey, model_format};
 
 /// La carpeta donde se guardan los modelos y los G-code. La base guarda las rutas
 /// relativas a esta carpeta, así se puede montar en otro lugar sin tocar la base.
-pub struct FileStore {
+pub(crate) struct FileStore {
     root: PathBuf,
 }
 
 impl FileStore {
-    pub fn new(root: &Path) -> io::Result<Self> {
+    pub(crate) fn new(root: &Path) -> io::Result<Self> {
         fs::create_dir_all(root)?;
         Ok(Self {
             root: root.to_path_buf(),
         })
     }
 
-    pub fn model_path(key: FileKey, file_name: &str) -> String {
+    pub(crate) fn model_path(key: FileKey, file_name: &str) -> String {
         format!(
             "{}/{}.{}",
             key.print_request_id,
@@ -27,34 +27,34 @@ impl FileStore {
         )
     }
 
-    pub fn gcode_path(key: FileKey) -> String {
+    pub(crate) fn gcode_path(key: FileKey) -> String {
         format!("{}/{}.gcode", key.print_request_id, key.file_number)
     }
 
-    pub fn absolute(&self, relative: &str) -> PathBuf {
+    pub(crate) fn absolute(&self, relative: &str) -> PathBuf {
         self.root.join(relative)
     }
 
-    pub fn create(&self, relative: &str, size: u64) -> io::Result<()> {
+    pub(crate) fn create(&self, relative: &str, size: u64) -> io::Result<()> {
         let file = File::create(self.prepare(relative)?)?;
         file.set_len(size)
     }
 
-    pub fn write(&self, relative: &str, bytes: &[u8]) -> io::Result<()> {
+    pub(crate) fn write(&self, relative: &str, bytes: &[u8]) -> io::Result<()> {
         fs::write(self.prepare(relative)?, bytes)
     }
 
-    pub fn write_at(&self, relative: &str, offset: u64, bytes: &[u8]) -> io::Result<()> {
+    pub(crate) fn write_at(&self, relative: &str, offset: u64, bytes: &[u8]) -> io::Result<()> {
         let mut file = OpenOptions::new().write(true).open(self.absolute(relative))?;
         file.seek(SeekFrom::Start(offset))?;
         file.write_all(bytes)
     }
 
-    pub fn read(&self, relative: &str) -> io::Result<Vec<u8>> {
+    pub(crate) fn read(&self, relative: &str) -> io::Result<Vec<u8>> {
         fs::read(self.absolute(relative))
     }
 
-    pub fn read_at(&self, relative: &str, offset: u64, len: usize) -> io::Result<Vec<u8>> {
+    pub(crate) fn read_at(&self, relative: &str, offset: u64, len: usize) -> io::Result<Vec<u8>> {
         let mut file = File::open(self.absolute(relative))?;
         file.seek(SeekFrom::Start(offset))?;
         let mut bytes = Vec::with_capacity(len);
@@ -62,7 +62,7 @@ impl FileStore {
         Ok(bytes)
     }
 
-    pub fn len(&self, relative: &str) -> io::Result<u64> {
+    pub(crate) fn len(&self, relative: &str) -> io::Result<u64> {
         fs::metadata(self.absolute(relative)).map(|metadata| metadata.len())
     }
 

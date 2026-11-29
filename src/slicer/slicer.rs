@@ -41,7 +41,7 @@ fn prusa_fill_pattern(pattern: &str) -> Option<&'static str> {
 
 /// PrusaSlicer lee el modelo directo de donde está guardado y deja el G-code en una
 /// carpeta temporal, que se borra al terminar.
-pub fn slice(
+pub(crate) fn slice(
     config: &SlicerConfig,
     file: FileKey,
     model_path: &Path,

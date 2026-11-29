@@ -50,14 +50,14 @@ pub(super) async fn insert_notification(
 }
 
 impl Transaction<'_> {
-    pub fn email_sender_mode(&mut self) -> Result<EmailSenderMode, ApplicationError> {
+    pub(crate) fn email_sender_mode(&mut self) -> Result<EmailSenderMode, ApplicationError> {
         let (mode,): (String,) = self.runtime.block_on(
             sqlx::query_as("SELECT sender_mode FROM email_settings WHERE id = 1").fetch_one(&mut *self.connection),
         )?;
         parse_sender_mode(&mode)
     }
 
-    pub fn user_email(&mut self, user_id: i64) -> Result<Option<String>, ApplicationError> {
+    pub(crate) fn user_email(&mut self, user_id: i64) -> Result<Option<String>, ApplicationError> {
         let row: Option<(String,)> = self.runtime.block_on(
             sqlx::query_as("SELECT email FROM users WHERE id = ?")
                 .bind(user_id)
@@ -67,7 +67,7 @@ impl Transaction<'_> {
     }
 
     /// Guarda el mail si todavía no había uno del mismo tipo para esa solicitud.
-    pub fn insert_notification(&mut self, notification: &NewNotification) -> Result<(), ApplicationError> {
+    pub(crate) fn insert_notification(&mut self, notification: &NewNotification) -> Result<(), ApplicationError> {
         self.runtime.block_on(insert_notification(
             &mut self.connection,
             notification.print_request_id,
@@ -88,7 +88,7 @@ fn parse_sender_mode(mode: &str) -> Result<EmailSenderMode, ApplicationError> {
 }
 
 impl Database {
-    pub fn email_sender_mode(&self) -> Result<EmailSenderMode, ApplicationError> {
+    pub(crate) fn email_sender_mode(&self) -> Result<EmailSenderMode, ApplicationError> {
         let (mode,): (String,) = self.runtime.block_on(
             sqlx::query_as("SELECT sender_mode FROM email_settings WHERE id = 1")
                 .fetch_one(&self.pool),
@@ -96,7 +96,7 @@ impl Database {
         parse_sender_mode(&mode)
     }
 
-    pub fn set_email_sender_mode(&self, mode: EmailSenderMode) -> Result<(), ApplicationError> {
+    pub(crate) fn set_email_sender_mode(&self, mode: EmailSenderMode) -> Result<(), ApplicationError> {
         self.runtime.block_on(
             sqlx::query("UPDATE email_settings SET sender_mode = ? WHERE id = 1")
                 .bind(mode.as_str())
@@ -106,7 +106,7 @@ impl Database {
     }
 
     /// Notificaciones pendientes de envío, en el orden en que se crearon.
-    pub fn pending_notifications(&self) -> Result<Vec<PendingNotification>, ApplicationError> {
+    pub(crate) fn pending_notifications(&self) -> Result<Vec<PendingNotification>, ApplicationError> {
         let rows: Vec<PendingRow> = self.runtime.block_on(
             sqlx::query_as(
                 "SELECT id, print_request_id, kind, sender_email, email, subject, body \
@@ -132,7 +132,7 @@ impl Database {
             .collect())
     }
 
-    pub fn mark_notification_sent(&self, id: i64) -> Result<(), ApplicationError> {
+    pub(crate) fn mark_notification_sent(&self, id: i64) -> Result<(), ApplicationError> {
         self.runtime.block_on(
             sqlx::query("UPDATE notifications SET sent_at = datetime('now') WHERE id = ?")
                 .bind(id)
@@ -142,7 +142,7 @@ impl Database {
     }
 
     /// Historial de correos generados (del más nuevo al más viejo).
-    pub fn list_notifications(&self) -> Result<Vec<NotificationRecord>, ApplicationError> {
+    pub(crate) fn list_notifications(&self) -> Result<Vec<NotificationRecord>, ApplicationError> {
         let rows: Vec<NotificationListRow> = self.runtime.block_on(
             sqlx::query_as(
                 "SELECT n.id, n.print_request_id, r.created_at, r.name, n.kind, \
@@ -186,7 +186,7 @@ impl Database {
     }
 
     #[cfg(test)]
-    pub fn notification_kinds(&self, print_request_id: i64) -> Result<Vec<String>, ApplicationError> {
+    pub(crate) fn notification_kinds(&self, print_request_id: i64) -> Result<Vec<String>, ApplicationError> {
         let rows: Vec<(String,)> = self.runtime.block_on(
             sqlx::query_as("SELECT kind FROM notifications WHERE print_request_id = ? ORDER BY id")
                 .bind(print_request_id)
