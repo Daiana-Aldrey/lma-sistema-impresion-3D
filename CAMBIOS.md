@@ -442,7 +442,7 @@ La página nueva, "Consultar estado de mi solicitud" (`#estado`), pide el númer
 
 También probé en Chrome los seis estados, un email incorrecto, el botón del inicio y el tamaño de celular, con el servidor real y una base temporal. Revisé el mail con el link en la base, pero no lo mandé. No probé en Chrome el mensaje que aparece al enviar una solicitud.
 
-### Pendiente
+### Limitación conocida
 
 **La página depende de internet para abrir.** `index.html` carga Tailwind y Font Awesome desde otros servidores. Con la descarga de Tailwind interrumpida, la página tardó entre 33 y 35 s en abrir, también con la versión del servidor de `65c105a`. Si el laboratorio se queda sin internet, también pueden faltar estilos e íconos. Se resolvería sirviendo esos archivos desde nuestro servidor. En una prueba tampoco cargó el logo, que sí sale de nuestro servidor; no volvió a pasar y no encontré la causa.
 
@@ -475,3 +475,35 @@ Las transacciones se hacen de a una, también la de la consulta de estado, aunqu
 ### Estado
 
 El test nuevo es `test_concurrent_writes_wait_for_their_turn`: 8 hilos crean archivos y cambian estados a la vez. Sin el arreglo falló 3 de 3 veces; con él pasó 8 de 8. En total pasan 309 tests del backend y hay 7 ignorados. El build con `-Dwarnings`, clippy y fmt no dan avisos.
+
+---
+
+## 8. Docker, README y scripts
+
+### Qué pasaba
+
+- **Docker no compilaba desde un clon limpio.** El `Dockerfile` copia `Cargo.lock`, pero `.gitignore` evitaba que se subiera.
+- **El README y los scripts usaban la API vieja.** Creaban la solicitud y subían el archivo en un solo pedido `multipart`, que ahora responde 400. El README también tenía rutas que ya no existen, el límite viejo de 10 MB y la descripción del servidor anterior. Además, decía que `docker compose down -v` borraba los datos, pero `data/` es una carpeta de la máquina y no se borra.
+
+### Cómo quedó
+
+- **`Cargo.lock`:** lo saqué de `.gitignore`. Se suben el del backend y el de `frontend/`, así todos compilan con las mismas versiones de las dependencias.
+- **`scripts/subir_solicitud.sh` (nuevo):** envía una solicitud con los mismos pasos que la página: crearla, subir el archivo en segmentos de 64 KB y confirmar el envío.
+- **`scripts/carga_concurrente.sh`:** usa el script anterior para enviar varias solicitudes a la vez y cuenta cuántas se completaron.
+- **`scripts/cliente_lento.sh`:** manda un pedido grande despacio y mide `/health` mientras tanto. Ese pedido no es una solicitud válida, así que no guarda nada.
+- **README:** actualicé los ejemplos, las rutas, los límites, el funcionamiento del servidor, cómo borrar los datos con Docker y la estructura del proyecto.
+
+### Pruebas
+
+Con un servidor temporal:
+
+| Prueba | Resultado |
+|---|---|
+| Subir un archivo de 336 KB, en varios segmentos | queda idéntico al original |
+| Subir un archivo inválido | el script muestra el error y termina con código 1 |
+| 20 solicitudes a la vez | se completan las 20 |
+| `/health` mientras hay una subida lenta | responde en menos de 1 ms |
+
+### Pendientes
+
+Quedan el uso de CPU con clientes lentos, que lo arregla Gonza, y los demás puntos del servidor. Están explicados en los pendientes de la sección 4.

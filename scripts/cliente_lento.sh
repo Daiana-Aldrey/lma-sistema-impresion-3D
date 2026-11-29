@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Demuestra que un cliente con subida lenta frena a los demas.
-# Sube un STL grande despacio (--limit-rate) y, mientras tanto, mide cuanto
-# tarda un pedido normal a /health. Si el servidor atendiera las conexiones
-# en paralelo, el pedido normal tardaria milisegundos; si las lee de a una,
-# tarda lo que dura la subida lenta.
+# Demuestra que un cliente con subida lenta no frena a los demas.
+# Manda un pedido grande despacio (--limit-rate) y, mientras tanto, mide cuanto
+# tarda un pedido normal a /health: tiene que tardar milisegundos. Si el servidor
+# leyera las conexiones de a una, tardaria lo que dura la subida lenta.
+# El pedido grande no es una solicitud valida, asi que no guarda nada: el
+# servidor lo lee entero y responde 400.
 #
 # Uso: ./cliente_lento.sh [RATE=50k] [URL=http://localhost:8080]
 # El servidor tiene que estar corriendo (cargo run) en otra terminal.
@@ -13,8 +14,8 @@ URL=${2:-http://localhost:8080}
 DIR=$(mktemp -d)
 trap 'rm -rf "$DIR"' EXIT
 
-# 1. Genero un STL grande (~1.4 MB) repitiendo un facet valido, para que la
-#    subida tarde lo suficiente como para notar el bloqueo.
+# 1. Genero un archivo grande (~1.4 MB), para que la subida tarde lo suficiente
+#    como para notar un bloqueo.
 {
   echo "solid big"
   for _ in $(seq 1 15000); do
@@ -29,9 +30,9 @@ curl -s -o /dev/null -w "referencia (servidor tranquilo) -> %{time_total}s\n" "$
 
 # 3. Lanzo la subida lenta en segundo plano.
 echo "Lanzando subida lenta a $RATE ..."
-curl -s -o /dev/null --limit-rate "$RATE" -X POST "$URL/api/v1/print-requests" \
-  -F "name=Lento" -F "email=lento@fi.uba.ar" -F "description=subida lenta" \
-  -F "stl=@$DIR/grande.stl" &
+curl -s -o /dev/null -w "subida lenta -> HTTP %{http_code} en %{time_total}s\n" \
+  --limit-rate "$RATE" -X POST "$URL/api/v1/print-requests" \
+  --data-binary "@$DIR/grande.stl" &
 LENTO_PID=$!
 
 # 4. Mientras el lento sube, mido un pedido normal.
