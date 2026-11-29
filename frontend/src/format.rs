@@ -110,7 +110,9 @@ pub fn duration(minutes: f64) -> String {
 pub fn period_label(label: &str) -> String {
     let parts: Vec<&str> = label.split('-').collect();
     match parts.as_slice() {
-        [year, week] if week.starts_with('W') => format!("Semana {} de {}", week.trim_start_matches('W'), year),
+        [year, week] if week.starts_with('W') => {
+            format!("Semana {} de {}", week.trim_start_matches('W'), year)
+        }
         [year, month] => format!("{}/{}", month, year),
         [year, month, day] => format!("{}/{}/{}", day, month, year),
         _ => label.to_string(),
@@ -124,7 +126,11 @@ mod tests {
     #[test]
     fn test_in_date_range_uses_argentina_date() {
         assert!(in_date_range("2026-11-18 12:47:17", "", ""));
-        assert!(in_date_range("2026-11-18 12:47:17", "2026-11-18", "2026-11-18"));
+        assert!(in_date_range(
+            "2026-11-18 12:47:17",
+            "2026-11-18",
+            "2026-11-18"
+        ));
         assert!(!in_date_range("2026-11-18 12:47:17", "2026-11-19", ""));
         assert!(!in_date_range("2026-11-18 12:47:17", "", "2026-11-17"));
         assert!(in_date_range("2026-11-19 01:00:00", "", "2026-11-18"));

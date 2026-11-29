@@ -36,7 +36,10 @@ pub(crate) struct AgendaEntry {
 impl AgendaEntry {
     /// El subticket de la pieza, "LMA-2026-11-00042-03".
     pub(crate) fn code(&self) -> String {
-        piece_code(&ticket_code(self.print_request_id, &self.request_created_at), self.piece_number)
+        piece_code(
+            &ticket_code(self.print_request_id, &self.request_created_at),
+            self.piece_number,
+        )
     }
 
     /// 'fiuba' | 'uba' | 'external'
@@ -46,12 +49,14 @@ impl AgendaEntry {
 
     /// Cuánto dura el turno, en minutos (puede terminar otro día).
     pub(crate) fn duration_minutes(&self) -> i64 {
-        match (parse_agenda_date_time(&self.start), parse_agenda_date_time(&self.end)) {
+        match (
+            parse_agenda_date_time(&self.start),
+            parse_agenda_date_time(&self.end),
+        ) {
             (Some(start), Some(end)) => (end - start).num_minutes(),
             _ => 0,
         }
     }
-
 }
 
 /// Un mail para el solicitante que quedó registrado al cambiar el estado de su solicitud.
@@ -169,5 +174,3 @@ pub(crate) struct NotificationRecord {
     pub(crate) created_at: String,
     pub(crate) sent_at: Option<String>,
 }
-
-

@@ -694,6 +694,7 @@ footer {
 .status-approved { background: var(--fiuba-blue-soft); color: var(--fiuba-blue-dark); }
 .status-running { background: var(--fiuba-blue); color: white; }
 .status-done { background: #dcfce7; color: #14532d; }
+.status-rejected { background: #fee2e2; color: #7f1d1d; }
 
 .request-section { border-top: 1px solid var(--line); }
 .request-section > summary {
@@ -847,6 +848,12 @@ footer {
 
 .request-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.8rem; margin-bottom: 0.9rem; }
 .request-actions small { color: var(--muted); font-size: 0.82rem; }
+.button-danger { background: #b91c1c; }
+.button-danger:hover { background: #991b1b; }
+.button-danger:disabled { background: #f1a7a7; }
+.reject-form { display: flex; flex-direction: column; gap: 0.4rem; margin-bottom: 0.9rem; }
+.reject-form label { font-weight: 600; font-size: 0.9rem; }
+.rejection-reason { background: #fee2e2; color: #7f1d1d; border-radius: 8px; padding: 0.6rem 0.8rem; margin-bottom: 0.9rem; }
 
 /* G-code automático: se puede imprimir con este o reemplazarlo por el del operador */
 .file-auto { color: var(--fiuba-blue-dark); background: var(--fiuba-blue-soft); border-left-color: var(--fiuba-blue); }
@@ -910,6 +917,8 @@ footer {
 .email-kind-recibida { background: var(--fiuba-blue-soft); color: var(--fiuba-blue-dark); }
 .email-kind-inicio { background: #e0f2fe; color: #0c4a6e; }
 .email-kind-listo { background: #dcfce7; color: #14532d; }
+.email-kind-aprobada { background: #ede9fe; color: #4c1d95; }
+.email-kind-rechazada { background: #fee2e2; color: #7f1d1d; }
 .email-headers {
   display: grid;
   grid-template-columns: max-content 1fr;

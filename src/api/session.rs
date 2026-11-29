@@ -32,11 +32,18 @@ pub(crate) fn session_token(request: &Request) -> Option<&str> {
     request.cookie(SESSION_COOKIE)
 }
 
-pub(crate) fn authenticate(request: &Request, database: &Database) -> Result<User, ApplicationError> {
+pub(crate) fn authenticate(
+    request: &Request,
+    database: &Database,
+) -> Result<User, ApplicationError> {
     auth_service::authenticate(database, session_token(request))
 }
 
-pub(crate) fn authorize(request: &Request, database: &Database, allowed: &[Role]) -> Result<User, ApplicationError> {
+pub(crate) fn authorize(
+    request: &Request,
+    database: &Database,
+    allowed: &[Role],
+) -> Result<User, ApplicationError> {
     auth_service::authorize(database, session_token(request), allowed)
 }
 

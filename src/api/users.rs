@@ -1,17 +1,17 @@
 use std::collections::HashMap;
 
+use super::session::{
+    authenticate, authorize, clear_session_cookie_header, session_cookie_header, session_token,
+};
 use crate::config::AuthConfig;
 use crate::db::Database;
 use crate::models::agenda::EmailSenderMode;
 use crate::models::user::{NewOperator, OperatorChanges, User};
 use crate::server::http::{Request, json_response, parse_form, with_header};
-use crate::utils::json::json_escape;
-use super::session::{
-    authenticate, authorize, clear_session_cookie_header, session_cookie_header, session_token,
-};
 use crate::service::auth_service::{self, SUPERADMIN, change_password, login, logout};
 use crate::service::email_service::{self, EmailNotifier};
 use crate::utils::error::ApplicationError;
+use crate::utils::json::json_escape;
 
 pub(super) const OPERATORS_PREFIX: &str = "/api/v1/operators/";
 
@@ -214,11 +214,11 @@ fn operator_id_from_path(path: &str, suffix: &str) -> Result<i64, ApplicationErr
 
 #[cfg(test)]
 mod tests {
-    use crate::service::agenda_operations;
     use super::super::router::test_support::{body_text, send, session_for, status};
-    use crate::db::test_support::test_database;
     use super::user_to_json;
+    use crate::db::test_support::test_database;
     use crate::models::user::{Role, User};
+    use crate::service::agenda_operations;
     use crate::service::auth_service::{ensure_superadmin, hash_password};
 
     const OPERATOR_FORM: &str = "username=jperez&email=jperez%40fi.uba.ar&first_name=Juan&last_name=P%C3%A9rez&password=secreto123";
@@ -288,10 +288,9 @@ mod tests {
         let database = test_database();
         let token = superadmin_token(&database);
         let response = send(&database, "POST", "/api/v1/auth/logout", Some(&token), "");
-        assert!(
-            String::from_utf8_lossy(&response)
-                .contains("\r\nSet-Cookie: lma_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0\r\n")
-        );
+        assert!(String::from_utf8_lossy(&response).contains(
+            "\r\nSet-Cookie: lma_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0\r\n"
+        ));
     }
 
     #[test]
@@ -597,8 +596,8 @@ mod tests {
     #[test]
     fn test_operator_approval_sets_sender_email_only_in_operator_mode() {
         use crate::db::test_support::unknown_parameters;
-        use crate::models::print_request::{NewPrintFile, NewPrintRequest};
         use crate::models::print_file::FileKey;
+        use crate::models::print_request::{NewPrintFile, NewPrintRequest};
         use crate::slicer::gcode_info::read_gcode;
 
         let database = test_database();
@@ -622,11 +621,15 @@ mod tests {
                     }],
                 )
                 .unwrap();
-            agenda_operations::save_sliced_gcode(&database, FileKey {
-                        print_request_id: request.id,
-                        file_number: 1,
-                    }, &read_gcode(";TIME:600\nG28\n"))
-                .unwrap();
+            agenda_operations::save_sliced_gcode(
+                &database,
+                FileKey {
+                    print_request_id: request.id,
+                    file_number: 1,
+                },
+                &read_gcode(";TIME:600\nG28\n"),
+            )
+            .unwrap();
             request.id
         };
 
@@ -651,7 +654,8 @@ mod tests {
             .id;
         agenda_operations::confirm_entry(&database, entry_global).unwrap();
         agenda_operations::start_entry(&database, entry_global, chrono::Utc::now()).unwrap();
-        agenda_operations::finish_entry(&database, entry_global, true, None, chrono::Utc::now()).unwrap();
+        agenda_operations::finish_entry(&database, entry_global, true, None, chrono::Utc::now())
+            .unwrap();
 
         let pending_global: Vec<_> = database
             .pending_notifications()
@@ -659,10 +663,14 @@ mod tests {
             .into_iter()
             .filter(|item| item.print_request_id == req_global)
             .collect();
-        assert_eq!(pending_global.len(), 3);
-        assert!(pending_global.iter().all(|item| item.sender_email.is_none()));
+        assert_eq!(pending_global.len(), 4);
+        assert!(
+            pending_global
+                .iter()
+                .all(|item| item.sender_email.is_none())
+        );
 
-        // 2) Modo operador: 'recibida' usa None (global), 'inicio' y 'listo' usan el email quien aprobó.
+        // 2) Modo operador: 'recibida' usa None (global); 'aprobada', 'inicio' y 'listo' usan el email de quien aprobó.
         assert_eq!(
             status(&send(
                 &database,
@@ -707,7 +715,8 @@ mod tests {
                 .id;
             agenda_operations::confirm_entry(&database, entry_id).unwrap();
             agenda_operations::start_entry(&database, entry_id, chrono::Utc::now()).unwrap();
-            agenda_operations::finish_entry(&database, entry_id, true, None, chrono::Utc::now()).unwrap();
+            agenda_operations::finish_entry(&database, entry_id, true, None, chrono::Utc::now())
+                .unwrap();
         }
 
         let senders_for = |req_id: i64| -> Vec<(String, Option<String>)> {
@@ -724,6 +733,7 @@ mod tests {
             senders_for(req_pepe),
             vec![
                 ("recibida".to_string(), None),
+                ("aprobada".to_string(), Some("pepe@fi.uba.ar".to_string())),
                 ("inicio".to_string(), Some("pepe@fi.uba.ar".to_string())),
                 ("listo".to_string(), Some("pepe@fi.uba.ar".to_string())),
             ]
@@ -732,6 +742,7 @@ mod tests {
             senders_for(req_laura),
             vec![
                 ("recibida".to_string(), None),
+                ("aprobada".to_string(), Some("laura@fi.uba.ar".to_string())),
                 ("inicio".to_string(), Some("laura@fi.uba.ar".to_string())),
                 ("listo".to_string(), Some("laura@fi.uba.ar".to_string())),
             ]

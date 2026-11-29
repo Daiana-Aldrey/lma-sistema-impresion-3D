@@ -22,7 +22,10 @@ pub(crate) fn parse_dotenv(content: &str) -> HashMap<String, String> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let line = line.strip_prefix("export ").map(str::trim_start).unwrap_or(line);
+        let line = line
+            .strip_prefix("export ")
+            .map(str::trim_start)
+            .unwrap_or(line);
         let Some((raw_key, raw_value)) = line.split_once('=') else {
             continue;
         };
@@ -78,8 +81,7 @@ impl ServerConfiguration {
             .parse::<u16>()
             .unwrap_or(8080);
 
-        let database_url =
-            get("DATABASE_URL").unwrap_or_else(|| "sqlite://lma.db".to_string());
+        let database_url = get("DATABASE_URL").unwrap_or_else(|| "sqlite://lma.db".to_string());
 
         let static_dir = get("STATIC_DIR").unwrap_or_else(|| "frontend/dist".to_string());
 
@@ -111,8 +113,7 @@ impl SlicerConfig {
 
     fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
         let program = get("SLICER_PROGRAM").unwrap_or_else(|| "prusa-slicer".to_string());
-        let profile_path =
-            get("SLICER_PROFILE").unwrap_or_else(|| "slicer/config.ini".to_string());
+        let profile_path = get("SLICER_PROFILE").unwrap_or_else(|| "slicer/config.ini".to_string());
         SlicerConfig {
             program,
             profile_path,
@@ -142,10 +143,8 @@ impl AuthConfig {
     }
 
     fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
-        let admin_username =
-            get("ADMIN_USERNAME").unwrap_or_else(|| "LMAFIUBA".to_string());
-        let admin_email =
-            get("ADMIN_EMAIL").unwrap_or_else(|| "lma@fi.uba.ar".to_string());
+        let admin_username = get("ADMIN_USERNAME").unwrap_or_else(|| "LMAFIUBA".to_string());
+        let admin_email = get("ADMIN_EMAIL").unwrap_or_else(|| "lma@fi.uba.ar".to_string());
         let admin_password =
             get("ADMIN_PASSWORD").unwrap_or_else(|| DEFAULT_ADMIN_PASSWORD.to_string());
         let session_hours = parse_session_hours(get("SESSION_HOURS"));
@@ -243,7 +242,11 @@ fn parse_smtp_port(value: Option<String>) -> u16 {
 }
 
 fn parse_smtp_tls(value: Option<String>) -> SmtpTlsMode {
-    match value.as_deref().map(|text| text.trim().to_ascii_lowercase()).as_deref() {
+    match value
+        .as_deref()
+        .map(|text| text.trim().to_ascii_lowercase())
+        .as_deref()
+    {
         Some("tls" | "smtps" | "implicit") => SmtpTlsMode::Tls,
         Some("none" | "plain" | "off") => SmtpTlsMode::None,
         _ => SmtpTlsMode::StartTls,
@@ -299,7 +302,10 @@ mod tests {
         }
 
         assert_eq!(parse_smtp_tls(None), SmtpTlsMode::StartTls);
-        assert_eq!(parse_smtp_tls(Some("starttls".to_string())), SmtpTlsMode::StartTls);
+        assert_eq!(
+            parse_smtp_tls(Some("starttls".to_string())),
+            SmtpTlsMode::StartTls
+        );
         assert_eq!(parse_smtp_tls(Some("TLS".to_string())), SmtpTlsMode::Tls);
         assert_eq!(parse_smtp_tls(Some("none".to_string())), SmtpTlsMode::None);
     }

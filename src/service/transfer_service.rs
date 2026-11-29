@@ -4,7 +4,9 @@ use crate::db::Database;
 use crate::models::print_file::{FileKey, gcode_file_name, model_download_name};
 use crate::models::print_request::validate_new_file;
 use crate::protocol::file_handler::FileHandler;
-use crate::protocol::{Direction, InitialHeader, TransferRegistry, TransferStarted, UploadProgress};
+use crate::protocol::{
+    Direction, InitialHeader, TransferRegistry, TransferStarted, UploadProgress,
+};
 use crate::slicer::stl_validation::check_model;
 use crate::utils::error::ApplicationError;
 use crate::utils::logger::log_error;
@@ -23,7 +25,12 @@ pub(crate) fn start_upload(
     header: &InitialHeader,
 ) -> Result<TransferStarted, ApplicationError> {
     validate_new_file(database.count_files(print_request_id)?, copies)?;
-    let (rowid, _) = database.create_empty_stl_file(print_request_id, &header.name, header.total_size, copies)?;
+    let (rowid, _) = database.create_empty_stl_file(
+        print_request_id,
+        &header.name,
+        header.total_size,
+        copies,
+    )?;
     Ok(transfers.start(Direction::Upload, rowid, header))
 }
 
@@ -47,7 +54,11 @@ pub(crate) fn receive_chunk(
     Ok(progress)
 }
 
-fn finish_upload(database: &Database, slicer_queue: &Sender<FileKey>, key: FileKey) -> Result<(), ApplicationError> {
+fn finish_upload(
+    database: &Database,
+    slicer_queue: &Sender<FileKey>,
+    key: FileKey,
+) -> Result<(), ApplicationError> {
     if let (Some(file), Some(bytes)) = (database.get_file(key)?, database.get_stl(key)?)
         && let Err(error) = check_model(&file.file_name, &bytes)
     {
@@ -80,17 +91,25 @@ pub(crate) fn start_download(
     let (rowid, raw_name, size_bytes) = database
         .get_transfer_download_info(key, is_gcode)?
         .ok_or_else(|| ApplicationError::NotFound("archivo".into()))?;
-    let total_size =
-        u32::try_from(size_bytes).map_err(|_| ApplicationError::BadRequest("archivo > 4GB".into()))?;
+    let total_size = u32::try_from(size_bytes)
+        .map_err(|_| ApplicationError::BadRequest("archivo > 4GB".into()))?;
     let download_name = if is_gcode {
         gcode_file_name(&raw_name)
     } else {
         model_download_name(&raw_name)
     };
-    let header = InitialHeader::new(download_name.clone(), String::new(), total_size, session_token.to_string())
-        .map_err(ApplicationError::BadRequest)?;
+    let header = InitialHeader::new(
+        download_name.clone(),
+        String::new(),
+        total_size,
+        session_token.to_string(),
+    )
+    .map_err(ApplicationError::BadRequest)?;
     let encoded_id = (rowid << 1) | i64::from(is_gcode);
-    Ok((transfers.start(Direction::Download, encoded_id, &header), download_name))
+    Ok((
+        transfers.start(Direction::Download, encoded_id, &header),
+        download_name,
+    ))
 }
 
 pub(crate) fn next_chunk(
@@ -115,7 +134,9 @@ fn ensure_gcode_is_ready(database: &Database, key: FileKey) -> Result<(), Applic
     })?;
     match file.slicing_status.as_str() {
         "done" => Ok(()),
-        "pending" => Err(ApplicationError::Conflict("el G-code todavía se está generando".to_string())),
+        "pending" => Err(ApplicationError::Conflict(
+            "el G-code todavía se está generando".to_string(),
+        )),
         _ => Err(ApplicationError::Conflict(format!(
             "no se pudo generar el G-code: {}",
             file.slicing_error.unwrap_or_default()

@@ -7,7 +7,7 @@ use leptos::task::spawn_local;
 use super::params_editor::{PARAMETER_COUNT, ParamsEditor, filled_count};
 use super::requesters::RequesterList;
 use crate::api::{self, Piece, PrintFile, PrintRequest, SlicingStatus};
-use crate::{calendar, format};
+use crate::format;
 
 /// Cada cuánto se vuelve a pedir la lista mientras haya algún G-code generándose.
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
@@ -90,7 +90,9 @@ fn RequestSearch(
             .get()
             .unwrap_or_default()
             .into_iter()
-            .filter(|request| format::matches_search(&request.ticket, &query) && filter.matches(request))
+            .filter(|request| {
+                format::matches_search(&request.ticket, &query) && filter.matches(request)
+            })
             .collect::<Vec<_>>()
     });
     let result_count = move || {
@@ -124,11 +126,12 @@ pub(super) fn SearchBox(
     }
 }
 
-const STATUS_FILTERS: [(&str, &str); 4] = [
+const STATUS_FILTERS: [(&str, &str); 5] = [
     ("pendiente", "Pendientes"),
     ("aprobada", "Aprobadas"),
     ("en_ejecucion", "En ejecución"),
     ("finalizada", "Finalizadas"),
+    ("rechazada", "Rechazadas"),
 ];
 
 #[derive(Clone, Copy)]
@@ -148,12 +151,20 @@ impl RequestFilter {
     }
 
     fn matches(&self, request: &PrintRequest) -> bool {
-        let status_matches = self.status.with(|status| status.is_empty() || *status == request.status);
-        status_matches && self.from.with(|from| self.to.with(|to| format::in_date_range(&request.created_at, from, to)))
+        let status_matches = self
+            .status
+            .with(|status| status.is_empty() || *status == request.status);
+        status_matches
+            && self.from.with(|from| {
+                self.to
+                    .with(|to| format::in_date_range(&request.created_at, from, to))
+            })
     }
 
     fn is_set(&self) -> bool {
-        [self.status, self.from, self.to].iter().any(|value| !value.with(String::is_empty))
+        [self.status, self.from, self.to]
+            .iter()
+            .any(|value| !value.with(String::is_empty))
     }
 
     fn clear(&self) {
@@ -193,7 +204,10 @@ fn RequestFilterBar(filter: RequestFilter) -> impl IntoView {
 }
 
 #[component]
-pub(super) fn RequestCards(requests: Memo<Vec<PrintRequest>>, on_change: Callback<()>) -> impl IntoView {
+pub(super) fn RequestCards(
+    requests: Memo<Vec<PrintRequest>>,
+    on_change: Callback<()>,
+) -> impl IntoView {
     view! {
         <div class="request-list">
             <For
@@ -257,10 +271,25 @@ fn request_key(request: &PrintRequest) -> String {
     let files: Vec<String> = request
         .files
         .iter()
-        .map(|file| format!("{:?}/{}/{:?}", file.slicing_status, file.operator_gcode, file.estimated_minutes))
+        .map(|file| {
+            format!(
+                "{:?}/{}/{:?}",
+                file.slicing_status, file.operator_gcode, file.estimated_minutes
+            )
+        })
         .collect();
-    let pieces: Vec<&str> = request.pieces.iter().map(|piece| piece.status.as_str()).collect();
-    format!("{}|{}|{}|{}", request.id, request.status, files.join(","), pieces.join(","))
+    let pieces: Vec<&str> = request
+        .pieces
+        .iter()
+        .map(|piece| piece.status.as_str())
+        .collect();
+    format!(
+        "{}|{}|{}|{}",
+        request.id,
+        request.status,
+        files.join(","),
+        pieces.join(",")
+    )
 }
 
 fn request_status_label(status: &str) -> (&'static str, &'static str) {
@@ -269,6 +298,7 @@ fn request_status_label(status: &str) -> (&'static str, &'static str) {
         "aprobada" => ("Aprobada", "status-approved"),
         "en_ejecucion" => ("En ejecución", "status-running"),
         "finalizada" => ("Finalizada · lista para retirar", "status-done"),
+        "rechazada" => ("Rechazada", "status-rejected"),
         _ => ("Estado desconocido", "status-pending"),
     }
 }
@@ -280,6 +310,15 @@ fn RequestCard(request: PrintRequest, on_change: Callback<()>) -> impl IntoView 
     let working = RwSignal::new(false);
     let request_id = request.id;
     let (status_label, status_class) = request_status_label(&request.status);
+    let estimate = request
+        .estimated_minutes()
+        .filter(|minutes| *minutes > 0)
+        .map(|minutes| {
+            format!(
+                " · Tiempo estimado de impresión: {}",
+                format::duration(minutes as f64)
+            )
+        });
 
     let on_approve = move |_| {
         working.set(true);
@@ -288,6 +327,21 @@ fn RequestCard(request: PrintRequest, on_change: Callback<()>) -> impl IntoView 
             match api::approve_request(request_id).await {
                 Ok(()) => on_change.run(()),
                 Err(message) => error.set(Some(format!("No se pudo aprobar: {}", message))),
+            }
+            working.set(false);
+        });
+    };
+
+    let rejecting = RwSignal::new(false);
+    let reason = RwSignal::new(String::new());
+    let reason_id = format!("reject-reason-{}", request_id);
+    let on_reject = move |_| {
+        working.set(true);
+        error.set(None);
+        spawn_local(async move {
+            match api::reject_request(request_id, &reason.get_untracked()).await {
+                Ok(()) => on_change.run(()),
+                Err(message) => error.set(Some(format!("No se pudo rechazar: {}", message))),
             }
             working.set(false);
         });
@@ -317,9 +371,17 @@ fn RequestCard(request: PrintRequest, on_change: Callback<()>) -> impl IntoView 
     let files_summary = format!(
         "{} {} · {} {}",
         request.files.len(),
-        if request.files.len() == 1 { "archivo" } else { "archivos" },
+        if request.files.len() == 1 {
+            "archivo"
+        } else {
+            "archivos"
+        },
         request.pieces.len(),
-        if request.pieces.len() == 1 { "pieza" } else { "piezas" },
+        if request.pieces.len() == 1 {
+            "pieza"
+        } else {
+            "piezas"
+        },
     );
     let requested = request.parameters.clone();
     let requested_count = filled_count(&requested);
@@ -331,7 +393,10 @@ fn RequestCard(request: PrintRequest, on_change: Callback<()>) -> impl IntoView 
             requested_count, PARAMETER_COUNT
         );
         if updated_count > 0 {
-            summary.push_str(&format!(" · {} ajustados por el laboratorio", updated_count));
+            summary.push_str(&format!(
+                " · {} ajustados por el laboratorio",
+                updated_count
+            ));
         }
         summary
     };
@@ -350,6 +415,7 @@ fn RequestCard(request: PrintRequest, on_change: Callback<()>) -> impl IntoView 
                 <a href=mailto>{request.email}</a>
                 " · "
                 {format::utc_to_utc_minus_3(&request.created_at)}
+                {estimate}
             </div>
             <p class="request-description">{request.description}</p>
             {(request.status == "pendiente").then(|| view! {
@@ -357,8 +423,38 @@ fn RequestCard(request: PrintRequest, on_change: Callback<()>) -> impl IntoView 
                     <button class="button" type="button" disabled=move || working.get() on:click=on_approve>
                         {move || if working.get() { "Aprobando..." } else { "Aprobar solicitud" }}
                     </button>
+                    <button
+                        class="button button-danger"
+                        type="button"
+                        disabled=move || working.get() || rejecting.get()
+                        on:click=move |_| rejecting.set(true)
+                    >
+                        "Rechazar"
+                    </button>
                     <small>"Al aprobarla, sus piezas aparecen como sugerencias en la agenda."</small>
                 </div>
+                {move || rejecting.get().then(|| view! {
+                    <div class="reject-form">
+                        <label for=reason_id.clone()>"Motivo del rechazo (se le envía al solicitante por mail)"</label>
+                        <textarea id=reason_id.clone() rows="3" maxlength="500" bind:value=reason></textarea>
+                        <div class="request-actions">
+                            <button
+                                class="button button-danger"
+                                type="button"
+                                disabled=move || working.get() || reason.with(|text| text.trim().is_empty())
+                                on:click=on_reject
+                            >
+                                {move || if working.get() { "Rechazando..." } else { "Confirmar rechazo" }}
+                            </button>
+                            <button type="button" class="link-button" on:click=move |_| rejecting.set(false)>
+                                "Cancelar"
+                            </button>
+                        </div>
+                    </div>
+                })}
+            })}
+            {request.rejection_reason.map(|reason| view! {
+                <p class="rejection-reason"><strong>"Motivo del rechazo: "</strong>{reason}</p>
             })}
             {move || error.get().map(|message| view! { <p class="message error">{message}</p> })}
             <details class="request-section">
@@ -436,10 +532,15 @@ fn FileStatus(
         gcode_progress.set(Some("Iniciando descarga...".to_string()));
 
         spawn_local(async move {
-            let res = api::download_file_chunked(print_request_id, file_number, "gcode", |done, total| {
-                gcode_progress.set(Some(format!("Descargando ({}/{})...", done, total)));
-            })
-                .await;
+            let res = api::download_file_chunked(
+                print_request_id,
+                file_number,
+                "gcode",
+                |done, total| {
+                    gcode_progress.set(Some(format!("Descargando ({}/{})...", done, total)));
+                },
+            )
+            .await;
 
             match res {
                 Ok(file_name) => {
@@ -460,10 +561,15 @@ fn FileStatus(
         stl_progress.set(Some("Iniciando descarga...".to_string()));
 
         spawn_local(async move {
-            let res = api::download_file_chunked(print_request_id, file_number, "stl", |done, total| {
-                let percent = if total > 0 { (done as u64 * 100) / total as u64 } else { 100 };
-                stl_progress.set(Some(format!("Descargando ({}%)...", percent)));
-            })
+            let res =
+                api::download_file_chunked(print_request_id, file_number, "stl", |done, total| {
+                    let percent = if total > 0 {
+                        (done as u64 * 100) / total as u64
+                    } else {
+                        100
+                    };
+                    stl_progress.set(Some(format!("Descargando ({}%)...", percent)));
+                })
                 .await;
 
             match res {
@@ -481,7 +587,7 @@ fn FileStatus(
 
     let estimate = file
         .estimated_minutes
-        .map(|minutes| format!(" · {}", calendar::format_duration(minutes.max(0) as u32)))
+        .map(|minutes| format!(" · {}", format::duration(minutes as f64)))
         .unwrap_or_default();
 
     let gcode = if file.operator_gcode {
@@ -498,7 +604,7 @@ fn FileStatus(
                 </button>
             </div>
         }
-            .into_any()
+        .into_any()
     } else {
         match file.slicing_status {
             SlicingStatus::Pending => view! {
@@ -506,7 +612,7 @@ fn FileStatus(
                     <span>"Generando G-code automático…"</span>
                 </div>
             }
-                .into_any(),
+            .into_any(),
             SlicingStatus::Done => view! {
                 <div class="file-status file-auto">
                     <span class="file-name">{format!("G-code automático{}", estimate)}</span>
@@ -521,7 +627,7 @@ fn FileStatus(
                     </button>
                 </div>
             }
-                .into_any(),
+            .into_any(),
             SlicingStatus::Error => {
                 let message = file
                     .slicing_error
@@ -605,7 +711,10 @@ fn piece_status_label(status: &str) -> &'static str {
 pub(super) mod tests {
     use super::*;
 
-    pub(in crate::pages::staff) fn request_with_status(id: i64, status: Option<SlicingStatus>) -> PrintRequest {
+    pub(in crate::pages::staff) fn request_with_status(
+        id: i64,
+        status: Option<SlicingStatus>,
+    ) -> PrintRequest {
         PrintRequest {
             id,
             ticket: format!("LMA-2026-10-{:05}", id),
@@ -614,6 +723,7 @@ pub(super) mod tests {
             description: "Engranaje".to_string(),
             created_at: "2026-10-25 03:08:19".to_string(),
             status: "pendiente".to_string(),
+            rejection_reason: None,
             files: status
                 .map(|slicing_status| PrintFile {
                     file_number: 1,

@@ -280,7 +280,12 @@ fn OperatorEditor(
             .and_then(|operator| operator.username.clone())
             .unwrap_or_default(),
     );
-    let email = RwSignal::new(operator.as_ref().map(|o| o.email.clone()).unwrap_or_default());
+    let email = RwSignal::new(
+        operator
+            .as_ref()
+            .map(|o| o.email.clone())
+            .unwrap_or_default(),
+    );
     let first_name = RwSignal::new(
         operator
             .as_ref()
@@ -413,7 +418,9 @@ pub fn AccountPanel(user: StaffUser) -> impl IntoView {
         error.set(None);
         success.set(false);
 
-        if let Some(problem) = new_password_problem(&new.get_untracked(), &confirmation.get_untracked()) {
+        if let Some(problem) =
+            new_password_problem(&new.get_untracked(), &confirmation.get_untracked())
+        {
             error.set(Some(problem));
             return;
         }

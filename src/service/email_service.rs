@@ -22,7 +22,6 @@ use crate::utils::{log_error, log_info};
 const RETRY_INTERVAL: Duration = Duration::from_secs(60);
 const SMTP_TIMEOUT: Duration = Duration::from_secs(15);
 
-
 #[derive(Clone)]
 pub(crate) struct EmailNotifier {
     sender: Option<Sender<()>>,
@@ -223,10 +222,12 @@ fn build_message(
     default_from: &Mailbox,
     notification: &PendingNotification,
 ) -> Result<Message, String> {
-    let to_mailbox: Mailbox = notification
-        .email
-        .parse()
-        .map_err(|err| format!("email destinatario inválido '{}': {}", notification.email, err))?;
+    let to_mailbox: Mailbox = notification.email.parse().map_err(|err| {
+        format!(
+            "email destinatario inválido '{}': {}",
+            notification.email, err
+        )
+    })?;
     let (sender_mailbox, is_operator) = resolve_sender_mailbox(default_from, notification)?;
 
     let mut builder = Message::builder()
@@ -385,7 +386,10 @@ fn log_mock_email(mail_from: &str, rcpt_to: &[String], raw_data: &str) {
     if !subject.is_empty() {
         summary.push_str(&format!("\n  Subject: {}", subject));
     }
-    summary.push_str(&format!("\n  ---\n  {}", decoded_body.trim_end().replace('\n', "\n  ")));
+    summary.push_str(&format!(
+        "\n  ---\n  {}",
+        decoded_body.trim_end().replace('\n', "\n  ")
+    ));
     log_info(&summary);
 }
 
@@ -484,7 +488,9 @@ fn decode_base64_utf8(input: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-pub(crate) fn list_notifications(database: &Database) -> Result<Vec<NotificationRecord>, ApplicationError> {
+pub(crate) fn list_notifications(
+    database: &Database,
+) -> Result<Vec<NotificationRecord>, ApplicationError> {
     database.list_notifications()
 }
 
@@ -492,18 +498,21 @@ pub(crate) fn sender_mode(database: &Database) -> Result<EmailSenderMode, Applic
     database.email_sender_mode()
 }
 
-pub(crate) fn set_sender_mode(database: &Database, mode: EmailSenderMode) -> Result<(), ApplicationError> {
+pub(crate) fn set_sender_mode(
+    database: &Database,
+    mode: EmailSenderMode,
+) -> Result<(), ApplicationError> {
     database.set_email_sender_mode(mode)
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::service::agenda_operations;
     use super::*;
-    use crate::slicer::gcode_info::read_gcode;
     use crate::db::test_support::{test_database, unknown_parameters};
-    use crate::models::print_request::{NewPrintFile, NewPrintRequest};
     use crate::models::print_file::FileKey;
+    use crate::models::print_request::{NewPrintFile, NewPrintRequest};
+    use crate::service::agenda_operations;
+    use crate::slicer::gcode_info::read_gcode;
 
     fn sample_notification(email: &str) -> PendingNotification {
         PendingNotification {
@@ -591,33 +600,42 @@ mod tests {
 
         // Avanzamos hasta inicio y finalización para comprobar las tres instancias.
         agenda_operations::approve(&database, request.id, None).unwrap();
-        agenda_operations::save_sliced_gcode(&database, FileKey {
-                    print_request_id: request.id,
-                    file_number: 1,
-                }, &read_gcode(";TIME:600\nG28\n"))
-            .unwrap();
+        agenda_operations::save_sliced_gcode(
+            &database,
+            FileKey {
+                print_request_id: request.id,
+                file_number: 1,
+            },
+            &read_gcode(";TIME:600\nG28\n"),
+        )
+        .unwrap();
         let mut scheduler_now = chrono::Utc::now();
         scheduler_now += chrono::Duration::days(1);
-        agenda_operations::plan_suggestions(&database, scheduler_now, &crate::models::scheduler::LabHours::standard())
-            .unwrap();
+        agenda_operations::plan_suggestions(
+            &database,
+            scheduler_now,
+            &crate::models::scheduler::LabHours::standard(),
+        )
+        .unwrap();
         let entry_id = database
             .list_agenda("2000-01-01T00:00", "2100-01-01T00:00")
             .unwrap()[0]
             .id;
         agenda_operations::confirm_entry(&database, entry_id).unwrap();
         agenda_operations::start_entry(&database, entry_id, chrono::Utc::now()).unwrap();
-        agenda_operations::finish_entry(&database, entry_id, true, None, chrono::Utc::now()).unwrap();
+        agenda_operations::finish_entry(&database, entry_id, true, None, chrono::Utc::now())
+            .unwrap();
 
         let mut remaining_kinds = Vec::new();
         process_pending(&database, |item| {
             remaining_kinds.push(item.kind.clone());
             Ok(())
         });
-        assert_eq!(remaining_kinds, vec!["inicio", "listo"]);
+        assert_eq!(remaining_kinds, vec!["aprobada", "inicio", "listo"]);
         assert!(database.pending_notifications().unwrap().is_empty());
         assert_eq!(
             database.notification_kinds(request.id).unwrap(),
-            vec!["recibida", "inicio", "listo"]
+            vec!["recibida", "aprobada", "inicio", "listo"]
         );
     }
 
@@ -675,9 +693,18 @@ mod tests {
         notifier.wake();
 
         let transcript = smtp_server.join().unwrap();
-        assert!(transcript.contains("MAIL FROM:<lma@fi.uba.ar>"), "{transcript}");
-        assert!(transcript.contains("RCPT TO:<ana@fi.uba.ar>"), "{transcript}");
-        assert!(transcript.contains("Recibimos tu solicitud LMA-"), "{transcript}");
+        assert!(
+            transcript.contains("MAIL FROM:<lma@fi.uba.ar>"),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("RCPT TO:<ana@fi.uba.ar>"),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("Recibimos tu solicitud LMA-"),
+            "{transcript}"
+        );
 
         // Damos un instante mínimo para que mark_notification_sent termine tras el QUIT.
         for _ in 0..20 {
@@ -730,7 +757,10 @@ mod tests {
 
     #[test]
     fn test_decode_body_formats() {
-        assert_eq!(decode_body("Hola=20Mart=C3=ADn=\n!", "quoted-printable"), "Hola Martín!");
+        assert_eq!(
+            decode_body("Hola=20Mart=C3=ADn=\n!", "quoted-printable"),
+            "Hola Martín!"
+        );
         assert_eq!(decode_body("SG9sYSBNYXJ0w61u", "base64"), "Hola Martín");
         assert_eq!(decode_body("Texto plano", "7bit"), "Texto plano");
     }

@@ -5,7 +5,9 @@ use sqlx::SqliteConnection;
 
 use super::Database;
 use super::database::Transaction;
-use crate::models::agenda::{EmailSenderMode, NewNotification, NotificationRecord, PendingNotification};
+use crate::models::agenda::{
+    EmailSenderMode, NewNotification, NotificationRecord, PendingNotification,
+};
 use crate::models::print_request::ticket_code;
 use crate::utils::error::ApplicationError;
 
@@ -52,7 +54,8 @@ pub(super) async fn insert_notification(
 impl Transaction<'_> {
     pub(crate) fn email_sender_mode(&mut self) -> Result<EmailSenderMode, ApplicationError> {
         let (mode,): (String,) = self.runtime.block_on(
-            sqlx::query_as("SELECT sender_mode FROM email_settings WHERE id = 1").fetch_one(&mut *self.connection),
+            sqlx::query_as("SELECT sender_mode FROM email_settings WHERE id = 1")
+                .fetch_one(&mut *self.connection),
         )?;
         parse_sender_mode(&mode)
     }
@@ -67,7 +70,10 @@ impl Transaction<'_> {
     }
 
     /// Guarda el mail si todavía no había uno del mismo tipo para esa solicitud.
-    pub(crate) fn insert_notification(&mut self, notification: &NewNotification) -> Result<(), ApplicationError> {
+    pub(crate) fn insert_notification(
+        &mut self,
+        notification: &NewNotification,
+    ) -> Result<(), ApplicationError> {
         self.runtime.block_on(insert_notification(
             &mut self.connection,
             notification.print_request_id,
@@ -83,7 +89,10 @@ impl Transaction<'_> {
 
 fn parse_sender_mode(mode: &str) -> Result<EmailSenderMode, ApplicationError> {
     EmailSenderMode::parse(mode).ok_or_else(|| {
-        ApplicationError::InternalServerError(format!("invalid email_settings.sender_mode: {}", mode))
+        ApplicationError::InternalServerError(format!(
+            "invalid email_settings.sender_mode: {}",
+            mode
+        ))
     })
 }
 
@@ -96,7 +105,10 @@ impl Database {
         parse_sender_mode(&mode)
     }
 
-    pub(crate) fn set_email_sender_mode(&self, mode: EmailSenderMode) -> Result<(), ApplicationError> {
+    pub(crate) fn set_email_sender_mode(
+        &self,
+        mode: EmailSenderMode,
+    ) -> Result<(), ApplicationError> {
         self.runtime.block_on(
             sqlx::query("UPDATE email_settings SET sender_mode = ? WHERE id = 1")
                 .bind(mode.as_str())
@@ -106,7 +118,9 @@ impl Database {
     }
 
     /// Notificaciones pendientes de envío, en el orden en que se crearon.
-    pub(crate) fn pending_notifications(&self) -> Result<Vec<PendingNotification>, ApplicationError> {
+    pub(crate) fn pending_notifications(
+        &self,
+    ) -> Result<Vec<PendingNotification>, ApplicationError> {
         let rows: Vec<PendingRow> = self.runtime.block_on(
             sqlx::query_as(
                 "SELECT id, print_request_id, kind, sender_email, email, subject, body \
@@ -186,7 +200,10 @@ impl Database {
     }
 
     #[cfg(test)]
-    pub(crate) fn notification_kinds(&self, print_request_id: i64) -> Result<Vec<String>, ApplicationError> {
+    pub(crate) fn notification_kinds(
+        &self,
+        print_request_id: i64,
+    ) -> Result<Vec<String>, ApplicationError> {
         let rows: Vec<(String,)> = self.runtime.block_on(
             sqlx::query_as("SELECT kind FROM notifications WHERE print_request_id = ? ORDER BY id")
                 .bind(print_request_id)

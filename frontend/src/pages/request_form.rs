@@ -6,7 +6,9 @@ use web_sys::File;
 use super::{BackLink, GUIDE_HASH};
 use crate::api::{self, PrintParamsForm};
 use crate::format;
-use crate::params::{ChoiceOptions, MATERIAL_OPTIONS, PATTERN_OPTIONS, QUALITY_OPTIONS, SUPPORT_OPTIONS};
+use crate::params::{
+    ChoiceOptions, MATERIAL_OPTIONS, PATTERN_OPTIONS, QUALITY_OPTIONS, SUPPORT_OPTIONS,
+};
 
 /// Los mismos límites que valida el backend (stl_file.rs y model_constants.rs).
 const MAX_STL_MB: u32 = 50;
@@ -71,7 +73,6 @@ fn NewRequestForm() -> impl IntoView {
     let quality = RwSignal::new(String::new());
     let params_unknown = RwSignal::new(false);
 
-    let transfer_notice = use_context::<RwSignal<Option<String>>>();
     let upload_status = RwSignal::new(None::<String>);
     let sending = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
@@ -114,7 +115,7 @@ fn NewRequestForm() -> impl IntoView {
                 &description.get_untracked(),
                 &parameters,
             )
-                .await
+            .await
             {
                 Ok(req) => req,
                 Err(message) => {
@@ -143,7 +144,7 @@ fn NewRequestForm() -> impl IntoView {
                         percent
                     )));
                 })
-                    .await;
+                .await;
 
                 if let Err(msg) = res {
                     error.set(Some(format!("Error subiendo {}: {}", file_name, msg)));
@@ -154,15 +155,24 @@ fn NewRequestForm() -> impl IntoView {
             }
 
             upload_status.set(None);
-            if let Some(notice) = transfer_notice {
-                notice.set(Some("Todos los archivos STL se subieron correctamente.".to_string()));
+            if let Err(message) = api::confirm_request_received(created.id).await {
+                error.set(Some(format!(
+                    "Los archivos se subieron, pero no se pudo confirmar la solicitud {}: {}",
+                    created.ticket, message
+                )));
+                sending.set(false);
+                return;
             }
 
             success.set(Some(format!(
                 "Solicitud {} creada: {} {} y {} {} para imprimir.",
                 created.ticket,
                 files.len(),
-                if files.len() == 1 { "archivo" } else { "archivos" },
+                if files.len() == 1 {
+                    "archivo"
+                } else {
+                    "archivos"
+                },
                 total_pieces,
                 if total_pieces == 1 { "pieza" } else { "piezas" },
             )));
@@ -366,7 +376,11 @@ fn ChosenFileList(chosen: RwSignal<Vec<ChosenFile>, LocalStorage>) -> impl IntoV
         let summary = format!(
             "{} {} · {} {} para imprimir",
             items.len(),
-            if items.len() == 1 { "archivo" } else { "archivos" },
+            if items.len() == 1 {
+                "archivo"
+            } else {
+                "archivos"
+            },
             pieces,
             if pieces == 1 { "pieza" } else { "piezas" },
         );

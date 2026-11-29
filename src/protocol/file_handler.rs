@@ -22,7 +22,9 @@ impl FileHandler {
 
     pub(crate) fn from_bytes(data: &[u8]) -> Result<Self, ApplicationError> {
         if data.len() < 4 {
-            return Err(ApplicationError::BadRequest("segmento binario muy corto".into()));
+            return Err(ApplicationError::BadRequest(
+                "segmento binario muy corto".into(),
+            ));
         }
         let sqn = u16::from_be_bytes([data[0], data[1]]);
         let desc_len = u16::from_be_bytes([data[2], data[3]]) as usize;

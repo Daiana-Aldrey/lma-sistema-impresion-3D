@@ -69,8 +69,9 @@ pub(crate) struct PrintRequest {
     pub(crate) email: String,
     pub(crate) description: String,
     pub(crate) created_at: String,
-    /// 'pendiente' | 'aprobada' | 'en_ejecucion' | 'finalizada'
+    /// 'pendiente' | 'aprobada' | 'en_ejecucion' | 'finalizada' | 'rechazada'
     pub(crate) status: PrintRequestStatus,
+    pub(crate) rejection_reason: Option<String>,
     pub(crate) parameters: PrintParameters,
     pub(crate) updated_parameters: UpdatedParameters,
 }
@@ -94,7 +95,13 @@ impl UpdatedParameters {
     pub(crate) fn from_form(form: &HashMap<String, String>) -> Result<Self, ApplicationError> {
         Ok(Self {
             material: optional_choice(form, "material", &MATERIALS, true)?,
-            layer_height: optional_number(form, "layer_height", LAYER_HEIGHT_MIN, LAYER_HEIGHT_MAX, true)?,
+            layer_height: optional_number(
+                form,
+                "layer_height",
+                LAYER_HEIGHT_MIN,
+                LAYER_HEIGHT_MAX,
+                true,
+            )?,
             infill_percent: optional_int(form, "infill_percent", INFILL_MIN, INFILL_MAX, true)?,
             infill_pattern: optional_choice(form, "infill_pattern", &INFILL_PATTERNS, true)?,
             supports: optional_bool(form, "supports", true)?,
@@ -497,7 +504,8 @@ mod tests {
     #[test]
     fn test_layer_height_accepts_comma_or_dot() {
         for value in ["0,2", "0.2", " 0,2 "] {
-            let request = NewPrintRequest::from_form(&basic_form(&[("layer_height", value)])).unwrap();
+            let request =
+                NewPrintRequest::from_form(&basic_form(&[("layer_height", value)])).unwrap();
             assert_eq!(request.parameters.layer_height, Some(0.2), "{value}");
         }
     }
@@ -532,7 +540,10 @@ mod tests {
             }
         );
 
-        assert_eq!(UpdatedParameters::from_form(&form(&[])).unwrap(), UpdatedParameters::default());
+        assert_eq!(
+            UpdatedParameters::from_form(&form(&[])).unwrap(),
+            UpdatedParameters::default()
+        );
         assert!(UpdatedParameters::from_form(&form(&[("material", "madera")])).is_err());
         assert!(UpdatedParameters::from_form(&form(&[("infill_percent", "150")])).is_err());
     }

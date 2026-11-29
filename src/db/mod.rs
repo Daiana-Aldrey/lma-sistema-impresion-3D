@@ -3,8 +3,8 @@ pub(crate) mod database;
 mod file_store;
 mod notifications;
 mod print_requests;
-mod users;
 mod stats;
+mod users;
 
 pub(crate) use database::{Database, Transaction};
 

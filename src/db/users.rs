@@ -210,7 +210,10 @@ impl Database {
         row.map(row_to_user).transpose()
     }
 
-    pub(crate) fn password_hash_of(&self, user_id: i64) -> Result<Option<String>, ApplicationError> {
+    pub(crate) fn password_hash_of(
+        &self,
+        user_id: i64,
+    ) -> Result<Option<String>, ApplicationError> {
         let row: Option<(String,)> = self.runtime.block_on(
             sqlx::query_as("SELECT password_hash FROM users WHERE id = ?")
                 .bind(user_id)
@@ -553,7 +556,10 @@ mod tests {
                 .update_own_password(operator.id, "hash nuevo", "actual")
                 .is_err()
         );
-        assert_eq!(database.password_hash_of(operator.id).unwrap().unwrap(), "hash");
+        assert_eq!(
+            database.password_hash_of(operator.id).unwrap().unwrap(),
+            "hash"
+        );
         assert!(database.find_session_user("celular").unwrap().is_some());
     }
 
@@ -568,7 +574,9 @@ mod tests {
             first_name: Some("Juana".to_string()),
             ..changes()
         };
-        database.update_operator(operator.id, &rename, None).unwrap();
+        database
+            .update_operator(operator.id, &rename, None)
+            .unwrap();
         assert_eq!(session_count(&database), 2);
 
         let new_password = OperatorChanges {

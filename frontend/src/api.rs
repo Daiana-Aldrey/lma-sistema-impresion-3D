@@ -1,10 +1,10 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use js_sys::{Array, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{File, FormData, Request, RequestInit, Response};
-use js_sys::{Array, Uint8Array};
 use web_sys::{Blob, HtmlAnchorElement, Url};
+use web_sys::{File, FormData, Request, RequestInit, Response};
 
 use crate::json::{self, JsonValue};
 const CHUNK_SIZE: usize = 64 * 1024; // 64 KB, igual que FILE_SEGMENT_BYTES en el back
@@ -24,8 +24,9 @@ pub struct PrintRequest {
     pub email: String,
     pub description: String,
     pub created_at: String,
-    /// "pendiente" | "aprobada" | "en_ejecucion" | "finalizada"
+    /// "pendiente" | "aprobada" | "en_ejecucion" | "finalizada" | "rechazada"
     pub status: String,
+    pub rejection_reason: Option<String>,
     pub files: Vec<PrintFile>,
     pub pieces: Vec<Piece>,
     /// Lo que pidió el solicitante.
@@ -48,7 +49,12 @@ pub struct PrintParams {
 
 impl PrintParams {
     fn from_json(value: &JsonValue) -> Self {
-        let text = |key: &str| value.get(key).and_then(JsonValue::as_str).map(str::to_string);
+        let text = |key: &str| {
+            value
+                .get(key)
+                .and_then(JsonValue::as_str)
+                .map(str::to_string)
+        };
         Self {
             material: text("material"),
             layer_height: value.get("layer_height").and_then(JsonValue::as_f64),
@@ -111,10 +117,17 @@ impl PrintRequest {
             description: text_field(value, "description")?,
             created_at: text_field(value, "created_at")?,
             status: text_field(value, "status").unwrap_or_else(|_| "pendiente".to_string()),
+            rejection_reason: value
+                .get("rejection_reason")
+                .and_then(JsonValue::as_str)
+                .map(str::to_string),
             files: list_field(value, "files", PrintFile::from_json)?,
             pieces: list_field(value, "pieces", Piece::from_json)?,
             parameters: PrintParams::from_json(value),
-            updated: value.get("updated").map(PrintParams::from_json).unwrap_or_default(),
+            updated: value
+                .get("updated")
+                .map(PrintParams::from_json)
+                .unwrap_or_default(),
         })
     }
 
@@ -122,6 +135,21 @@ impl PrintRequest {
         self.pieces
             .iter()
             .filter(move |piece| piece.file_number == file_number)
+    }
+
+    /// Suma lo que estima el G-code de cada pieza no cancelada. `None` mientras algún
+    /// archivo no tenga estimación (por ejemplo, con el G-code todavía generándose).
+    pub fn estimated_minutes(&self) -> Option<i64> {
+        self.pieces
+            .iter()
+            .filter(|piece| piece.status != "cancelada")
+            .map(|piece| {
+                self.files
+                    .iter()
+                    .find(|file| file.file_number == piece.file_number)
+                    .and_then(|file| file.estimated_minutes)
+            })
+            .sum()
     }
 }
 
@@ -149,7 +177,8 @@ impl PrintFile {
                 .ok_or("falta el campo 'size_bytes'")?,
             slicing_status: SlicingStatus::from_text(&text_field(value, "slicing_status")?)?,
             slicing_error,
-            operator_gcode: value.get("gcode_origin").and_then(JsonValue::as_str) == Some("operador"),
+            operator_gcode: value.get("gcode_origin").and_then(JsonValue::as_str)
+                == Some("operador"),
             estimated_minutes: value.get("estimated_minutes").and_then(JsonValue::as_i64),
         })
     }
@@ -292,10 +321,11 @@ fn text_field(value: &JsonValue, key: &str) -> Result<String, String> {
 }
 
 pub fn gcode_url(print_request_id: i64, file_number: i64) -> String {
-    format!("{}/print-requests/{}/files/{}/gcode", API_BASE, print_request_id, file_number)
+    format!(
+        "{}/print-requests/{}/files/{}/gcode",
+        API_BASE, print_request_id, file_number
+    )
 }
-
-
 
 pub async fn list_print_requests() -> Result<Vec<PrintRequest>, String> {
     let (status, body) = send("GET", &format!("{}/print-requests", API_BASE), None).await?;
@@ -350,7 +380,11 @@ pub async fn init_print_request(
         format!("description={}", url_encode(description)),
         format!(
             "params_unknown={}",
-            if parameters.params_unknown { "true" } else { "false" }
+            if parameters.params_unknown {
+                "true"
+            } else {
+                "false"
+            }
         ),
     ];
 
@@ -365,7 +399,7 @@ pub async fn init_print_request(
         &format!("{}/print-requests", API_BASE),
         Some(form_body(pairs.join("&"))),
     )
-        .await?;
+    .await?;
     if status != 201 {
         return Err(error_message(status, &body));
     }
@@ -384,13 +418,18 @@ pub async fn update_parameters(
         .map(|(field, value)| format!("{}={}", field, url_encode(value)))
         .collect::<Vec<_>>()
         .join("&");
-    let url = format!("{}/print-requests/{}/parameters", API_BASE, print_request_id);
+    let url = format!(
+        "{}/print-requests/{}/parameters",
+        API_BASE, print_request_id
+    );
     let (status, body) = send("PATCH", &url, Some(form_body(form))).await?;
     if status != 200 {
         return Err(error_message(status, &body));
     }
     let value = json::parse(&body)?;
-    let updated = value.get("updated").ok_or("falta el campo 'updated' en la respuesta")?;
+    let updated = value
+        .get("updated")
+        .ok_or("falta el campo 'updated' en la respuesta")?;
     Ok(PrintParams::from_json(updated))
 }
 
@@ -404,8 +443,32 @@ pub async fn approve_request(print_request_id: i64) -> Result<(), String> {
     Ok(())
 }
 
+pub async fn reject_request(print_request_id: i64, reason: &str) -> Result<(), String> {
+    let url = format!("{}/print-requests/{}/reject", API_BASE, print_request_id);
+    let form = format!("reason={}", url_encode(reason));
+    let (status, body) = send("POST", &url, Some(form_body(form))).await?;
+    if status != 200 {
+        return Err(error_message(status, &body));
+    }
+    Ok(())
+}
+
+/// Avisa que terminaron de subirse todos los archivos: el backend manda el mail de recibida.
+pub async fn confirm_request_received(print_request_id: i64) -> Result<(), String> {
+    let url = format!("{}/print-requests/{}/submitted", API_BASE, print_request_id);
+    let (status, body) = send("POST", &url, None).await?;
+    if status != 200 {
+        return Err(error_message(status, &body));
+    }
+    Ok(())
+}
+
 /// Sube el G-code del operador para un archivo; reemplaza al automático.
-pub async fn upload_gcode(print_request_id: i64, file_number: i64, file: &File) -> Result<(), String> {
+pub async fn upload_gcode(
+    print_request_id: i64,
+    file_number: i64,
+    file: &File,
+) -> Result<(), String> {
     let form = FormData::new().map_err(js_error)?;
     form.append_with_blob_and_filename("gcode", file, &file.name())
         .map_err(js_error)?;
@@ -413,7 +476,12 @@ pub async fn upload_gcode(print_request_id: i64, file_number: i64, file: &File) 
         content: form.into(),
         content_type: None,
     };
-    let (status, body) = send("POST", &gcode_url(print_request_id, file_number), Some(body)).await?;
+    let (status, body) = send(
+        "POST",
+        &gcode_url(print_request_id, file_number),
+        Some(body),
+    )
+    .await?;
     if status != 200 {
         return Err(error_message(status, &body));
     }
@@ -586,6 +654,8 @@ pub struct StatsReport {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RequestCounts {
     pub received: i64,
+    pub approved: i64,
+    pub rejected: i64,
     pub pieces: i64,
     pub finished: i64,
     pub cancelled: i64,
@@ -645,11 +715,7 @@ fn optional_number(value: &JsonValue, key: &str) -> Option<f64> {
     value.get(key).and_then(JsonValue::as_f64)
 }
 
-fn counts_field(
-    value: &JsonValue,
-    key: &str,
-    label: &str,
-) -> Result<Vec<(String, i64)>, String> {
+fn counts_field(value: &JsonValue, key: &str, label: &str) -> Result<Vec<(String, i64)>, String> {
     section(value, key)?
         .as_array()
         .ok_or(format!("el campo '{}' no es una lista", key))?
@@ -766,6 +832,8 @@ impl StatsReport {
             to: text_field(value, "to")?,
             requests: RequestCounts {
                 received: integer_field(requests, "received")?,
+                approved: integer_field(requests, "approved")?,
+                rejected: integer_field(requests, "rejected")?,
                 pieces: integer_field(requests, "pieces")?,
                 finished: integer_field(requests, "finished")?,
                 cancelled: integer_field(requests, "cancelled")?,
@@ -974,7 +1042,10 @@ async fn send_bytes(
 
     let request = Request::new_with_str_and_init(url, &init).map_err(js_error)?;
     if let Some(ct) = content_type {
-        request.headers().set("Content-Type", ct).map_err(js_error)?;
+        request
+            .headers()
+            .set("Content-Type", ct)
+            .map_err(js_error)?;
     }
 
     let response: Response = JsFuture::from(window.fetch_with_request(&request))
@@ -1019,7 +1090,7 @@ where
         &format!("{}/transfers/upload", API_BASE),
         Some(form_body(init_form)),
     )
-        .await?;
+    .await?;
     if status != 201 && status != 200 {
         return Err(error_message(status, &body));
     }
@@ -1038,7 +1109,9 @@ where
         let blob = file
             .slice_with_f64_and_f64(start as f64, end as f64)
             .map_err(js_error)?;
-        let ab = JsFuture::from(blob.array_buffer()).await.map_err(js_error)?;
+        let ab = JsFuture::from(blob.array_buffer())
+            .await
+            .map_err(js_error)?;
         let chunk = Uint8Array::new(&ab).to_vec();
 
         let packet = pack_file_handler(sqn, &transfer_id, &chunk);
@@ -1048,7 +1121,7 @@ where
             Some(&packet),
             Some("application/octet-stream"),
         )
-            .await?;
+        .await?;
 
         if seg_status != 200 {
             let text = String::from_utf8_lossy(&seg_body);
@@ -1083,15 +1156,14 @@ where
         &format!("{}/transfers/download", API_BASE),
         Some(form_body(init_form)),
     )
-        .await?;
+    .await?;
     if status != 200 {
         return Err(error_message(status, &body));
     }
 
     let parsed = json::parse(&body)?;
     let transfer_id = text_field(&parsed, "transfer_id")?;
-    let file_name = text_field(&parsed, "file_name")
-        .or_else(|_| text_field(&parsed, "name"))?;
+    let file_name = text_field(&parsed, "file_name").or_else(|_| text_field(&parsed, "name"))?;
     let total_segments = parsed
         .get("total_segments")
         .and_then(JsonValue::as_i64)
@@ -1109,7 +1181,7 @@ where
             None,
             None,
         )
-            .await?;
+        .await?;
 
         if seg_status != 200 {
             let text = String::from_utf8_lossy(&seg_bytes);
@@ -1118,7 +1190,10 @@ where
 
         let (sqn, _id, chunk) = unpack_file_handler(&seg_bytes)?;
         if sqn != step {
-            return Err(format!("segmento desordenado: esperado {}, recibido {}", step, sqn));
+            return Err(format!(
+                "segmento desordenado: esperado {}, recibido {}",
+                step, sqn
+            ));
         }
 
         let uint8 = Uint8Array::from(chunk.as_slice());
@@ -1152,13 +1227,16 @@ mod tests {
     #[test]
     fn test_stats_report_from_json() {
         let value = json::parse(
-            r#"{"from":"2026-11-01","to":"2026-11-30","group":"week","requests":{"received":5,"pieces":7,"finished":4,"cancelled":1,"pending":2},"prints":{"total":3,"successes":2,"failures":1,"success_rate":0.6666666666666666,"reprints":1,"total_hours":2.5,"failed_hours":0.5,"average_minutes":60,"average_wait_minutes":null,"average_deviation_minutes":-5,"overruns":0},"material":{"filament_mm":335000,"filament_grams":999.2,"produced_grams":800,"wasted_grams":199.2,"prints_without_data":1},"printers":[{"id":1,"name":"Impresora 1","prints":3,"successes":2,"failures":1,"used_hours":2.5,"available_hours":10,"occupancy":0.25,"filament_mm":335000,"filament_grams":999.2,"produced_grams":800,"prints_without_data":1}],"by_user_type":[{"type":"fiuba","jobs":2}],"by_material":[{"material":"PLA","jobs":2}],"per_period":[{"label":"2026-W47","jobs":2}]}"#,
+            r#"{"from":"2026-11-01","to":"2026-11-30","group":"week","requests":{"received":5,"approved":3,"rejected":1,"pieces":7,"finished":4,"cancelled":1,"pending":2},"prints":{"total":3,"successes":2,"failures":1,"success_rate":0.6666666666666666,"reprints":1,"total_hours":2.5,"failed_hours":0.5,"average_minutes":60,"average_wait_minutes":null,"average_deviation_minutes":-5,"overruns":0},"material":{"filament_mm":335000,"filament_grams":999.2,"produced_grams":800,"wasted_grams":199.2,"prints_without_data":1},"printers":[{"id":1,"name":"Impresora 1","prints":3,"successes":2,"failures":1,"used_hours":2.5,"available_hours":10,"occupancy":0.25,"filament_mm":335000,"filament_grams":999.2,"produced_grams":800,"prints_without_data":1}],"by_user_type":[{"type":"fiuba","jobs":2}],"by_material":[{"material":"PLA","jobs":2}],"per_period":[{"label":"2026-W47","jobs":2}]}"#,
         )
         .unwrap();
 
         let report = StatsReport::from_json(&value).unwrap();
 
-        assert_eq!((report.from.as_str(), report.to.as_str()), ("2026-11-01", "2026-11-30"));
+        assert_eq!(
+            (report.from.as_str(), report.to.as_str()),
+            ("2026-11-01", "2026-11-30")
+        );
         assert_eq!(report.requests.pending, 2);
         assert_eq!((report.prints.total, report.prints.failures), (3, 1));
         assert_eq!(report.prints.average_wait_minutes, None);
@@ -1233,6 +1311,37 @@ mod tests {
         assert_eq!(request.ticket, "LMA-2026-10-00007");
         assert!(request.files.is_empty());
         assert!(request.pieces.is_empty());
+        assert_eq!(request.rejection_reason, None);
+
+        let rejected = json::parse(
+            r#"{"id":8,"ticket":"LMA-2026-10-00008","name":"Ana","email":"ana@fi.uba.ar","description":"X","created_at":"x","status":"rechazada","rejection_reason":"No entra en la cama"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            PrintRequest::from_json(&rejected)
+                .unwrap()
+                .rejection_reason
+                .as_deref(),
+            Some("No entra en la cama")
+        );
+    }
+
+    #[test]
+    fn test_estimated_minutes_sums_every_piece_but_cancelled() {
+        let value = json::parse(
+            r#"{"id":42,"ticket":"LMA-2026-11-00042","name":"Ana","email":"ana@fi.uba.ar","description":"Avión","created_at":"x","status":"aprobada",
+                "files":[{"file_number":1,"file_name":"fuselaje.stl","size_bytes":10,"created_at":"x","slicing_status":"done","slicing_error":null,"estimated_minutes":90},
+                         {"file_number":2,"file_name":"ala.stl","size_bytes":20,"created_at":"x","slicing_status":"done","slicing_error":null,"estimated_minutes":30}],
+                "pieces":[{"piece_number":1,"code":"a","file_number":1,"status":"pendiente"},
+                          {"piece_number":2,"code":"b","file_number":2,"status":"finalizada"},
+                          {"piece_number":3,"code":"c","file_number":2,"status":"programada"},
+                          {"piece_number":4,"code":"d","file_number":2,"status":"cancelada"}]}"#,
+        )
+        .unwrap();
+        let mut request = PrintRequest::from_json(&value).unwrap();
+        assert_eq!(request.estimated_minutes(), Some(150));
+        request.files[1].estimated_minutes = None;
+        assert_eq!(request.estimated_minutes(), None);
     }
 
     #[test]
@@ -1262,8 +1371,14 @@ mod tests {
         assert_eq!(request.status, "pendiente");
         assert!(request.files[0].operator_gcode);
         assert_eq!(request.files[0].estimated_minutes, Some(90));
-        let wing_codes: Vec<&str> = request.pieces_of(2).map(|piece| piece.code.as_str()).collect();
-        assert_eq!(wing_codes, vec!["LMA-2026-11-00042-02", "LMA-2026-11-00042-03"]);
+        let wing_codes: Vec<&str> = request
+            .pieces_of(2)
+            .map(|piece| piece.code.as_str())
+            .collect();
+        assert_eq!(
+            wing_codes,
+            vec!["LMA-2026-11-00042-02", "LMA-2026-11-00042-03"]
+        );
     }
 
     #[test]
@@ -1323,7 +1438,6 @@ mod tests {
         assert!(PrintFile::from_json(&value).is_err());
     }
 
-
     #[test]
     fn test_error_message() {
         assert_eq!(
@@ -1359,10 +1473,7 @@ mod tests {
         assert_eq!(notification.id, 3);
         assert_eq!(notification.ticket, "LMA-2026-11-00012");
         assert!(notification.is_operator_sender);
-        assert_eq!(
-            notification.sent_at.as_deref(),
-            Some("2026-11-18 10:00:02")
-        );
+        assert_eq!(notification.sent_at.as_deref(), Some("2026-11-18 10:00:02"));
 
         let pending = json::parse(
             r#"{"id":4,"print_request_id":12,"ticket":"LMA-2026-11-00012","requester":"Ana","kind":"listo","from":"lma@fi.uba.ar","is_operator_sender":false,"to":"ana@fi.uba.ar","subject":"Lista","body":"Retirala","created_at":"2026-11-18 10:05:00","sent_at":null}"#,

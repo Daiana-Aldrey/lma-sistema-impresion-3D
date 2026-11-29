@@ -27,9 +27,11 @@ pub(crate) fn start_upload(
         .map_err(|_| ApplicationError::BadRequest("total_size inválido".into()))?;
     let created_at = parse_optional_str_param(request, "created_at").unwrap_or_default();
     let token = session_token(request).unwrap_or("public").to_string();
-    let header = InitialHeader::new(name, created_at, total_size, token).map_err(ApplicationError::BadRequest)?;
+    let header = InitialHeader::new(name, created_at, total_size, token)
+        .map_err(ApplicationError::BadRequest)?;
 
-    let started = transfer_service::start_upload(database, transfers, print_request_id, copies, &header)?;
+    let started =
+        transfer_service::start_upload(database, transfers, print_request_id, copies, &header)?;
     Ok(json_response(
         201,
         &format!(
@@ -51,7 +53,8 @@ pub(crate) fn upload_chunk(
 ) -> Result<Vec<u8>, ApplicationError> {
     let segment = FileHandler::from_bytes(&request.body)?;
     let token = session_token(request).unwrap_or("public");
-    let progress = transfer_service::receive_chunk(database, transfers, slicer_queue, &segment, token)?;
+    let progress =
+        transfer_service::receive_chunk(database, transfers, slicer_queue, &segment, token)?;
     Ok(json_response(
         200,
         &format!(
@@ -75,13 +78,21 @@ pub(crate) fn start_download(
         print_request_id: parse_i64_param(request, "print_request_id")?,
         file_number: parse_i64_param(request, "file_number")?,
     };
-    let kind = match parse_optional_str_param(request, "kind").as_deref().unwrap_or("stl") {
+    let kind = match parse_optional_str_param(request, "kind")
+        .as_deref()
+        .unwrap_or("stl")
+    {
         "stl" => FileKind::Model,
         "gcode" => FileKind::Gcode,
-        _ => return Err(ApplicationError::BadRequest("kind debe ser 'stl' o 'gcode'".into())),
+        _ => {
+            return Err(ApplicationError::BadRequest(
+                "kind debe ser 'stl' o 'gcode'".into(),
+            ));
+        }
     };
 
-    let (started, file_name) = transfer_service::start_download(database, transfers, key, kind, token)?;
+    let (started, file_name) =
+        transfer_service::start_download(database, transfers, key, kind, token)?;
     Ok(json_response(
         200,
         &format!(
@@ -145,22 +156,17 @@ mod tests {
     use crate::models::status::SlicingStatus;
     use crate::slicer::gcode_info::read_gcode;
 
-    use crate::api::router::test_support::{
-        body_text, send_bytes_with_state, session_for, status,
-    };
+    use crate::api::router::test_support::{body_text, send_bytes_with_state, session_for, status};
     use crate::db::test_support::test_database;
+    use crate::models::print_file::FileKey;
     use crate::models::user::Role;
     use crate::protocol::TransferRegistry;
     use crate::protocol::file_handler::FileHandler;
     use crate::protocol::transfer_session::FILE_SEGMENT_BYTES;
-    use crate::models::print_file::FileKey;
 
     fn body_bytes(response: &[u8]) -> &[u8] {
         let sep = b"\r\n\r\n";
-        let pos = response
-            .windows(sep.len())
-            .position(|w| w == sep)
-            .unwrap();
+        let pos = response.windows(sep.len()).position(|w| w == sep).unwrap();
         &response[pos + sep.len()..]
     }
 
@@ -201,10 +207,11 @@ mod tests {
         );
         assert_eq!(status(&init_res), 201);
         let req_id = extract_json_u64(&body_text(&init_res), "id") as i64;
-        assert_eq!(database.notification_kinds(req_id).unwrap(), vec!["recibida"]);
+        assert!(database.notification_kinds(req_id).unwrap().is_empty());
 
         // 2. Iniciar subida de archivo de 2 segmentos (64 KB + 120 B) con 3 copias
-        let mut stl_bytes = b"v 0 0 0\nv 10 0 0\nv 0 10 0\nv 0 0 10\nf 1 3 2\nf 1 2 4\nf 1 4 3\nf 2 3 4\n".to_vec();
+        let mut stl_bytes =
+            b"v 0 0 0\nv 10 0 0\nv 0 10 0\nv 0 0 10\nf 1 3 2\nf 1 2 4\nf 1 4 3\nf 2 3 4\n".to_vec();
         stl_bytes.resize(FILE_SEGMENT_BYTES + 40, b' ');
 
         let start_body = format!(
@@ -316,13 +323,16 @@ mod tests {
         let transfers = TransferRegistry::new();
         let token = session_for(&database, Role::Operador, "jperez");
 
-        let req = print_requests_service::register_request(&database, &crate::models::print_request::NewPrintRequest {
+        let req = print_requests_service::create_request(
+            &database,
+            &crate::models::print_request::NewPrintRequest {
                 name: "Ana".into(),
                 email: "ana@fi.uba.ar".into(),
                 description: "Pieza".into(),
                 parameters: crate::db::test_support::unknown_parameters(),
-            })
-            .unwrap();
+            },
+        )
+        .unwrap();
 
         let mut stl_data = vec![0x00; 80];
         stl_data.extend((0..(FILE_SEGMENT_BYTES + 15)).map(|i| (i % 199) as u8));
@@ -333,9 +343,14 @@ mod tests {
             .append_stl_chunk(rowid, 0, &stl_data[..FILE_SEGMENT_BYTES])
             .unwrap();
         database
-            .append_stl_chunk(rowid, FILE_SEGMENT_BYTES as u64, &stl_data[FILE_SEGMENT_BYTES..])
+            .append_stl_chunk(
+                rowid,
+                FILE_SEGMENT_BYTES as u64,
+                &stl_data[FILE_SEGMENT_BYTES..],
+            )
             .unwrap();
-        agenda_operations::save_sliced_gcode(&database, key, &read_gcode("G28\nG1 X50 Y50\n")).unwrap();
+        agenda_operations::save_sliced_gcode(&database, key, &read_gcode("G28\nG1 X50 Y50\n"))
+            .unwrap();
 
         // Sin sesión -> 401
         let unauth = send_bytes_with_state(
@@ -424,7 +439,6 @@ mod tests {
         );
         let gcode_pkt = FileHandler::from_bytes(body_bytes(&gcode_next)).unwrap();
         assert_eq!(gcode_pkt.file, b"G28\nG1 X50 Y50\n");
-
     }
     #[test]
     fn test_invalid_stl_upload_deletes_pieces_and_marks_file_as_error() {
@@ -493,14 +507,19 @@ mod tests {
         let (slicer_tx, _) = channel();
         let transfers = TransferRegistry::new();
         let token = session_for(&database, Role::Operador, "jperez");
-        let req = print_requests_service::register_request(&database, &crate::models::print_request::NewPrintRequest {
+        let req = print_requests_service::create_request(
+            &database,
+            &crate::models::print_request::NewPrintRequest {
                 name: "Ana".into(),
                 email: "ana@fi.uba.ar".into(),
                 description: "Pieza".into(),
                 parameters: crate::db::test_support::unknown_parameters(),
-            })
+            },
+        )
+        .unwrap();
+        let (_, key) = database
+            .create_empty_stl_file(req.id, "pieza.stl", 10, 1)
             .unwrap();
-        let (_, key) = database.create_empty_stl_file(req.id, "pieza.stl", 10, 1).unwrap();
         let start = |file_number: i64, kind: &str| {
             send_bytes_with_state(
                 &database,
@@ -508,7 +527,11 @@ mod tests {
                 "/api/v1/transfers/download",
                 Some(&token),
                 None,
-                format!("print_request_id={}&file_number={}&kind={}", req.id, file_number, kind).as_bytes(),
+                format!(
+                    "print_request_id={}&file_number={}&kind={}",
+                    req.id, file_number, kind
+                )
+                .as_bytes(),
                 &slicer_tx,
                 &transfers,
             )

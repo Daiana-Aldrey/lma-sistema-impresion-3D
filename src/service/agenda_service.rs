@@ -11,11 +11,11 @@ use chrono::{DateTime, Local, Utc};
 use crate::db::Database;
 use crate::models::agenda::{AgendaEntry, Notification};
 use crate::models::lma::Printer;
+use crate::models::print_file::FileKey;
 use crate::models::scheduler::LabHours;
 use crate::service::agenda_operations;
 use crate::service::email_service::EmailNotifier;
 use crate::slicer::gcode_info::read_gcode;
-use crate::models::print_file::FileKey;
 use crate::utils::error::ApplicationError;
 use crate::utils::logger::log_info;
 
@@ -27,10 +27,14 @@ pub(crate) fn lab_now() -> DateTime<Utc> {
     Local::now().naive_local().and_utc()
 }
 
-fn locked<T>(operation: impl FnOnce() -> Result<T, ApplicationError>) -> Result<T, ApplicationError> {
+fn locked<T>(
+    operation: impl FnOnce() -> Result<T, ApplicationError>,
+) -> Result<T, ApplicationError> {
     // Si otro hilo entró en pánico con el lock tomado, la base sigue consistente
     // (cada operación es una transacción), así que se puede seguir usando.
-    let _guard = AGENDA_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = AGENDA_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     operation()
 }
 
@@ -81,7 +85,10 @@ pub(crate) fn agenda(
 
 /// Arranca los turnos confirmados cuya hora llegó. El servidor lo llama cada tanto
 /// (ver main.rs) para que la pieza pase a imprimiéndose aunque nadie mire la agenda.
-pub(crate) fn start_due(database: &Database, email_notifier: &EmailNotifier) -> Result<(), ApplicationError> {
+pub(crate) fn start_due(
+    database: &Database,
+    email_notifier: &EmailNotifier,
+) -> Result<(), ApplicationError> {
     let notifications = locked(|| start_due_entries(database))?;
     for notification in notifications {
         notify(Some(notification), email_notifier);
@@ -97,14 +104,37 @@ pub(crate) fn approve_request(
     database: &Database,
     print_request_id: i64,
     approved_by_user_id: Option<i64>,
+    email_notifier: &EmailNotifier,
 ) -> Result<(), ApplicationError> {
-    locked(|| {
-        agenda_operations::approve(database, print_request_id, approved_by_user_id)?;
-        replan(database)
-    })
+    let notification = locked(|| {
+        let notification =
+            agenda_operations::approve(database, print_request_id, approved_by_user_id)?;
+        replan(database)?;
+        Ok(notification)
+    })?;
+    notify(Some(notification), email_notifier);
+    Ok(())
 }
 
-pub(crate) fn upload_gcode(database: &Database, key: FileKey, gcode: &str) -> Result<(), ApplicationError> {
+pub(crate) fn reject_request(
+    database: &Database,
+    print_request_id: i64,
+    reason: &str,
+    rejected_by_user_id: Option<i64>,
+    email_notifier: &EmailNotifier,
+) -> Result<(), ApplicationError> {
+    let notification = locked(|| {
+        agenda_operations::reject(database, print_request_id, reason, rejected_by_user_id)
+    })?;
+    notify(Some(notification), email_notifier);
+    Ok(())
+}
+
+pub(crate) fn upload_gcode(
+    database: &Database,
+    key: FileKey,
+    gcode: &str,
+) -> Result<(), ApplicationError> {
     locked(|| {
         agenda_operations::replace_gcode(database, key, &read_gcode(gcode))?;
         replan(database)
@@ -134,7 +164,8 @@ pub(crate) fn finish(
     email_notifier: &EmailNotifier,
 ) -> Result<(), ApplicationError> {
     let notification = locked(|| {
-        let notification = agenda_operations::finish_entry(database, id, succeeded, notes, lab_now())?;
+        let notification =
+            agenda_operations::finish_entry(database, id, succeeded, notes, lab_now())?;
         if !succeeded {
             replan(database)?;
         }
@@ -149,7 +180,7 @@ pub(crate) fn cancel(
     id: i64,
     email_notifier: &EmailNotifier,
 ) -> Result<(), ApplicationError> {
-    let notification = locked(|| agenda_operations::cancel_entry(database, id))?;
+    let notification = locked(|| agenda_operations::cancel_entry(database, id, lab_now()))?;
     notify(notification, email_notifier);
     Ok(())
 }
@@ -193,14 +224,21 @@ pub(crate) fn create_printer(
     })
 }
 
-pub(crate) fn set_printer_status(database: &Database, printer_id: i64, status: &str) -> Result<(), ApplicationError> {
+pub(crate) fn set_printer_status(
+    database: &Database,
+    printer_id: i64,
+    status: &str,
+) -> Result<(), ApplicationError> {
     locked(|| {
         agenda_operations::change_printer_status(database, printer_id, status)?;
         replan(database)
     })
 }
 
-pub(crate) fn deactivate_printer(database: &Database, printer_id: i64) -> Result<(), ApplicationError> {
+pub(crate) fn deactivate_printer(
+    database: &Database,
+    printer_id: i64,
+) -> Result<(), ApplicationError> {
     locked(|| {
         agenda_operations::retire_printer(database, printer_id)?;
         replan(database)

@@ -63,6 +63,8 @@ pub fn EmailsPanel() -> impl IntoView {
 fn EmailCard(item: EmailNotification) -> impl IntoView {
     let (kind_label, kind_class) = match item.kind.as_str() {
         "recibida" => ("Solicitud recibida".to_string(), "email-kind-recibida"),
+        "aprobada" => ("Solicitud aprobada".to_string(), "email-kind-aprobada"),
+        "rechazada" => ("Solicitud rechazada".to_string(), "email-kind-rechazada"),
         "inicio" => ("Inicio de impresión".to_string(), "email-kind-inicio"),
         "listo" => ("Impresión lista".to_string(), "email-kind-listo"),
         other => (other.to_string(), "email-kind-recibida"),
@@ -72,7 +74,12 @@ fn EmailCard(item: EmailNotification) -> impl IntoView {
         .sent_at
         .as_deref()
         .map(|ts| format!("Enviado: {}", format::utc_to_utc_minus_3(ts)))
-        .unwrap_or_else(|| format!("En cola desde: {}", format::utc_to_utc_minus_3(&item.created_at)));
+        .unwrap_or_else(|| {
+            format!(
+                "En cola desde: {}",
+                format::utc_to_utc_minus_3(&item.created_at)
+            )
+        });
     let from_text = if item.is_operator_sender {
         format!("{} (operador)", item.from)
     } else {

@@ -33,7 +33,10 @@ pub(crate) struct MultipartForm {
     pub(crate) files: HashMap<String, UploadedFile>,
 }
 
-pub(crate) fn parse_multipart(content_type: &str, body: &[u8]) -> Result<MultipartForm, ApplicationError> {
+pub(crate) fn parse_multipart(
+    content_type: &str,
+    body: &[u8],
+) -> Result<MultipartForm, ApplicationError> {
     let boundary = boundary_from_content_type(content_type).ok_or_else(|| {
         bad_request("se esperaba un formulario multipart/form-data con su boundary")
     })?;
@@ -71,9 +74,8 @@ pub(crate) fn parse_multipart(content_type: &str, body: &[u8]) -> Result<Multipa
                 );
             }
             None => {
-                let text = String::from_utf8(content.to_vec()).map_err(|_| {
-                    bad_request(&format!("el campo '{}' no es texto válido", name))
-                })?;
+                let text = String::from_utf8(content.to_vec())
+                    .map_err(|_| bad_request(&format!("el campo '{}' no es texto válido", name)))?;
                 form.fields.insert(name, text);
             }
         }
@@ -86,7 +88,11 @@ pub(crate) fn parse_multipart(content_type: &str, body: &[u8]) -> Result<Multipa
 
 fn boundary_from_content_type(content_type: &str) -> Option<&str> {
     let mut parts = content_type.split(';');
-    if !parts.next()?.trim().eq_ignore_ascii_case("multipart/form-data") {
+    if !parts
+        .next()?
+        .trim()
+        .eq_ignore_ascii_case("multipart/form-data")
+    {
         return None;
     }
     parts

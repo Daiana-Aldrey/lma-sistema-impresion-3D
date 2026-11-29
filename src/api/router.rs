@@ -4,21 +4,21 @@ use std::sync::mpsc::Sender;
 use super::agenda::{handle_agenda_request, is_agenda_path};
 use super::notifications;
 use super::print_requests::{self, PRINT_REQUEST_PREFIX};
-use super::transfers::{self, TRANSFERS_PREFIX};
+use super::session::authorize;
 use super::stats::{self, STATS_PATH};
+use super::transfers::{self, TRANSFERS_PREFIX};
 use super::users::{self, OPERATORS_PREFIX};
 use crate::config::AuthConfig;
 use crate::db::Database;
+use crate::models::print_file::FileKey;
 use crate::models::user::Role;
 use crate::protocol::TransferRegistry;
 use crate::server::handle_health_check_request;
 use crate::server::http::{Request, json_error};
 use crate::server::static_files::serve_static;
-use super::session::authorize;
 use crate::service::auth_service::{STAFF, SUPERADMIN};
-use crate::service::health_service;
 use crate::service::email_service::EmailNotifier;
-use crate::models::print_file::FileKey;
+use crate::service::health_service;
 use crate::utils::error::ApplicationError;
 use crate::utils::logger::log_error;
 
@@ -39,11 +39,13 @@ pub(crate) fn handle_request(
     let result = match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/api/v1/health") => {
             let raw_str = std::str::from_utf8(raw_request).unwrap_or("");
-            return handle_health_check_request(raw_str, || health_service::database_is_healthy(database)).into_bytes();
+            return handle_health_check_request(raw_str, || {
+                health_service::database_is_healthy(database)
+            })
+            .into_bytes();
         }
         ("POST", "/api/v1/print-requests") => {
-            print_requests::create_print_requests(&request, database, email_notifier)
-                .map(String::into_bytes)
+            print_requests::create_print_requests(&request, database).map(String::into_bytes)
         }
         ("GET", "/api/v1/print-requests") => authorize(&request, database, STAFF)
             .and_then(|_| print_requests::list_print_requests(database))
@@ -55,12 +57,41 @@ pub(crate) fn handle_request(
         }
         ("POST", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/approve") => {
             authorize(&request, database, STAFF)
-                .and_then(|user| print_requests::approve_print_request(&request, database, user.id))
+                .and_then(|user| {
+                    print_requests::approve_print_request(
+                        &request,
+                        database,
+                        user.id,
+                        email_notifier,
+                    )
+                })
                 .map(String::into_bytes)
         }
-        ("PATCH", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/parameters") => {
+        ("POST", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/reject") => {
             authorize(&request, database, STAFF)
-                .and_then(|_| print_requests::update_print_parameters(&request, database, slicer_queue))
+                .and_then(|user| {
+                    print_requests::reject_print_request(
+                        &request,
+                        database,
+                        user.id,
+                        email_notifier,
+                    )
+                })
+                .map(String::into_bytes)
+        }
+        ("POST", path)
+            if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/submitted") =>
+        {
+            print_requests::confirm_print_request_received(&request, database, email_notifier)
+                .map(String::into_bytes)
+        }
+        ("PATCH", path)
+            if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/parameters") =>
+        {
+            authorize(&request, database, STAFF)
+                .and_then(|_| {
+                    print_requests::update_print_parameters(&request, database, slicer_queue)
+                })
                 .map(String::into_bytes)
         }
         ("GET", STATS_PATH) => authorize(&request, database, STAFF)
@@ -156,15 +187,15 @@ fn agenda_roles(method: &str, path: &str) -> &'static [Role] {
 
 #[cfg(test)]
 pub(super) mod test_support {
-    use std::path::Path;
-    use std::sync::mpsc::channel;
-    use crate::protocol::TransferRegistry;
     use super::handle_request;
     use crate::config::AuthConfig;
     use crate::db::Database;
     use crate::db::test_support::create_test_user;
     use crate::models::user::Role;
+    use crate::protocol::TransferRegistry;
     use crate::service::email_service::EmailNotifier;
+    use std::path::Path;
+    use std::sync::mpsc::channel;
 
     pub(crate) fn auth_config() -> AuthConfig {
         AuthConfig {
@@ -231,7 +262,7 @@ pub(super) mod test_support {
             content_type,
             body.len(),
         )
-            .into_bytes();
+        .into_bytes();
         raw.extend_from_slice(body);
         handle_request(
             &raw,
@@ -257,7 +288,9 @@ pub(super) mod test_support {
 
     pub(crate) fn body_text(response: &[u8]) -> String {
         let text = String::from_utf8_lossy(response);
-        text.split_once("\r\n\r\n").map(|(_, body)| body.to_string()).unwrap_or_default()
+        text.split_once("\r\n\r\n")
+            .map(|(_, body)| body.to_string())
+            .unwrap_or_default()
     }
 }
 
@@ -277,11 +310,24 @@ mod tests {
         let path = "/api/v1/print-requests";
 
         assert_eq!(status(&send(&database, "GET", path, None, "")), 401);
-        assert_eq!(status(&send(&database, "GET", path, Some("inventado"), "")), 401);
+        assert_eq!(
+            status(&send(&database, "GET", path, Some("inventado"), "")),
+            401
+        );
 
         let token = session_for(&database, Role::Operador, "jperez");
         assert_eq!(status(&get(&database, path, &token)), 200);
         assert_eq!(status(&get(&database, "/api/v1/agenda", &token)), 200);
+        assert_eq!(
+            status(&send(
+                &database,
+                "POST",
+                "/api/v1/print-requests/1/reject",
+                None,
+                "reason=x"
+            )),
+            401
+        );
     }
 
     #[test]
@@ -304,11 +350,23 @@ mod tests {
 
         let body = "name=Prusa";
         assert_eq!(
-            status(&send(&database, "POST", "/api/v1/printers", Some(&operator), body)),
+            status(&send(
+                &database,
+                "POST",
+                "/api/v1/printers",
+                Some(&operator),
+                body
+            )),
             403
         );
         assert_eq!(
-            status(&send(&database, "POST", "/api/v1/printers", Some(&superadmin), body)),
+            status(&send(
+                &database,
+                "POST",
+                "/api/v1/printers",
+                Some(&superadmin),
+                body
+            )),
             201
         );
     }
@@ -329,11 +387,20 @@ mod tests {
         let database = test_database();
         let operator = session_for(&database, Role::Operador, "jperez");
 
-        assert_eq!(status(&send(&database, "GET", "/api/v1/printers", None, "")), 401);
+        assert_eq!(
+            status(&send(&database, "GET", "/api/v1/printers", None, "")),
+            401
+        );
         assert_eq!(status(&get(&database, "/api/v1/printers", &operator)), 200);
         assert_eq!(status(&get(&database, "/api/v1/agenda", &operator)), 200);
         assert_eq!(
-            status(&send(&database, "DELETE", "/api/v1/printers/1", Some(&operator), "")),
+            status(&send(
+                &database,
+                "DELETE",
+                "/api/v1/printers/1",
+                Some(&operator),
+                ""
+            )),
             403
         );
     }

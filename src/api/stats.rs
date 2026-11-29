@@ -4,7 +4,7 @@
 use chrono::{Datelike, Duration, NaiveDate};
 
 use crate::db::Database;
-use crate::models::print_stats::{grams_from_mm, Granularity};
+use crate::models::print_stats::{Granularity, grams_from_mm};
 use crate::models::stats_report::StatsReport;
 use crate::server::http::{Request, json_response, parse_form};
 use crate::service::agenda_service::lab_now;
@@ -24,7 +24,10 @@ fn bad_request(reason: &str) -> ApplicationError {
 }
 
 fn date(value: Option<&String>, field: &str) -> Result<Option<NaiveDate>, ApplicationError> {
-    match value.map(|text| text.trim()).filter(|text| !text.is_empty()) {
+    match value
+        .map(|text| text.trim())
+        .filter(|text| !text.is_empty())
+    {
         None => Ok(None),
         Some(text) => NaiveDate::parse_from_str(text, DATE_FORMAT)
             .map(Some)
@@ -48,21 +51,33 @@ fn preset(name: &str, today: NaiveDate) -> Result<(NaiveDate, NaiveDate), Applic
 /// `GET /api/v1/stats`, con el período como `from=AAAA-MM-DD&to=AAAA-MM-DD` (los dos días
 /// incluidos) o con el atajo `period=today|week|month|year`. Sin nada, los últimos 30 días.
 /// `group=day|week|month|year` elige cómo se agrupan los trabajos realizados.
-pub(crate) fn get_stats(request: &Request, database: &Database) -> Result<String, ApplicationError> {
+pub(crate) fn get_stats(
+    request: &Request,
+    database: &Database,
+) -> Result<String, ApplicationError> {
     let query = parse_form(&request.query);
     let now = lab_now();
     let today = now.date_naive();
 
-    let (from, to) = match query.get("period").map(|name| name.trim()).filter(|name| !name.is_empty()) {
+    let (from, to) = match query
+        .get("period")
+        .map(|name| name.trim())
+        .filter(|name| !name.is_empty())
+    {
         Some(name) => preset(name, today)?,
         None => {
             let to = date(query.get("to"), "to")?.unwrap_or(today);
-            let from = date(query.get("from"), "from")?.unwrap_or(to - Duration::days(DEFAULT_DAYS - 1));
+            let from =
+                date(query.get("from"), "from")?.unwrap_or(to - Duration::days(DEFAULT_DAYS - 1));
             (from, to)
         }
     };
 
-    let granularity = match query.get("group").map(|group| group.trim()).filter(|group| !group.is_empty()) {
+    let granularity = match query
+        .get("group")
+        .map(|group| group.trim())
+        .filter(|group| !group.is_empty())
+    {
         Some(group) => Granularity::parse(group)
             .ok_or_else(|| bad_request("'group' debe ser day, week, month o year"))?,
         None if (to - from).num_days() < MAX_DAYS_GROUPED_BY_DAY => Granularity::Day,
@@ -80,7 +95,7 @@ fn stats_report_to_json(report: &StatsReport) -> String {
     let prints = &report.prints;
     format!(
         "{{\"from\":\"{}\",\"to\":\"{}\",\"group\":\"{}\",\
-         \"requests\":{{\"received\":{},\"pieces\":{},\"finished\":{},\"cancelled\":{},\"pending\":{}}},\
+         \"requests\":{{\"received\":{},\"approved\":{},\"rejected\":{},\"pieces\":{},\"finished\":{},\"cancelled\":{},\"pending\":{}}},\
          \"prints\":{{\"total\":{},\"successes\":{},\"failures\":{},\"success_rate\":{},\"reprints\":{},\
          \"total_hours\":{},\"failed_hours\":{},\"average_minutes\":{},\"average_wait_minutes\":{},\
          \"average_deviation_minutes\":{},\"overruns\":{}}},\
@@ -91,6 +106,8 @@ fn stats_report_to_json(report: &StatsReport) -> String {
         report.to.format("%Y-%m-%d"),
         report.granularity.as_str(),
         jobs.requests_received,
+        jobs.approved,
+        jobs.rejected,
         jobs.pieces,
         jobs.finished,
         jobs.cancelled,
@@ -100,8 +117,20 @@ fn stats_report_to_json(report: &StatsReport) -> String {
         prints.failures,
         number(prints.success_rate),
         prints.reprints,
-        minutes_to_hours(report.printers.iter().map(|printer| printer.used_minutes).sum()),
-        minutes_to_hours(report.printers.iter().map(|printer| printer.failed_minutes).sum()),
+        minutes_to_hours(
+            report
+                .printers
+                .iter()
+                .map(|printer| printer.used_minutes)
+                .sum()
+        ),
+        minutes_to_hours(
+            report
+                .printers
+                .iter()
+                .map(|printer| printer.failed_minutes)
+                .sum()
+        ),
         number(prints.average_minutes),
         number(prints.average_wait_minutes),
         number(prints.average_deviation_minutes),
@@ -134,10 +163,18 @@ fn stats_report_to_json(report: &StatsReport) -> String {
             format!("{{\"type\":\"{}\",\"jobs\":{}}}", priority.as_str(), count)
         }),
         array(&report.by_material, |(material, count)| {
-            format!("{{\"material\":\"{}\",\"jobs\":{}}}", json_escape(material), count)
+            format!(
+                "{{\"material\":\"{}\",\"jobs\":{}}}",
+                json_escape(material),
+                count
+            )
         }),
         array(&report.per_period, |(label, count)| {
-            format!("{{\"label\":\"{}\",\"jobs\":{}}}", json_escape(label), count)
+            format!(
+                "{{\"label\":\"{}\",\"jobs\":{}}}",
+                json_escape(label),
+                count
+            )
         }),
     )
 }
@@ -178,12 +215,27 @@ mod tests {
         let wednesday = day(2026, 11, 18);
 
         assert_eq!(preset("today", wednesday).unwrap(), (wednesday, wednesday));
-        assert_eq!(preset("week", wednesday).unwrap(), (day(2026, 11, 16), wednesday));
-        assert_eq!(preset("month", wednesday).unwrap(), (day(2026, 11, 1), wednesday));
-        assert_eq!(preset("year", wednesday).unwrap(), (day(2026, 1, 1), wednesday));
+        assert_eq!(
+            preset("week", wednesday).unwrap(),
+            (day(2026, 11, 16), wednesday)
+        );
+        assert_eq!(
+            preset("month", wednesday).unwrap(),
+            (day(2026, 11, 1), wednesday)
+        );
+        assert_eq!(
+            preset("year", wednesday).unwrap(),
+            (day(2026, 1, 1), wednesday)
+        );
         // un lunes, la semana es solo ese día
-        assert_eq!(preset("week", day(2026, 11, 16)).unwrap().0, day(2026, 11, 16));
-        assert!(matches!(preset("siglo", wednesday), Err(ApplicationError::BadRequest(_))));
+        assert_eq!(
+            preset("week", day(2026, 11, 16)).unwrap().0,
+            day(2026, 11, 16)
+        );
+        assert!(matches!(
+            preset("siglo", wednesday),
+            Err(ApplicationError::BadRequest(_))
+        ));
     }
 
     #[test]
@@ -205,13 +257,24 @@ mod tests {
     fn the_query_picks_the_period_and_the_grouping() {
         let database = test_database();
         let token = session_for(&database, Role::Operador, "jperez");
-        let get = |query: &str| send(&database, "GET", &format!("{STATS_PATH}?{query}"), Some(&token), "");
+        let get = |query: &str| {
+            send(
+                &database,
+                "GET",
+                &format!("{STATS_PATH}?{query}"),
+                Some(&token),
+                "",
+            )
+        };
 
         let custom = body_text(&get("from=2030-01-01&to=2030-01-31&group=week"));
         let long_period = body_text(&get("from=2030-01-01&to=2030-12-31"));
         let preset = body_text(&get("period=year"));
 
-        assert!(custom.contains("\"from\":\"2030-01-01\",\"to\":\"2030-01-31\",\"group\":\"week\""), "{custom}");
+        assert!(
+            custom.contains("\"from\":\"2030-01-01\",\"to\":\"2030-01-31\",\"group\":\"week\""),
+            "{custom}"
+        );
         // más de dos meses: por mes
         assert!(long_period.contains("\"group\":\"month\""), "{long_period}");
         assert!(preset.contains("-01-01\""), "{preset}");
@@ -230,7 +293,13 @@ mod tests {
             "group=hora",
             "period=siglo",
         ] {
-            let response = send(&database, "GET", &format!("{STATS_PATH}?{query}"), Some(&token), "");
+            let response = send(
+                &database,
+                "GET",
+                &format!("{STATS_PATH}?{query}"),
+                Some(&token),
+                "",
+            );
 
             assert_eq!(status(&response), 400, "query: {query}");
         }
@@ -241,7 +310,15 @@ mod tests {
             from: NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(),
             to: NaiveDate::from_ymd_opt(2026, 11, 30).unwrap(),
             granularity: Granularity::Week,
-            jobs: JobCounts { requests_received: 5, pieces: 7, finished: 4, cancelled: 1, pending: 2 },
+            jobs: JobCounts {
+                requests_received: 5,
+                approved: 3,
+                rejected: 1,
+                pieces: 7,
+                finished: 4,
+                cancelled: 1,
+                pending: 2,
+            },
             prints: crate::models::print_stats::summarize(&[]),
             printers: vec![PrinterUsage {
                 id: 1,
@@ -267,10 +344,15 @@ mod tests {
     fn the_json_has_every_section() {
         let json = stats_report_to_json(&report());
 
-        assert!(json.starts_with("{\"from\":\"2026-11-01\",\"to\":\"2026-11-30\",\"group\":\"week\","));
-        assert!(json.contains("\"requests\":{\"received\":5,\"pieces\":7,\"finished\":4,\"cancelled\":1,\"pending\":2}"));
+        assert!(
+            json.starts_with("{\"from\":\"2026-11-01\",\"to\":\"2026-11-30\",\"group\":\"week\",")
+        );
+        assert!(json.contains("\"requests\":{\"received\":5,\"approved\":3,\"rejected\":1,\"pieces\":7,\"finished\":4,\"cancelled\":1,\"pending\":2}"));
         assert!(json.contains("\"success_rate\":null"));
-        assert!(json.contains("\"total_hours\":2.5,\"failed_hours\":0.5,"), "{json}");
+        assert!(
+            json.contains("\"total_hours\":2.5,\"failed_hours\":0.5,"),
+            "{json}"
+        );
         assert!(json.contains(
             "\"printers\":[{\"id\":1,\"name\":\"Impresora \\\"1\\\"\",\"prints\":3,\"successes\":2,\"failures\":1,\
              \"used_hours\":2.5,\"available_hours\":10,\"occupancy\":0.25,\"filament_mm\":335000,\

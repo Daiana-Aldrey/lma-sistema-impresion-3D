@@ -43,7 +43,12 @@ impl TransferRegistry {
         }
     }
 
-    pub(crate) fn start(&self, direction: Direction, db_file_id: i64, header: &InitialHeader) -> TransferStarted {
+    pub(crate) fn start(
+        &self,
+        direction: Direction,
+        db_file_id: i64,
+        header: &InitialHeader,
+    ) -> TransferStarted {
         let transfer_id = Uuid::new_v4().to_string();
         let session = TransferSession::new(direction, db_file_id, header);
         let started = TransferStarted {
@@ -211,7 +216,11 @@ mod tests {
     fn upload_full_flow_writes_chunks_at_exact_offsets() {
         let reg = TransferRegistry::new();
         let total_size = FILE_SEGMENT_BYTES + 50;
-        let started = reg.start(Direction::Upload, 42, &header("modelo.stl", total_size, "tok-user"));
+        let started = reg.start(
+            Direction::Upload,
+            42,
+            &header("modelo.stl", total_size, "tok-user"),
+        );
         assert_eq!(started.total_segments, 2);
         assert_eq!(started.total_size, total_size as u32);
 
@@ -229,7 +238,12 @@ mod tests {
             .unwrap();
         assert_eq!(
             first,
-            UploadProgress { db_file_id: 42, received_segments: 1, total_segments: 2, finished: false }
+            UploadProgress {
+                db_file_id: 42,
+                received_segments: 1,
+                total_segments: 2,
+                finished: false
+            }
         );
 
         let last = reg
@@ -244,34 +258,60 @@ mod tests {
             )
             .unwrap();
         assert!(last.finished);
-        assert_eq!(&stored[..FILE_SEGMENT_BYTES], &vec![0xAA; FILE_SEGMENT_BYTES][..]);
+        assert_eq!(
+            &stored[..FILE_SEGMENT_BYTES],
+            &vec![0xAA; FILE_SEGMENT_BYTES][..]
+        );
         assert_eq!(&stored[FILE_SEGMENT_BYTES..], &vec![0xBB; 50][..]);
 
-        let again = reg.receive_segment(&segment(1, &started.transfer_id, vec![0xBB; 50]), "tok-user", |_, _, _| Ok(()));
+        let again = reg.receive_segment(
+            &segment(1, &started.transfer_id, vec![0xBB; 50]),
+            "tok-user",
+            |_, _, _| Ok(()),
+        );
         assert_eq!(status(again.unwrap_err()), "not_found");
     }
 
     #[test]
     fn upload_validation_errors() {
         let reg = TransferRegistry::new();
-        let started = reg.start(Direction::Upload, 1, &header("test.stl", FILE_SEGMENT_BYTES + 10, "owner-tok"));
+        let started = reg.start(
+            Direction::Upload,
+            1,
+            &header("test.stl", FILE_SEGMENT_BYTES + 10, "owner-tok"),
+        );
         let id = started.transfer_id;
 
-        let other_token = reg.receive_segment(&segment(0, &id, vec![1; FILE_SEGMENT_BYTES]), "otro-tok", |_, _, _| Ok(()));
+        let other_token = reg.receive_segment(
+            &segment(0, &id, vec![1; FILE_SEGMENT_BYTES]),
+            "otro-tok",
+            |_, _, _| Ok(()),
+        );
         assert_eq!(status(other_token.unwrap_err()), "forbidden");
 
-        let out_of_order = reg.receive_segment(&segment(1, &id, vec![1; 10]), "owner-tok", |_, _, _| Ok(()));
+        let out_of_order =
+            reg.receive_segment(&segment(1, &id, vec![1; 10]), "owner-tok", |_, _, _| Ok(()));
         assert_eq!(status(out_of_order.unwrap_err()), "bad_request");
 
-        let bad_len = reg.receive_segment(&segment(0, &id, vec![1; 123]), "owner-tok", |_, _, _| Ok(()));
+        let bad_len = reg.receive_segment(
+            &segment(0, &id, vec![1; 123]),
+            "owner-tok",
+            |_, _, _| Ok(()),
+        );
         assert_eq!(status(bad_len.unwrap_err()), "bad_request");
     }
 
     #[test]
     fn download_full_flow_reads_slices_in_order() {
         let reg = TransferRegistry::new();
-        let original: Vec<u8> = (0..FILE_SEGMENT_BYTES + 25).map(|i| (i % 251) as u8).collect();
-        let started = reg.start(Direction::Download, 99, &header("pieza.gcode", original.len(), "admin-tok"));
+        let original: Vec<u8> = (0..FILE_SEGMENT_BYTES + 25)
+            .map(|i| (i % 251) as u8)
+            .collect();
+        let started = reg.start(
+            Direction::Download,
+            99,
+            &header("pieza.gcode", original.len(), "admin-tok"),
+        );
 
         let first = reg
             .next_segment(&started.transfer_id, "admin-tok", |db_id, off, len| {

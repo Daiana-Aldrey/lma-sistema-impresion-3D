@@ -2,7 +2,6 @@
 //! gregoriano, así que se puede testear con `cargo test`. Solo `today` y
 //! `now_minutes` consultan el reloj del navegador.
 
-
 pub mod js_sys {
     use wasm_bindgen::prelude::*;
 
@@ -148,9 +147,8 @@ impl CalendarDate {
         let era = year.div_euclid(400);
         let year_of_era = year - era * 400;
         let month = i64::from(self.month);
-        let day_of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5
-            + i64::from(self.day)
-            - 1;
+        let day_of_year =
+            (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + i64::from(self.day) - 1;
         let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
         era * 146_097 + day_of_era - 719_468
     }
@@ -222,14 +220,6 @@ pub fn format_time(minutes: u32) -> String {
 }
 
 // 150 -> "2h 30m", 120 -> "2h", 45 -> "45m".
-pub fn format_duration(minutes: u32) -> String {
-    match (minutes / 60, minutes % 60) {
-        (0, rest) => format!("{rest}m"),
-        (hours, 0) => format!("{hours}h"),
-        (hours, rest) => format!("{hours}h {rest}m"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -277,9 +267,6 @@ mod tests {
         assert_eq!(parse_time("09:30"), Some(570));
         assert_eq!(parse_time("24:00"), None);
         assert_eq!(format_time(570), "09:30");
-        assert_eq!(format_duration(150), "2h 30m");
-        assert_eq!(format_duration(120), "2h");
-        assert_eq!(format_duration(45), "45m");
     }
 
     #[test]

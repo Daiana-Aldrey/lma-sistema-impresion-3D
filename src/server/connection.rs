@@ -52,13 +52,23 @@ impl ConnectionState {
         let mut total = 0;
         loop {
             match self.stream.read(&mut chunk) {
-                Ok(0) => return if total == 0 { Ok(Some(0)) } else { Ok(Some(total)) },
+                Ok(0) => {
+                    return if total == 0 {
+                        Ok(Some(0))
+                    } else {
+                        Ok(Some(total))
+                    };
+                }
                 Ok(n) => {
                     self.read_buffer.extend_from_slice(&chunk[..n]);
                     total += n;
                 }
                 Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                    return if total == 0 { Ok(None) } else { Ok(Some(total)) };
+                    return if total == 0 {
+                        Ok(None)
+                    } else {
+                        Ok(Some(total))
+                    };
                 }
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
                 Err(err) => return Err(err),
@@ -95,10 +105,12 @@ impl ConnectionState {
     pub(crate) fn flush_write(&mut self) -> io::Result<bool> {
         while self.write_cursor < self.write_buffer.len() {
             match self.stream.write(&self.write_buffer[self.write_cursor..]) {
-                Ok(0) => return Err(io::Error::new(
-                    io::ErrorKind::WriteZero,
-                    "socket cerrado al escribir la respuesta",
-                )),
+                Ok(0) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "socket cerrado al escribir la respuesta",
+                    ));
+                }
                 Ok(n) => self.write_cursor += n,
                 Err(err) if err.kind() == io::ErrorKind::WouldBlock => return Ok(false),
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => {}

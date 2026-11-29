@@ -45,7 +45,9 @@ impl FileStore {
     }
 
     pub(crate) fn write_at(&self, relative: &str, offset: u64, bytes: &[u8]) -> io::Result<()> {
-        let mut file = OpenOptions::new().write(true).open(self.absolute(relative))?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .open(self.absolute(relative))?;
         file.seek(SeekFrom::Start(offset))?;
         file.write_all(bytes)
     }
@@ -80,7 +82,8 @@ mod tests {
     use super::*;
 
     fn store(name: &str) -> FileStore {
-        let root = std::env::temp_dir().join(format!("lma-file-store-{}-{}", std::process::id(), name));
+        let root =
+            std::env::temp_dir().join(format!("lma-file-store-{}-{}", std::process::id(), name));
         let _ = fs::remove_dir_all(&root);
         FileStore::new(&root).unwrap()
     }

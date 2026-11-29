@@ -2,20 +2,24 @@
 //! la pieza, la solicitud y el mail cambian juntos o no cambia nada. `agenda_service`
 //! las usa de a una (con su lock) y después vuelve a calcular las sugerencias.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Days, NaiveDate, Utc};
 
-use crate::constants::model_constants::TOTAL_MARGIN_MINUTES;
+use crate::constants::model_constants::{LAB_HOURS, READY_MARGIN_DAYS, TOTAL_MARGIN_MINUTES};
 use crate::db::{Database, Transaction};
-use crate::models::agenda::{EmailSenderMode, EntryState, NewNotification, Notification, PieceCounts, WaitingPiece};
+use crate::models::agenda::{
+    EmailSenderMode, EntryState, NewNotification, Notification, PieceCounts, RequestSummary,
+    WaitingPiece,
+};
 use crate::models::lma::Ticket;
 use crate::models::print_file::{FileKey, Gcode};
 use crate::models::print_request::ticket_code;
 use crate::models::print_run::validate_notes;
-use crate::models::status::{PieceStatus, PrintRequestStatus};
 use crate::models::scheduler::agenda_time::parse_agenda_date_time;
 use crate::models::scheduler::{
-    JobRequest, JobStatus, LabHours, Priority, ScheduledJob, Scheduler, SchedulerError, TimeRange, slot_bounds,
+    JobRequest, JobStatus, LabHours, Priority, ScheduledJob, Scheduler, SchedulerError, TimeRange,
+    slot_bounds,
 };
+use crate::models::status::{PieceStatus, PrintRequestStatus};
 use crate::utils::error::ApplicationError;
 
 /// Duración que se supone para una pieza cuyo G-code no trae la estimación.
@@ -47,8 +51,9 @@ fn to_job(piece: WaitingPiece) -> JobRequest {
         ticket: Ticket::new(piece.print_request_id),
         piece_number: piece.piece_number,
         priority: Priority::from_email(&piece.email),
-        duration_minutes: (piece.estimated_minutes.unwrap_or(DEFAULT_PIECE_MINUTES) + TOTAL_MARGIN_MINUTES).ceil()
-            as u32,
+        duration_minutes: (piece.estimated_minutes.unwrap_or(DEFAULT_PIECE_MINUTES)
+            + TOTAL_MARGIN_MINUTES)
+            .ceil() as u32,
         // Las impresoras todavía no registran capacidad usable ni materiales en la base.
         required_capacity_mm3: None,
         required_material: None,
@@ -59,7 +64,11 @@ fn to_job(piece: WaitingPiece) -> JobRequest {
 /// Busca turno para todas las piezas de solicitudes aprobadas que no tienen uno y los
 /// guarda como sugerencias. Antes descarta las sugerencias que quedaron en el pasado
 /// sin confirmar, para proponerlas de nuevo. Devuelve cuántas sugerencias creó.
-pub(crate) fn plan_suggestions(database: &Database, now: DateTime<Utc>, hours: &LabHours) -> Result<usize, ApplicationError> {
+pub(crate) fn plan_suggestions(
+    database: &Database,
+    now: DateTime<Utc>,
+    hours: &LabHours,
+) -> Result<usize, ApplicationError> {
     let mut transaction = database.begin()?;
     transaction.discard_past_suggestions(now)?;
 
@@ -87,24 +96,100 @@ pub(crate) fn plan_suggestions(database: &Database, now: DateTime<Utc>, hours: &
 
 /// Aprueba una solicitud pendiente y registra quién la aprobó. A partir de ahí sus piezas
 /// entran en la agenda.
-pub(crate) fn approve(database: &Database, print_request_id: i64, approved_by_user_id: Option<i64>) -> Result<(), ApplicationError> {
+pub(crate) fn approve(
+    database: &Database,
+    print_request_id: i64,
+    approved_by_user_id: Option<i64>,
+) -> Result<Notification, ApplicationError> {
     let mut transaction = database.begin()?;
-    match transaction.request_summary(print_request_id)? {
-        None => Err(ApplicationError::NotFound(format!("la solicitud {}", print_request_id))),
-        Some(request) if request.status != PrintRequestStatus::Pendiente => {
-            Err(conflict("la solicitud ya estaba aprobada"))
-        }
-        Some(_) => {
-            transaction.set_request_approved(print_request_id, approved_by_user_id)?;
-            transaction.commit()
-        }
+    let request = pending_request(&mut transaction, print_request_id)?;
+    transaction.set_request_approved(print_request_id, approved_by_user_id)?;
+    let ticket = ticket_code(print_request_id, &request.created_at);
+    let notification = queue_requester_mail(
+        &mut transaction,
+        print_request_id,
+        &request,
+        approved_by_user_id,
+        "aprobada",
+        format!("Tu solicitud {} fue aprobada", ticket),
+        format!(
+            "Hola {}: aprobamos tu solicitud {}. El laboratorio la va a programar en sus \
+             impresoras. Cuando empiece a imprimirse te vamos a avisar por mail con la fecha \
+             estimada de finalización.",
+            request.name, ticket
+        ),
+    )?;
+    transaction.commit()?;
+    Ok(notification)
+}
+
+/// Rechaza una solicitud pendiente: es definitivo. Sus piezas quedan canceladas y el
+/// solicitante recibe el motivo por mail.
+pub fn reject(
+    database: &Database,
+    print_request_id: i64,
+    reason: &str,
+    rejected_by_user_id: Option<i64>,
+) -> Result<Notification, ApplicationError> {
+    let reason = reason.trim();
+    if reason.is_empty() {
+        return Err(ApplicationError::BadRequest(
+            "hay que indicar el motivo del rechazo".to_string(),
+        ));
+    }
+    validate_notes(Some(reason))?;
+    let mut transaction = database.begin()?;
+    let request = pending_request(&mut transaction, print_request_id)?;
+    transaction.set_request_rejected(print_request_id, reason, rejected_by_user_id)?;
+    let ticket = ticket_code(print_request_id, &request.created_at);
+    let notification = queue_requester_mail(
+        &mut transaction,
+        print_request_id,
+        &request,
+        rejected_by_user_id,
+        "rechazada",
+        format!("Tu solicitud {} fue rechazada", ticket),
+        format!(
+            "Hola {}: tu solicitud {} no fue aprobada por el laboratorio. Motivo: {}",
+            request.name,
+            ticket,
+            with_final_period(reason)
+        ),
+    )?;
+    transaction.commit()?;
+    Ok(notification)
+}
+
+fn pending_request(
+    transaction: &mut Transaction,
+    print_request_id: i64,
+) -> Result<RequestSummary, ApplicationError> {
+    let request = transaction
+        .request_summary(print_request_id)?
+        .ok_or_else(|| ApplicationError::NotFound(format!("la solicitud {}", print_request_id)))?;
+    match request.status {
+        PrintRequestStatus::Pendiente => Ok(request),
+        PrintRequestStatus::Rechazada => Err(conflict("la solicitud ya fue rechazada")),
+        _ => Err(conflict("la solicitud ya estaba aprobada")),
+    }
+}
+
+fn with_final_period(text: &str) -> String {
+    if text.ends_with(['.', '!', '?']) {
+        text.to_string()
+    } else {
+        format!("{}.", text)
     }
 }
 
 /// Guarda el G-code que subió un operador: reemplaza al automático. Si alguna pieza de
 /// ese archivo ya tenía turno (sin empezar), se saca para volver a sugerirla con la
 /// duración nueva y que el operador la revise y confirme otra vez.
-pub(crate) fn replace_gcode(database: &Database, key: FileKey, gcode: &Gcode) -> Result<(), ApplicationError> {
+pub(crate) fn replace_gcode(
+    database: &Database,
+    key: FileKey,
+    gcode: &Gcode,
+) -> Result<(), ApplicationError> {
     let mut transaction = database.begin()?;
     let (exists, printing) = transaction.file_state(key)?;
     if !exists {
@@ -126,7 +211,11 @@ pub(crate) fn replace_gcode(database: &Database, key: FileKey, gcode: &Gcode) ->
 /// Guarda el G-code que generó el slicer, salvo que un operador ya haya subido el suyo.
 /// Las sugerencias sin confirmar de ese archivo se descartan, porque se calcularon sin
 /// saber cuánto dura: la agenda las vuelve a proponer con la duración real.
-pub(crate) fn save_sliced_gcode(database: &Database, key: FileKey, gcode: &Gcode) -> Result<(), ApplicationError> {
+pub(crate) fn save_sliced_gcode(
+    database: &Database,
+    key: FileKey,
+    gcode: &Gcode,
+) -> Result<(), ApplicationError> {
     let mut transaction = database.begin()?;
     if transaction.save_auto_gcode(key, gcode)? {
         transaction.unschedule_file(key, true)?;
@@ -154,7 +243,11 @@ pub(crate) fn confirm_entry(database: &Database, id: i64) -> Result<(), Applicat
 }
 
 /// Arranca a mano la impresión de una pieza confirmada (por ejemplo, antes de su hora).
-pub(crate) fn start_entry(database: &Database, id: i64, now: DateTime<Utc>) -> Result<Option<Notification>, ApplicationError> {
+pub(crate) fn start_entry(
+    database: &Database,
+    id: i64,
+    now: DateTime<Utc>,
+) -> Result<Option<Notification>, ApplicationError> {
     let mut transaction = database.begin()?;
     let state = transaction.entry_state(id)?;
     require_active(&state)?;
@@ -173,7 +266,10 @@ pub(crate) fn start_entry(database: &Database, id: i64, now: DateTime<Utc>) -> R
 
 /// Arranca solos los turnos confirmados cuya hora ya llegó. Si la impresora sigue con
 /// otra pieza (porque se atrasó), ese turno espera hasta que la anterior termine.
-pub(crate) fn start_due_entries(database: &Database, now: DateTime<Utc>) -> Result<Vec<Notification>, ApplicationError> {
+pub(crate) fn start_due_entries(
+    database: &Database,
+    now: DateTime<Utc>,
+) -> Result<Vec<Notification>, ApplicationError> {
     let mut transaction = database.begin()?;
     let mut notifications = Vec::new();
     for id in transaction.due_entries(now)? {
@@ -214,22 +310,28 @@ pub(crate) fn finish_entry(
     let notes = notes.map(str::trim).filter(|notes| !notes.is_empty());
     transaction.record_finish(id, result, now, notes)?;
     transaction.set_piece_status(state.print_request_id, state.piece_number, piece_status)?;
-    let notification = refresh_request_status(&mut transaction, state.print_request_id)?;
+    let notification = refresh_request_status(&mut transaction, state.print_request_id, now)?;
     transaction.commit()?;
     Ok(notification)
 }
 
 /// La pieza no se va a imprimir. Si se está imprimiendo, hay que marcarla como fallida.
-pub(crate) fn cancel_entry(database: &Database, id: i64) -> Result<Option<Notification>, ApplicationError> {
+pub(crate) fn cancel_entry(
+    database: &Database,
+    id: i64,
+    now: DateTime<Utc>,
+) -> Result<Option<Notification>, ApplicationError> {
     let mut transaction = database.begin()?;
     let state = transaction.entry_state(id)?;
     require_active(&state)?;
     if state.is_printing() {
-        return Err(conflict("la pieza se está imprimiendo: marcala como fallida"));
+        return Err(conflict(
+            "la pieza se está imprimiendo: marcala como fallida",
+        ));
     }
     transaction.set_entry_result(id, "cancelada")?;
     transaction.set_piece_status(state.print_request_id, state.piece_number, "cancelada")?;
-    let notification = refresh_request_status(&mut transaction, state.print_request_id)?;
+    let notification = refresh_request_status(&mut transaction, state.print_request_id, now)?;
     transaction.commit()?;
     Ok(notification)
 }
@@ -237,17 +339,26 @@ pub(crate) fn cancel_entry(database: &Database, id: i64) -> Result<Option<Notifi
 /// Mueve un turno que no empezó a otra impresora u horario, con la misma duración. El
 /// scheduler valida el cambio: que la impresora exista y reciba trabajos, y que el turno
 /// no se superponga con otro (sin contar el suyo).
-pub(crate) fn relocate_entry(database: &Database, id: i64, printer_id: i64, start: DateTime<Utc>) -> Result<(), ApplicationError> {
+pub(crate) fn relocate_entry(
+    database: &Database,
+    id: i64,
+    printer_id: i64,
+    start: DateTime<Utc>,
+) -> Result<(), ApplicationError> {
     let mut transaction = database.begin()?;
     let state = transaction.entry_state(id)?;
     require_active(&state)?;
     if state.is_printing() {
         return Err(conflict("la pieza se está imprimiendo: no se puede mover"));
     }
-    let (Some(old_start), Some(old_end)) =
-        (parse_agenda_date_time(&state.start_at), parse_agenda_date_time(&state.end_at))
-    else {
-        return Err(ApplicationError::InternalServerError(format!("turno {} con fecha inválida", id)));
+    let (Some(old_start), Some(old_end)) = (
+        parse_agenda_date_time(&state.start_at),
+        parse_agenda_date_time(&state.end_at),
+    ) else {
+        return Err(ApplicationError::InternalServerError(format!(
+            "turno {} con fecha inválida",
+            id
+        )));
     };
 
     let job_id = (state.print_request_id, state.piece_number);
@@ -256,12 +367,20 @@ pub(crate) fn relocate_entry(database: &Database, id: i64, printer_id: i64, star
     scheduler.scheduled_jobs.push(ScheduledJob {
         printer_id: state.printer_id,
         job,
-        slot: TimeRange::Absolute { start: old_start, end: old_end },
+        slot: TimeRange::Absolute {
+            start: old_start,
+            end: old_end,
+        },
     });
-    scheduler.reschedule_job(job_id, printer_id, start).map_err(scheduler_error)?;
+    scheduler
+        .reschedule_job(job_id, printer_id, start)
+        .map_err(scheduler_error)?;
     let moved = scheduler.scheduled_job(job_id).map_err(scheduler_error)?;
     let Some((start, end)) = slot_bounds(&moved.slot) else {
-        return Err(ApplicationError::InternalServerError(format!("turno {} sin horario", id)));
+        return Err(ApplicationError::InternalServerError(format!(
+            "turno {} sin horario",
+            id
+        )));
     };
 
     transaction.update_entry_slot(id, printer_id, start, end)?;
@@ -270,10 +389,17 @@ pub(crate) fn relocate_entry(database: &Database, id: i64, printer_id: i64, star
 
 /// Cambia el estado de una impresora. Si deja de estar disponible, sus turnos que no
 /// empezaron se sacan para volver a sugerirlos en otra.
-pub(crate) fn change_printer_status(database: &Database, printer_id: i64, status: &str) -> Result<(), ApplicationError> {
+pub(crate) fn change_printer_status(
+    database: &Database,
+    printer_id: i64,
+    status: &str,
+) -> Result<(), ApplicationError> {
     let mut transaction = database.begin()?;
     if !transaction.set_printer_status(printer_id, status)? {
-        return Err(ApplicationError::NotFound(format!("la impresora {}", printer_id)));
+        return Err(ApplicationError::NotFound(format!(
+            "la impresora {}",
+            printer_id
+        )));
     }
     if status != "available" {
         release_printer(&mut transaction, printer_id)?;
@@ -285,7 +411,10 @@ pub(crate) fn change_printer_status(database: &Database, printer_id: i64, status
 pub(crate) fn retire_printer(database: &Database, printer_id: i64) -> Result<(), ApplicationError> {
     let mut transaction = database.begin()?;
     if !transaction.deactivate_printer(printer_id)? {
-        return Err(ApplicationError::NotFound(format!("la impresora {}", printer_id)));
+        return Err(ApplicationError::NotFound(format!(
+            "la impresora {}",
+            printer_id
+        )));
     }
     release_printer(&mut transaction, printer_id)?;
     transaction.commit()
@@ -311,7 +440,7 @@ fn start_printing(
 ) -> Result<Option<Notification>, ApplicationError> {
     transaction.set_piece_status(state.print_request_id, state.piece_number, "en_ejecucion")?;
     transaction.record_start(entry_id, state.print_request_id, state.piece_number, now)?;
-    refresh_request_status(transaction, state.print_request_id)
+    refresh_request_status(transaction, state.print_request_id, now)
 }
 
 fn status_rank(status: &str) -> u8 {
@@ -340,6 +469,7 @@ fn request_status_from(counts: PieceCounts) -> &'static str {
 fn refresh_request_status(
     transaction: &mut Transaction,
     print_request_id: i64,
+    now: DateTime<Utc>,
 ) -> Result<Option<Notification>, ApplicationError> {
     let request = transaction
         .request_summary(print_request_id)?
@@ -355,27 +485,59 @@ fn refresh_request_status(
 
     let ticket = ticket_code(print_request_id, &request.created_at);
     let (kind, subject, body) = match computed {
-        "en_ejecucion" => (
-            "inicio",
-            format!("Tu pedido {} empezó a imprimirse", ticket),
-            format!(
-                "Hola {}: empezamos a imprimir tu pedido {}. Te vamos a avisar cuando esté \
-                 todo listo para retirar.",
-                request.name, ticket
-            ),
-        ),
+        "en_ejecucion" => {
+            let finish = transaction.latest_planned_end(print_request_id)?;
+            (
+                "inicio",
+                format!("Tu pedido {} empezó a imprimirse", ticket),
+                format!(
+                    "Hola {}: empezamos a imprimir tu pedido {}. {}Cuando todas las piezas \
+                     estén terminadas te vamos a mandar otro mail para que pases a retirarlo; \
+                     hasta que no te llegue ese mail, las piezas no están listas para retirar.",
+                    request.name,
+                    ticket,
+                    ready_estimate(now.date_naive(), finish.map(|end| end.date_naive())),
+                ),
+            )
+        }
         "finalizada" => (
             "listo",
             format!("Tu pedido {} está listo para retirar", ticket),
             format!(
                 "Hola {}: ya imprimimos todas las piezas de tu pedido {}. Podés pasar a \
-                 retirarlo por el Laboratorio de Manufactura Aditiva, Av. Paseo Colón 850.",
-                request.name, ticket
+                 retirarlo por el Laboratorio de Manufactura Aditiva, Av. Paseo Colón 850. \
+                 Horario de atención: {}.",
+                request.name,
+                ticket,
+                lab_hours_text()
             ),
         ),
         _ => return Ok(None),
     };
-    let sender_email = operator_sender(transaction, request.approved_by_user_id)?;
+    queue_requester_mail(
+        transaction,
+        print_request_id,
+        &request,
+        request.approved_by_user_id,
+        kind,
+        subject,
+        body,
+    )
+    .map(Some)
+}
+
+/// Deja registrado un mail para el solicitante. Sale con el remitente que corresponda
+/// al modo activo (`operator_sender`).
+fn queue_requester_mail(
+    transaction: &mut Transaction,
+    print_request_id: i64,
+    request: &RequestSummary,
+    operator_user_id: Option<i64>,
+    kind: &'static str,
+    subject: String,
+    body: String,
+) -> Result<Notification, ApplicationError> {
+    let sender_email = operator_sender(transaction, operator_user_id)?;
     transaction.insert_notification(&NewNotification {
         print_request_id,
         kind,
@@ -384,15 +546,68 @@ fn refresh_request_status(
         subject: subject.clone(),
         body,
     })?;
-    Ok(Some(Notification {
-        email: request.email,
+    Ok(Notification {
+        email: request.email.clone(),
         subject,
-    }))
+    })
+}
+
+/// Cuándo estaría listo el pedido según el último turno de la agenda (confirmado o
+/// sugerido), con `READY_MARGIN_DAYS` de margen. Vacío si no tiene turnos.
+fn ready_estimate(today: NaiveDate, last_day: Option<NaiveDate>) -> String {
+    let Some(ready) =
+        last_day.and_then(|day| day.checked_add_days(Days::new(READY_MARGIN_DAYS as u64)))
+    else {
+        return String::new();
+    };
+    let days = (ready - today).num_days().max(1);
+    let when = if days == 1 {
+        format!("mañana ({})", ready.format("%d/%m"))
+    } else {
+        format!(
+            "en aproximadamente {} días (alrededor del {})",
+            days,
+            ready.format("%d/%m")
+        )
+    };
+    format!(
+        "Estimamos que va a estar listo {}. Es un tiempo aproximado y puede cambiar según la \
+         agenda del laboratorio. ",
+        when
+    )
+}
+
+/// El horario de `LAB_HOURS` en palabras: "lunes de 13 a 22 h, martes de 14 a 20 h y ...".
+fn lab_hours_text() -> String {
+    const DAYS: [&str; 7] = [
+        "lunes",
+        "martes",
+        "miércoles",
+        "jueves",
+        "viernes",
+        "sábados",
+        "domingos",
+    ];
+    let days: Vec<String> = DAYS
+        .iter()
+        .zip(LAB_HOURS)
+        .filter_map(|(day, hours)| {
+            hours.map(|(open, close)| format!("{} de {} a {} h", day, open, close))
+        })
+        .collect();
+    match days.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} y {}", rest.join(", "), last),
+        Some((last, _)) => last.clone(),
+        None => String::new(),
+    }
 }
 
 /// Si el modo activo es por operador y la solicitud la aprobó un usuario, su email es el
 /// remitente; si no, `None` (sale con el remitente global).
-fn operator_sender(transaction: &mut Transaction, approved_by_user_id: Option<i64>) -> Result<Option<String>, ApplicationError> {
+fn operator_sender(
+    transaction: &mut Transaction,
+    approved_by_user_id: Option<i64>,
+) -> Result<Option<String>, ApplicationError> {
     if transaction.email_sender_mode()? != EmailSenderMode::Operator {
         return Ok(None);
     }
@@ -444,8 +659,16 @@ mod tests {
                 }],
             )
             .unwrap();
-        let file = FileKey { print_request_id: request.id, file_number: 1 };
-        save_sliced_gcode(database, file, &read_gcode(&format!(";TIME:{}\n", minutes * 60))).unwrap();
+        let file = FileKey {
+            print_request_id: request.id,
+            file_number: 1,
+        };
+        save_sliced_gcode(
+            database,
+            file,
+            &read_gcode(&format!(";TIME:{}\n", minutes * 60)),
+        )
+        .unwrap();
         approve(database, request.id, None).unwrap();
         request.id
     }
@@ -491,8 +714,14 @@ mod tests {
         let entries = active_entries(&database);
         let order: Vec<i64> = entries.iter().map(|entry| entry.print_request_id).collect();
         assert_eq!(order, vec![short_fiuba, long_fiuba, external]);
-        assert_eq!(slot(&entries[0]), (1, "2030-01-07T13:00", "2030-01-07T14:45"));
-        assert_eq!(slot(&entries[1]), (1, "2030-01-07T14:45", "2030-01-07T17:45"));
+        assert_eq!(
+            slot(&entries[0]),
+            (1, "2030-01-07T13:00", "2030-01-07T14:45")
+        );
+        assert_eq!(
+            slot(&entries[1]),
+            (1, "2030-01-07T14:45", "2030-01-07T17:45")
+        );
     }
 
     #[test]
@@ -514,11 +743,20 @@ mod tests {
         let entry = active_entries(&database)[0].clone();
 
         confirm_entry(&database, entry.id).unwrap();
-        assert_eq!(start_due_entries(&database, monday(13, 0)).unwrap().len(), 1);
-        assert_eq!(printer_status(&database, entry.printer_id), PrinterStatus::Busy);
+        assert_eq!(
+            start_due_entries(&database, monday(13, 0)).unwrap().len(),
+            1
+        );
+        assert_eq!(
+            printer_status(&database, entry.printer_id),
+            PrinterStatus::Busy
+        );
 
         finish_entry(&database, entry.id, true, None, monday(15, 0)).unwrap();
-        assert_eq!(printer_status(&database, entry.printer_id), PrinterStatus::Available);
+        assert_eq!(
+            printer_status(&database, entry.printer_id),
+            PrinterStatus::Available
+        );
         let finished = database.get_agenda_entry(entry.id).unwrap();
         assert_eq!(finished.result.as_deref(), Some("finalizada"));
         assert_eq!(finished.piece_status, PieceStatus::Finalizada);
@@ -549,7 +787,9 @@ mod tests {
         let (first, second) = (&entries[0], &entries[1]);
 
         let overlap = relocate_entry(&database, second.id, first.printer_id, monday(13, 30));
-        assert!(matches!(overlap, Err(ApplicationError::Conflict(message)) if message.contains("se superpone")));
+        assert!(
+            matches!(overlap, Err(ApplicationError::Conflict(message)) if message.contains("se superpone"))
+        );
         assert!(matches!(
             relocate_entry(&database, second.id, 9, monday(13, 30)),
             Err(ApplicationError::NotFound(_))
@@ -559,7 +799,10 @@ mod tests {
             Err(ApplicationError::NotFound(_))
         ));
         // Nada cambió.
-        assert_eq!(slot(&database.get_agenda_entry(second.id).unwrap()), slot(second));
+        assert_eq!(
+            slot(&database.get_agenda_entry(second.id).unwrap()),
+            slot(second)
+        );
     }
 
     #[test]
@@ -571,7 +814,10 @@ mod tests {
         assert_eq!(slot(&entry), (1, "2030-01-07T13:00", "2030-01-07T15:00"));
 
         relocate_entry(&database, entry.id, 2, monday(14, 30)).unwrap();
-        assert_eq!(slot(&database.get_agenda_entry(entry.id).unwrap()), (2, "2030-01-07T14:30", "2030-01-07T16:30"));
+        assert_eq!(
+            slot(&database.get_agenda_entry(entry.id).unwrap()),
+            (2, "2030-01-07T14:30", "2030-01-07T16:30")
+        );
 
         // El turno que dejó libre en la impresora 1 se puede usar.
         let other = approved_request(&database, "b@fi.uba.ar", 1, 60);
@@ -580,7 +826,10 @@ mod tests {
             .into_iter()
             .find(|entry| entry.print_request_id == other)
             .unwrap();
-        assert_eq!(slot(&new_entry), (1, "2030-01-07T13:00", "2030-01-07T15:00"));
+        assert_eq!(
+            slot(&new_entry),
+            (1, "2030-01-07T13:00", "2030-01-07T15:00")
+        );
     }
 
     #[test]
@@ -592,7 +841,10 @@ mod tests {
 
         relocate_entry(&database, entry.id, entry.printer_id, monday(13, 30)).unwrap();
 
-        assert_eq!(database.get_agenda_entry(entry.id).unwrap().start, "2030-01-07T13:30");
+        assert_eq!(
+            database.get_agenda_entry(entry.id).unwrap().start,
+            "2030-01-07T13:30"
+        );
     }
 
     #[test]
@@ -605,7 +857,174 @@ mod tests {
 
         let result = relocate_entry(&database, entry, 2, monday(13, 0));
 
-        assert!(matches!(result, Err(ApplicationError::Conflict(message)) if message.contains("mantenimiento")));
+        assert!(
+            matches!(result, Err(ApplicationError::Conflict(message)) if message.contains("mantenimiento"))
+        );
+    }
+
+    #[test]
+    fn ready_estimate_adds_the_margin_day() {
+        let today = NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
+        assert!(ready_estimate(today, Some(today)).contains("listo mañana (08/01)"));
+        assert!(
+            ready_estimate(today, Some(NaiveDate::from_ymd_opt(2030, 1, 9).unwrap()))
+                .contains("listo en aproximadamente 3 días (alrededor del 10/01)")
+        );
+        assert_eq!(ready_estimate(today, None), "");
+    }
+
+    #[test]
+    fn start_email_estimates_from_the_last_planned_entry() {
+        let database = test_database();
+        let request = approved_request(&database, "a@fi.uba.ar", 3, 300);
+        plan(&database, monday(13, 0));
+        let entries = active_entries(&database);
+        let last_day = entries
+            .iter()
+            .map(|entry| parse_agenda_date_time(&entry.end).unwrap())
+            .max()
+            .unwrap()
+            .date_naive();
+
+        confirm_entry(&database, entries[0].id).unwrap();
+        start_entry(&database, entries[0].id, monday(13, 0)).unwrap();
+
+        let notification = database
+            .list_notifications()
+            .unwrap()
+            .into_iter()
+            .find(|notification| {
+                notification.print_request_id == request && notification.kind == "inicio"
+            })
+            .unwrap();
+        assert!(
+            notification
+                .body
+                .contains(&ready_estimate(monday(13, 0).date_naive(), Some(last_day))),
+            "{}",
+            notification.body
+        );
+        assert!(notification.body.contains("Estimamos que va a estar listo"));
+        assert!(
+            notification.body.contains(
+                "hasta que no te llegue ese mail, las piezas no están listas para retirar"
+            )
+        );
+    }
+
+    fn mail(database: &Database, request: i64, kind: &str) -> String {
+        database
+            .list_notifications()
+            .unwrap()
+            .into_iter()
+            .find(|notification| {
+                notification.print_request_id == request && notification.kind == kind
+            })
+            .unwrap()
+            .body
+    }
+
+    fn pending_request(database: &Database, copies: u32) -> i64 {
+        let (request, _, _) = database
+            .create_print_request_with_files(
+                &NewPrintRequest {
+                    name: "Ana".to_string(),
+                    email: "ana@fi.uba.ar".to_string(),
+                    description: "Pieza".to_string(),
+                    parameters: unknown_parameters(),
+                },
+                &[NewPrintFile {
+                    file_name: "pieza.stl".to_string(),
+                    bytes: b"solid pieza".to_vec(),
+                    copies,
+                }],
+            )
+            .unwrap();
+        request.id
+    }
+
+    #[test]
+    fn approving_queues_the_approval_mail() {
+        let database = test_database();
+        let request = approved_request(&database, "ana@fi.uba.ar", 1, 60);
+
+        assert!(mail(&database, request, "aprobada").contains("aprobamos tu solicitud"));
+        assert!(matches!(
+            approve(&database, request, None),
+            Err(ApplicationError::Conflict(_))
+        ));
+    }
+
+    #[test]
+    fn rejecting_needs_a_reason_and_is_final() {
+        let database = test_database();
+        let request = pending_request(&database, 2);
+
+        assert!(matches!(
+            reject(&database, request, "   ", None),
+            Err(ApplicationError::BadRequest(_))
+        ));
+        assert!(matches!(
+            reject(&database, request, &"x".repeat(501), None),
+            Err(ApplicationError::BadRequest(_))
+        ));
+        reject(&database, request, "  La pieza no entra en la cama  ", None).unwrap();
+
+        let rejected = database
+            .list_print_requests()
+            .unwrap()
+            .into_iter()
+            .find(|item| item.id == request)
+            .unwrap();
+        assert_eq!(rejected.status, PrintRequestStatus::Rechazada);
+        assert_eq!(
+            rejected.rejection_reason.as_deref(),
+            Some("La pieza no entra en la cama")
+        );
+        assert!(
+            mail(&database, request, "rechazada").contains("Motivo: La pieza no entra en la cama.")
+        );
+        assert!(
+            database
+                .list_pieces_for_stats()
+                .unwrap()
+                .iter()
+                .filter(|piece| piece.print_request_id == request)
+                .all(|piece| piece.status == PieceStatus::Cancelada)
+        );
+        assert!(matches!(
+            approve(&database, request, None),
+            Err(ApplicationError::Conflict(message)) if message.contains("rechazada")
+        ));
+        assert!(matches!(
+            reject(&database, request, "otra vez", None),
+            Err(ApplicationError::Conflict(_))
+        ));
+        assert_eq!(plan(&database, monday(13, 0)), 0);
+    }
+
+    #[test]
+    fn only_pending_requests_can_be_rejected() {
+        let database = test_database();
+        let request = approved_request(&database, "ana@fi.uba.ar", 1, 60);
+
+        assert!(matches!(
+            reject(&database, request, "tarde", None),
+            Err(ApplicationError::Conflict(message)) if message.contains("aprobada")
+        ));
+        assert!(matches!(
+            reject(&database, 999, "no existe", None),
+            Err(ApplicationError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn lab_hours_text_lists_the_open_days() {
+        assert_eq!(
+            lab_hours_text(),
+            "lunes de 13 a 22 h, martes de 14 a 20 h, miércoles de 13 a 22 h, jueves de 13 a 20 h \
+             y viernes de 14 a 20 h"
+        );
     }
 
     #[test]
@@ -616,20 +1035,26 @@ mod tests {
         let entries = active_entries(&database);
         let (cancelled, completed) = (entries[0].id, entries[1].id);
 
-        cancel_entry(&database, cancelled).unwrap();
+        cancel_entry(&database, cancelled, monday(13, 0)).unwrap();
         confirm_entry(&database, completed).unwrap();
         start_entry(&database, completed, monday(13, 0)).unwrap();
         finish_entry(&database, completed, true, None, monday(14, 0)).unwrap();
 
         assert!(active_entries(&database).is_empty());
-        assert!(database
-            .list_printers()
-            .unwrap()
-            .iter()
-            .all(|printer| printer.occupied_slots.is_empty() && printer.status == PrinterStatus::Available));
+        assert!(
+            database
+                .list_printers()
+                .unwrap()
+                .iter()
+                .all(|printer| printer.occupied_slots.is_empty()
+                    && printer.status == PrinterStatus::Available)
+        );
         // Los dos turnos quedaron libres: una pieza nueva arranca a las 13 en la impresora 1.
         approved_request(&database, "b@fi.uba.ar", 1, 60);
         plan(&database, monday(13, 0));
-        assert_eq!(slot(&active_entries(&database)[0]), (1, "2030-01-07T13:00", "2030-01-07T15:00"));
+        assert_eq!(
+            slot(&active_entries(&database)[0]),
+            (1, "2030-01-07T13:00", "2030-01-07T15:00")
+        );
     }
 }

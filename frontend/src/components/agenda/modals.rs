@@ -37,12 +37,24 @@ where
         entry.duration_str()
     );
     let gcode_status = match entry.gcode_source.as_str() {
-        "operador" => ("Se imprime con el G-code del operador", "bg-emerald-100 text-emerald-800 border-emerald-200"),
-        "auto" => ("Se imprime con el G-code automático", "bg-sky-100 text-sky-800 border-sky-200"),
-        _ => ("Todavía se está generando el G-code", "bg-amber-100 text-amber-800 border-amber-200"),
+        "operador" => (
+            "Se imprime con el G-code del operador",
+            "bg-emerald-100 text-emerald-800 border-emerald-200",
+        ),
+        "auto" => (
+            "Se imprime con el G-code automático",
+            "bg-sky-100 text-sky-800 border-sky-200",
+        ),
+        _ => (
+            "Todavía se está generando el G-code",
+            "bg-amber-100 text-amber-800 border-amber-200",
+        ),
     };
 
-    let button = |label: &'static str, action: &'static str, classes: &'static str, enabled: bool| {
+    let button = |label: &'static str,
+                  action: &'static str,
+                  classes: &'static str,
+                  enabled: bool| {
         view! {
             <button
                 type="button"
@@ -72,7 +84,8 @@ where
             {button("Finalizó bien", "finish", PRIMARY, true)}
         }
         .into_any(),
-        _ => view! { <span class="text-xs text-slate-500">"Este intento ya terminó."</span> }.into_any(),
+        _ => view! { <span class="text-xs text-slate-500">"Este intento ya terminó."</span> }
+            .into_any(),
     };
     let movable = matches!(state, EntryState::Suggested | EntryState::Confirmed);
 
@@ -386,10 +399,7 @@ where
 }
 
 #[component]
-pub fn NewPrinterModal<FClose, FCreate>(
-    on_close: FClose,
-    on_create: FCreate,
-) -> impl IntoView
+pub fn NewPrinterModal<FClose, FCreate>(on_close: FClose, on_create: FCreate) -> impl IntoView
 where
     FClose: Fn() + 'static + Copy,
     FCreate: Fn(String, Option<i64>) + 'static + Copy,

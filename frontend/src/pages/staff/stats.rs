@@ -75,7 +75,8 @@ pub fn StatsPanel() -> impl IntoView {
         });
     });
 
-    let last_30_days = move || preset.get().is_none() && from.get().is_empty() && to.get().is_empty();
+    let last_30_days =
+        move || preset.get().is_none() && from.get().is_empty() && to.get().is_empty();
     let date_input = move |id: &'static str, label: &'static str, value: RwSignal<String>| {
         view! {
             <div class="field">
@@ -167,7 +168,12 @@ fn stat(label: &'static str, value: String) -> impl IntoView {
 }
 
 fn bars(title: &'static str, items: Vec<(String, i64)>) -> impl IntoView {
-    let max = items.iter().map(|(_, count)| *count).max().unwrap_or(0).max(1);
+    let max = items
+        .iter()
+        .map(|(_, count)| *count)
+        .max()
+        .unwrap_or(0)
+        .max(1);
     view! {
         <section class="card stats-section">
             <h3>{title}</h3>
@@ -227,6 +233,8 @@ fn StatsContent(report: StatsReport) -> impl IntoView {
             <h3>"Solicitudes recibidas"</h3>
             <div class="stats-grid">
                 {stat("Solicitudes", requests.received.to_string())}
+                {stat("Aprobadas", requests.approved.to_string())}
+                {stat("Rechazadas", requests.rejected.to_string())}
                 {stat("Piezas", requests.pieces.to_string())}
                 {stat("Terminadas", requests.finished.to_string())}
                 {stat("Canceladas", requests.cancelled.to_string())}
@@ -317,12 +325,18 @@ mod tests {
     #[test]
     fn test_query() {
         assert_eq!(query(None, "", "", "day"), "group=day");
-        assert_eq!(query(Some("month"), "2026-01-01", "", "week"), "group=week&period=month");
+        assert_eq!(
+            query(Some("month"), "2026-01-01", "", "week"),
+            "group=week&period=month"
+        );
         assert_eq!(
             query(None, "2026-01-01", "2026-01-31", "month"),
             "group=month&from=2026-01-01&to=2026-01-31"
         );
-        assert_eq!(query(None, "", "2026-01-31", "day"), "group=day&to=2026-01-31");
+        assert_eq!(
+            query(None, "", "2026-01-31", "day"),
+            "group=day&to=2026-01-31"
+        );
     }
 
     #[test]

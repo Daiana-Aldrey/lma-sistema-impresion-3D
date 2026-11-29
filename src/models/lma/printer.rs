@@ -211,7 +211,10 @@ mod tests {
     fn busy_printer_is_available_for_a_later_slot_but_not_in_maintenance() {
         let mut printer = Printer::new(1);
         let start = Utc.with_ymd_and_hms(2026, 10, 26, 9, 0, 0).unwrap();
-        let first = TimeRange::Absolute { start, end: start + Duration::hours(1) };
+        let first = TimeRange::Absolute {
+            start,
+            end: start + Duration::hours(1),
+        };
         let later = TimeRange::Absolute {
             start: start + Duration::hours(1),
             end: start + Duration::hours(2),

@@ -131,30 +131,32 @@ where
     for _ in 0..WORKER_COUNT {
         let queue = queue.clone();
         let handler = handler.clone();
-        thread::spawn(move || loop {
-            let state = {
-                let (lock, cvar) = &*queue;
-                let mut pending = match lock.lock() {
-                    Ok(guard) => guard,
-                    Err(poisoned) => poisoned.into_inner(),
-                };
-                while pending.is_empty() {
-                    pending = match cvar.wait(pending) {
+        thread::spawn(move || {
+            loop {
+                let state = {
+                    let (lock, cvar) = &*queue;
+                    let mut pending = match lock.lock() {
                         Ok(guard) => guard,
                         Err(poisoned) => poisoned.into_inner(),
                     };
-                }
-                // `pop_front` garantiza que los bytes excedentes de una conexión
-                // sigan en el mismo socket y en el mismo orden.
-                match pending.pop_front() {
-                    Some(state) => state,
-                    None => continue,
-                }
-            };
+                    while pending.is_empty() {
+                        pending = match cvar.wait(pending) {
+                            Ok(guard) => guard,
+                            Err(poisoned) => poisoned.into_inner(),
+                        };
+                    }
+                    // `pop_front` garantiza que los bytes excedentes de una conexión
+                    // sigan en el mismo socket y en el mismo orden.
+                    match pending.pop_front() {
+                        Some(state) => state,
+                        None => continue,
+                    }
+                };
 
-            match handle_connection(state, &*handler) {
-                Step::Done => {}
-                Step::ContinueLater(state) => requeue(&queue, state),
+                match handle_connection(state, &*handler) {
+                    Step::Done => {}
+                    Step::ContinueLater(state) => requeue(&queue, state),
+                }
             }
         });
     }
@@ -265,7 +267,10 @@ fn frame_request(data: &[u8]) -> io::Result<(usize, Option<usize>)> {
     if content_length > MAX_BODY_SIZE {
         return Err(invalid_data("request body too large"));
     }
-    Ok((header_end + HEADER_END.len() + content_length, Some(header_end)))
+    Ok((
+        header_end + HEADER_END.len() + content_length,
+        Some(header_end),
+    ))
 }
 
 fn find_header_end(data: &[u8]) -> Option<usize> {
@@ -324,7 +329,10 @@ mod tests {
     fn test_parse_content_length() {
         let headers = "POST / HTTP/1.1\r\nHost: x\r\ncontent-length: 12";
         assert_eq!(parse_content_length(headers).unwrap(), 12);
-        assert_eq!(parse_content_length("GET / HTTP/1.1\r\nHost: x").unwrap(), 0);
+        assert_eq!(
+            parse_content_length("GET / HTTP/1.1\r\nHost: x").unwrap(),
+            0
+        );
         assert!(parse_content_length("POST / HTTP/1.1\r\nContent-Length: abc").is_err());
     }
 
@@ -361,9 +369,7 @@ mod tests {
 
         thread::spawn(move || {
             server.listen(|request| {
-                let path = Request::parse(request)
-                    .map(|r| r.path)
-                    .unwrap_or_default();
+                let path = Request::parse(request).map(|r| r.path).unwrap_or_default();
                 format!(
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
                     path.len(),

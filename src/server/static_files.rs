@@ -15,7 +15,10 @@ pub(crate) fn serve_static(dir: &Path, path: &str) -> Vec<u8> {
     };
     match fs::read(&file) {
         Ok(bytes) => {
-            let file_name = file.file_name().and_then(|name| name.to_str()).unwrap_or("");
+            let file_name = file
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("");
             static_response(content_type(file_name), cache_control(file_name), &bytes)
         }
         Err(_) if path == "/" => json_error(
@@ -65,9 +68,8 @@ fn cache_control(file_name: &str) -> &'static str {
 fn has_trunk_hash(file_name: &str) -> bool {
     let stem = file_name.split('.').next().unwrap_or("");
     let stem = stem.strip_suffix("_bg").unwrap_or(stem);
-    stem.rsplit_once('-').is_some_and(|(_, hash)| {
-        hash.len() == 16 && hash.chars().all(|c| c.is_ascii_hexdigit())
-    })
+    stem.rsplit_once('-')
+        .is_some_and(|(_, hash)| hash.len() == 16 && hash.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
 #[cfg(test)]
@@ -130,7 +132,10 @@ mod tests {
             assert!(file_for_path(&dir, path).is_none(), "{}", path);
         }
         // Un "/" de más no saca de la carpeta: se ignora.
-        assert_eq!(file_for_path(&dir, "//index.html"), Some(dir.join("index.html")));
+        assert_eq!(
+            file_for_path(&dir, "//index.html"),
+            Some(dir.join("index.html"))
+        );
     }
 
     #[test]

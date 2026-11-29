@@ -157,14 +157,26 @@ endsolid tetra
             program: "programa-que-no-existe".to_string(),
             ..test_config()
         };
-        let error = slice(&config, test_file(9001), &model_on_disk("9001.stl", TETRAHEDRON_STL.as_bytes()), &SlicingParameters::default()).unwrap_err();
+        let error = slice(
+            &config,
+            test_file(9001),
+            &model_on_disk("9001.stl", TETRAHEDRON_STL.as_bytes()),
+            &SlicingParameters::default(),
+        )
+        .unwrap_err();
         assert!(error.contains("no se pudo ejecutar"));
     }
 
     #[test]
     #[ignore]
     fn test_slice_generates_gcode() {
-        let gcode = slice(&test_config(), test_file(9002), &model_on_disk("9002.stl", TETRAHEDRON_STL.as_bytes()), &SlicingParameters::default()).unwrap();
+        let gcode = slice(
+            &test_config(),
+            test_file(9002),
+            &model_on_disk("9002.stl", TETRAHEDRON_STL.as_bytes()),
+            &SlicingParameters::default(),
+        )
+        .unwrap();
         assert!(gcode.contains("estimated printing time"));
     }
 
@@ -172,7 +184,13 @@ endsolid tetra
     #[ignore]
     fn test_slice_generates_gcode_from_obj() {
         let obj = b"v 0 0 0\nv 20 0 0\nv 0 20 0\nv 0 0 20\nf 1 3 2\nf 1 2 4\nf 1 4 3\nf 2 3 4\n";
-        let gcode = slice(&test_config(), test_file(9004), &model_on_disk("9004.obj", obj), &SlicingParameters::default()).unwrap();
+        let gcode = slice(
+            &test_config(),
+            test_file(9004),
+            &model_on_disk("9004.obj", obj),
+            &SlicingParameters::default(),
+        )
+        .unwrap();
         assert!(gcode.contains("estimated printing time"));
     }
 
@@ -189,12 +207,21 @@ endsolid tetra
         assert_eq!(
             parameters.arguments(),
             [
-                "--layer-height", "0.2", "--fill-density", "30%",
-                "--fill-pattern", "honeycomb", "--no-support-material",
+                "--layer-height",
+                "0.2",
+                "--fill-density",
+                "30%",
+                "--fill-pattern",
+                "honeycomb",
+                "--no-support-material",
             ]
         );
         assert_eq!(
-            SlicingParameters { supports: Some(true), ..SlicingParameters::default() }.arguments(),
+            SlicingParameters {
+                supports: Some(true),
+                ..SlicingParameters::default()
+            }
+            .arguments(),
             ["--support-material"]
         );
     }
@@ -215,7 +242,13 @@ endsolid tetra
             infill_pattern: Some("giroide".to_string()),
             ..SlicingParameters::default()
         };
-        let gcode = slice(&test_config(), test_file(9005), &model_on_disk("9005.stl", TETRAHEDRON_STL.as_bytes()), &parameters).unwrap();
+        let gcode = slice(
+            &test_config(),
+            test_file(9005),
+            &model_on_disk("9005.stl", TETRAHEDRON_STL.as_bytes()),
+            &parameters,
+        )
+        .unwrap();
         assert!(gcode.contains("; fill_density = 35%"));
         assert!(gcode.contains("; fill_pattern = gyroid"));
     }
@@ -223,7 +256,13 @@ endsolid tetra
     #[test]
     #[ignore]
     fn test_slice_rejects_invalid_stl() {
-        let error = slice(&test_config(), test_file(9003), &model_on_disk("9003.stl", b"esto no es un stl"), &SlicingParameters::default()).unwrap_err();
+        let error = slice(
+            &test_config(),
+            test_file(9003),
+            &model_on_disk("9003.stl", b"esto no es un stl"),
+            &SlicingParameters::default(),
+        )
+        .unwrap_err();
         assert!(error.contains("el slicer falló"));
     }
 }
