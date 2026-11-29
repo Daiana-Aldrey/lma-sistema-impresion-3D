@@ -182,7 +182,15 @@ where
                     return Step::Done;
                 }
             }
-            Ok(false) => return Step::ContinueLater(state),
+            Ok(false) => {
+                // El socket no acepta más bytes (WouldBlock): no escribimos nada nuevo.
+                // No llamamos a touch(): una conexión estancada debe expirar por idle_timeout.
+                if state.is_expired() {
+                    return Step::Done;
+                }
+                thread::sleep(IDLE_BACKOFF);
+                return Step::ContinueLater(state);
+            }
             Err(err) => {
                 log_error(&format!("Failed to flush pending response: {err}"));
                 return Step::Done;
@@ -233,6 +241,16 @@ where
     flush_or_requeue(state)
 }
 
+/// Serializa la respuesta parcial y reencola si el socket aún no la aceptó.
+///
+/// Usamos backoff fijo (`IDLE_BACKOFF`) en lugar de backoff adaptativo para
+/// mantener la simplicidad y la consistencia con el camino de lectura
+/// (`try_read` → `Ok(None)` también duerme 2 ms). Una alternativa para reducir
+/// aún más la latencia ante micro-pausas en redes rápidas sería un
+/// backoff adaptativo/exponencial: contar `WouldBlock` consecutivos en
+/// `ConnectionState` y dormir 1 ms en los primeros intentos, escalando hasta
+/// 10–20 ms si el cliente sigue bloqueado (ver el resto de esta función y la
+/// decisión 5.8 en ARQUITECTURA_Y_DECISIONES.md).
 fn flush_or_requeue(mut state: ConnectionState) -> Step {
     match state.flush_write() {
         Ok(true) => {
@@ -248,7 +266,16 @@ fn flush_or_requeue(mut state: ConnectionState) -> Step {
                 Step::ContinueLater(state)
             }
         }
-        Ok(false) => Step::ContinueLater(state),
+        Ok(false) => {
+            // El socket no acepta más bytes (WouldBlock): no escribimos nada nuevo.
+            // No llamamos a touch(): una conexión estancada debe expirar por idle_timeout.
+            if state.is_expired() {
+                return Step::Done;
+            }
+            // Backoff breve para evitar busy-waiting mientras el cliente no lee.
+            thread::sleep(IDLE_BACKOFF);
+            Step::ContinueLater(state)
+        }
         Err(err) => {
             log_error(&format!("Failed to send response: {err}"));
             Step::Done
@@ -541,7 +568,6 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    #[ignore = "falla hasta arreglar la espera activa; mide la CPU de todo el proceso, correr con --test-threads=1"]
     fn test_pending_write_does_not_busy_wait() {
         let server = Server::bind("127.0.0.1:0").unwrap();
         let address = server.local_addr().unwrap();
@@ -570,7 +596,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "falla hasta que el límite de 45 s se aplique también al escribir"]
+    // #[ignore = "falla hasta que el límite de 45 s se aplique también al escribir"]
     fn test_pending_write_expires_when_the_client_stops_reading() {
         let (_client, mut state) = expired_connection();
         let expired_at = state.last_activity;
