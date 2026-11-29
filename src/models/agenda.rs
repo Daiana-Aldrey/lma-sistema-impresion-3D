@@ -115,6 +115,7 @@ pub(crate) struct RequestSummary {
     pub(crate) email: String,
     pub(crate) created_at: String,
     pub(crate) approved_by_user_id: Option<i64>,
+    pub(crate) rejection_reason: Option<String>,
 }
 
 /// Cuántas piezas de una solicitud cuentan (sin las canceladas), cuántas empezaron y
@@ -124,6 +125,14 @@ pub(crate) struct PieceCounts {
     pub(crate) pieces: i64,
     pub(crate) started: i64,
     pub(crate) finished: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RequestPiece {
+    pub(crate) piece_number: i64,
+    pub(crate) file_name: String,
+    pub(crate) status: PieceStatus,
+    pub(crate) cancellation_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

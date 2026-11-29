@@ -24,7 +24,7 @@ pub struct PrintRequest {
     pub email: String,
     pub description: String,
     pub created_at: String,
-    /// "pendiente" | "aprobada" | "en_ejecucion" | "finalizada" | "rechazada"
+    /// "pendiente" | "aprobada" | "en_ejecucion" | "finalizada" | "rechazada" | "cancelada"
     pub status: String,
     pub rejection_reason: Option<String>,
     pub files: Vec<PrintFile>,
@@ -443,14 +443,62 @@ pub async fn approve_request(print_request_id: i64) -> Result<(), String> {
     Ok(())
 }
 
-pub async fn reject_request(print_request_id: i64, reason: &str) -> Result<(), String> {
-    let url = format!("{}/print-requests/{}/reject", API_BASE, print_request_id);
+pub async fn close_request(
+    print_request_id: i64,
+    action: &str,
+    reason: &str,
+) -> Result<(), String> {
+    let url = format!(
+        "{}/print-requests/{}/{}",
+        API_BASE, print_request_id, action
+    );
     let form = format!("reason={}", url_encode(reason));
     let (status, body) = send("POST", &url, Some(form_body(form))).await?;
     if status != 200 {
         return Err(error_message(status, &body));
     }
     Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RequestProgress {
+    pub ticket: String,
+    pub created_at: String,
+    pub status: String,
+    pub rejection_reason: Option<String>,
+    pub printed: i64,
+    pub pieces: i64,
+    pub ready_date: Option<String>,
+    pub cancelled_text: String,
+}
+
+impl RequestProgress {
+    fn from_json(value: &JsonValue) -> Result<Self, String> {
+        Ok(Self {
+            ticket: text_field(value, "ticket")?,
+            created_at: text_field(value, "created_at")?,
+            status: text_field(value, "status")?,
+            rejection_reason: text_field(value, "rejection_reason").ok(),
+            printed: integer_field(value, "printed")?,
+            pieces: integer_field(value, "pieces")?,
+            ready_date: text_field(value, "ready_date").ok(),
+            cancelled_text: text_field(value, "cancelled_text")?,
+        })
+    }
+}
+
+pub async fn request_progress(ticket: &str, email: &str) -> Result<RequestProgress, String> {
+    let form = format!("ticket={}&email={}", url_encode(ticket), url_encode(email));
+    let url = format!("{}/print-requests/status", API_BASE);
+    let (status, body) = send("POST", &url, Some(form_body(form))).await?;
+    match status {
+        200 => RequestProgress::from_json(&json::parse(&body)?),
+        404 => Err(
+            "No existe una solicitud con ese ticket y ese email. Revisá que estén bien escritos."
+                .to_string(),
+        ),
+        _ => Err(error_message(status, &body)),
+    }
 }
 
 /// Avisa que terminaron de subirse todos los archivos: el backend manda el mail de recibida.
@@ -656,6 +704,7 @@ pub struct RequestCounts {
     pub received: i64,
     pub approved: i64,
     pub rejected: i64,
+    pub requests_cancelled: i64,
     pub pieces: i64,
     pub finished: i64,
     pub cancelled: i64,
@@ -834,6 +883,7 @@ impl StatsReport {
                 received: integer_field(requests, "received")?,
                 approved: integer_field(requests, "approved")?,
                 rejected: integer_field(requests, "rejected")?,
+                requests_cancelled: integer_field(requests, "requests_cancelled")?,
                 pieces: integer_field(requests, "pieces")?,
                 finished: integer_field(requests, "finished")?,
                 cancelled: integer_field(requests, "cancelled")?,
@@ -1225,9 +1275,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_request_progress_from_json() {
+        let value = json::parse(
+            r#"{"ticket":"LMA-2026-11-00042","created_at":"2026-11-24 15:00:00","status":"en_ejecucion","rejection_reason":null,"printed":2,"pieces":4,"ready_date":"04/12","cancelled_text":"La pieza fue cancelada."}"#,
+        )
+        .unwrap();
+
+        let progress = RequestProgress::from_json(&value).unwrap();
+
+        assert_eq!((progress.printed, progress.pieces), (2, 4));
+        assert_eq!(progress.ready_date.as_deref(), Some("04/12"));
+        assert_eq!(progress.rejection_reason, None);
+        assert_eq!(progress.cancelled_text, "La pieza fue cancelada.");
+    }
+
+    #[test]
     fn test_stats_report_from_json() {
         let value = json::parse(
-            r#"{"from":"2026-11-01","to":"2026-11-30","group":"week","requests":{"received":5,"approved":3,"rejected":1,"pieces":7,"finished":4,"cancelled":1,"pending":2},"prints":{"total":3,"successes":2,"failures":1,"success_rate":0.6666666666666666,"reprints":1,"total_hours":2.5,"failed_hours":0.5,"average_minutes":60,"average_wait_minutes":null,"average_deviation_minutes":-5,"overruns":0},"material":{"filament_mm":335000,"filament_grams":999.2,"produced_grams":800,"wasted_grams":199.2,"prints_without_data":1},"printers":[{"id":1,"name":"Impresora 1","prints":3,"successes":2,"failures":1,"used_hours":2.5,"available_hours":10,"occupancy":0.25,"filament_mm":335000,"filament_grams":999.2,"produced_grams":800,"prints_without_data":1}],"by_user_type":[{"type":"fiuba","jobs":2}],"by_material":[{"material":"PLA","jobs":2}],"per_period":[{"label":"2026-W47","jobs":2}]}"#,
+            r#"{"from":"2026-11-01","to":"2026-11-30","group":"week","requests":{"received":5,"approved":3,"rejected":1,"requests_cancelled":1,"pieces":7,"finished":4,"cancelled":1,"pending":2},"prints":{"total":3,"successes":2,"failures":1,"success_rate":0.6666666666666666,"reprints":1,"total_hours":2.5,"failed_hours":0.5,"average_minutes":60,"average_wait_minutes":null,"average_deviation_minutes":-5,"overruns":0},"material":{"filament_mm":335000,"filament_grams":999.2,"produced_grams":800,"wasted_grams":199.2,"prints_without_data":1},"printers":[{"id":1,"name":"Impresora 1","prints":3,"successes":2,"failures":1,"used_hours":2.5,"available_hours":10,"occupancy":0.25,"filament_mm":335000,"filament_grams":999.2,"produced_grams":800,"prints_without_data":1}],"by_user_type":[{"type":"fiuba","jobs":2}],"by_material":[{"material":"PLA","jobs":2}],"per_period":[{"label":"2026-W47","jobs":2}]}"#,
         )
         .unwrap();
 
@@ -1238,6 +1303,7 @@ mod tests {
             ("2026-11-01", "2026-11-30")
         );
         assert_eq!(report.requests.pending, 2);
+        assert_eq!(report.requests.requests_cancelled, 1);
         assert_eq!((report.prints.total, report.prints.failures), (3, 1));
         assert_eq!(report.prints.average_wait_minutes, None);
         assert_eq!(report.prints.average_deviation_minutes, Some(-5.0));

@@ -235,9 +235,10 @@ fn StatsContent(report: StatsReport) -> impl IntoView {
                 {stat("Solicitudes", requests.received.to_string())}
                 {stat("Aprobadas", requests.approved.to_string())}
                 {stat("Rechazadas", requests.rejected.to_string())}
+                {stat("Solicitudes canceladas", requests.requests_cancelled.to_string())}
                 {stat("Piezas", requests.pieces.to_string())}
                 {stat("Terminadas", requests.finished.to_string())}
-                {stat("Canceladas", requests.cancelled.to_string())}
+                {stat("Piezas canceladas", requests.cancelled.to_string())}
                 {stat("Pendientes", requests.pending.to_string())}
             </div>
         </section>

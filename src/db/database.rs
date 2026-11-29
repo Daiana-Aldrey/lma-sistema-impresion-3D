@@ -47,8 +47,12 @@ impl Database {
 
     /// Abre una transacción: lo que se haga con ella queda todo junto al llamar a
     /// `commit`, o no queda nada si se descarta.
+    /// Es `IMMEDIATE` porque, si otra conexión escribe entre que esta lee y quiere escribir,
+    /// SQLite puede rechazarla sin esperar `BUSY_TIMEOUT`.
     pub(crate) fn begin(&self) -> Result<Transaction<'_>, ApplicationError> {
-        let connection = self.runtime.block_on(self.pool.begin())?;
+        let connection = self
+            .runtime
+            .block_on(self.pool.begin_with("BEGIN IMMEDIATE"))?;
         Ok(Transaction {
             connection,
             runtime: &self.runtime,
@@ -151,7 +155,7 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use super::test_support::test_database;
+    use super::test_support::{create_test_request, test_database};
 
     #[test]
     fn test_connect_creates_database_and_tables() {
@@ -166,5 +170,117 @@ mod tests {
             )
             .unwrap();
         assert_eq!(tables.len(), 1);
+    }
+
+    #[test]
+    fn test_cancellation_migration_keeps_the_existing_data() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let pool = sqlx::sqlite::SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect("sqlite::memory:")
+                .await
+                .unwrap();
+            let migrator = sqlx::migrate!("./migrations");
+            migrator.run_to(15, &pool).await.unwrap();
+            sqlx::raw_sql(
+                "INSERT INTO print_requests (id, name, email, description, status, rejection_reason) VALUES \
+                     (1, 'Ana', 'ana@fi.uba.ar', 'Pieza', 'en_ejecucion', NULL), \
+                     (2, 'Beto', 'beto@fi.uba.ar', 'Pieza', 'rechazada', 'No entra'); \
+                 INSERT INTO print_files (print_request_id, file_number, file_name) VALUES (1, 1, 'ala.stl'); \
+                 INSERT INTO pieces (print_request_id, piece_number, file_number, status) VALUES \
+                     (1, 1, 1, 'cancelada'), (1, 2, 1, 'programada'); \
+                 INSERT INTO notifications \
+                     (id, print_request_id, kind, email, subject, body, sent_at, sender_email) VALUES \
+                     (7, 1, 'inicio', 'ana@fi.uba.ar', 'Asunto', 'Texto', '2026-11-20 10:00:00', 'lma@fi.uba.ar');",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+
+            migrator.run(&pool).await.unwrap();
+
+            let requests: Vec<(i64, String, Option<String>)> =
+                sqlx::query_as("SELECT id, status, rejection_reason FROM print_requests ORDER BY id")
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(
+                requests,
+                vec![
+                    (1, "en_ejecucion".to_string(), None),
+                    (2, "rechazada".to_string(), Some("No entra".to_string())),
+                ]
+            );
+            let pieces: Vec<(String, Option<String>)> = sqlx::query_as(
+                "SELECT status, cancellation_reason FROM pieces ORDER BY piece_number",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                pieces,
+                vec![
+                    ("cancelada".to_string(), None),
+                    ("programada".to_string(), None),
+                ]
+            );
+            let notification: (i64, String, String, String, String) = sqlx::query_as(
+                "SELECT id, kind, body, sent_at, sender_email FROM notifications",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                notification,
+                (
+                    7,
+                    "inicio".to_string(),
+                    "Texto".to_string(),
+                    "2026-11-20 10:00:00".to_string(),
+                    "lma@fi.uba.ar".to_string(),
+                )
+            );
+            sqlx::query("UPDATE print_requests SET status = 'cancelada' WHERE id = 1")
+                .execute(&pool)
+                .await
+                .unwrap();
+        });
+    }
+
+    #[test]
+    fn test_concurrent_writes_wait_for_their_turn() {
+        const CLIENTS: i64 = 8;
+        const FILES_PER_CLIENT: i64 = 10;
+        let database = test_database();
+        let requests: Vec<i64> = (0..CLIENTS)
+            .map(|_| create_test_request(&database).id)
+            .collect();
+
+        std::thread::scope(|scope| {
+            for request in &requests {
+                let database = &database;
+                scope.spawn(move || {
+                    for _ in 0..FILES_PER_CLIENT {
+                        database
+                            .create_empty_stl_file(*request, "pieza.stl", 10, 1)
+                            .unwrap();
+                        let mut transaction = database.begin().unwrap();
+                        transaction.request_summary(*request).unwrap();
+                        transaction
+                            .set_request_status(*request, "aprobada")
+                            .unwrap();
+                        transaction.commit().unwrap();
+                    }
+                });
+            }
+        });
+
+        for request in requests {
+            assert_eq!(database.count_files(request).unwrap(), FILES_PER_CLIENT);
+        }
     }
 }

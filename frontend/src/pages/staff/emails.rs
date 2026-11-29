@@ -65,6 +65,7 @@ fn EmailCard(item: EmailNotification) -> impl IntoView {
         "recibida" => ("Solicitud recibida".to_string(), "email-kind-recibida"),
         "aprobada" => ("Solicitud aprobada".to_string(), "email-kind-aprobada"),
         "rechazada" => ("Solicitud rechazada".to_string(), "email-kind-rechazada"),
+        "cancelada" => ("Trabajo cancelado".to_string(), "email-kind-cancelada"),
         "inicio" => ("Inicio de impresión".to_string(), "email-kind-inicio"),
         "listo" => ("Impresión lista".to_string(), "email-kind-listo"),
         other => (other.to_string(), "email-kind-recibida"),

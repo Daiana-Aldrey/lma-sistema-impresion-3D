@@ -29,7 +29,7 @@ integración externos. Todo el código es interno y usa visibilidad `pub(crate)`
                   │              │               │                │
                   │         ┌────▼─────┐    ┌─────▼──────┐   ┌─────▼──────┐
                   │         │  utils/  │    │  models/   │   │ migrations/│
-                  │         │ JSON/log │    │ entidades  │   │ 0001..0014 │
+                  │         │ JSON/log │    │ entidades  │   │ 0001..0016 │
                   │         └──────────┘    │ + enums    │   └────────────┘
                   │                         └────────────┘
                   │         ┌────────────┐   ┌────────────┐
@@ -140,6 +140,14 @@ segmentos de 64 KB desde el mismo archivo en disco (modelo o G-code).
 - El contrato es JSON armado a mano en `src/api/*`, con `json_escape()` de `src/utils/json.rs`.
   Los estados viajan como los mismos strings de siempre (`"pendiente"`, `"aprobada"`,
   `"en_ejecucion"`, ...) gracias a `.as_str()` de los enums; los IDs siguen siendo números `i64`.
+- **Consulta del solicitante:** la página `#estado` llama a `POST /api/v1/print-requests/status`
+  con el ticket y el email. Es pública, así que tiene su propio JSON, con pocos datos.
+  `print_requests_service::request_progress` valida los dos campos y responde el mismo error si
+  el ticket no existe o si el email no coincide. Va por `POST` para que el email no quede en la
+  URL.
+- **Links de los mails:** usan `PUBLIC_URL`, que llega a los servicios con `EmailConfig` →
+  `EmailNotifier`. Por defecto es `http://localhost:8080`, así que hay que configurarla al
+  instalar el sistema.
 - La sesión viaja en una cookie `HttpOnly; SameSite=Strict; Max-Age=<horas>`: el JS del
   frontend nunca ve el token.
 
@@ -233,10 +241,16 @@ Cuatro enums en `models/status.rs` sustituyen a los antiguos `String`:
 
 | Enum | Variantes | Columna SQLite con `CHECK` |
 |---|---|---|
-| `PrintRequestStatus` | `Pendiente`, `Aprobada`, `EnEjecucion`, `Finalizada` | `print_requests.status` |
+| `PrintRequestStatus` | `Pendiente`, `Aprobada`, `EnEjecucion`, `Finalizada`, `Rechazada`, `Cancelada` | `print_requests.status` |
 | `PieceStatus` | `Pendiente`, `Programada`, `EnEjecucion`, `Finalizada`, `Cancelada` | `pieces.status` |
 | `SlicingStatus` | `Pending`, `Done`, `Error` | `print_files.slicing_status` |
 | `GcodeOrigin` | `Auto`, `Operador` | `print_files.gcode_origin` |
+
+Cancelar es definitivo y pide un motivo, que se guarda en `pieces.cancellation_reason` y no en
+el turno, porque una pieza puede no tener turno. Se puede cancelar una pieza desde la agenda o
+todas las que falten desde la solicitud. En los dos casos, `refresh_request_status` decide el
+estado y el mail: si se canceló todo, `Cancelada` y el mail "cancelada"; si hay piezas impresas
+y no falta ninguna, `Finalizada` y el mail "listo". Nunca se mandan los dos.
 
 Cada enum implementa `as_str()` (para `bind` en SQL y para JSON), `parse()` que devuelve
 `Result<Self, ApplicationError>` y `Display`. **Ninguna lectura desde SQLite usa `.unwrap()`**:
@@ -270,12 +284,16 @@ pub(crate) struct Database {
 - **Todo el acceso a la base es síncrono desde el punto de vista de los servicios**: se
   llama a `self.runtime.block_on(...)` en cada método de `db/`. Así el servidor de hilos
   no necesita ser `async`.
+- Las transacciones empiezan con `BEGIN IMMEDIATE`: piden permiso para escribir desde el
+  principio y, si hay otra escribiendo, esperan hasta `busy_timeout`. Con un `BEGIN` común, si
+  una transacción lee y otra conexión escribe antes que ella, SQLite puede rechazarla en el
+  momento con `database is locked`. La contra es que se hacen de a una, aunque solo lean.
 - `begin()` abre una transacción y devuelve un `Transaction<'a>` con un campo
   `_context: EnterGuard<'a>`. Ese guard es la clave del orden de `drop`: los campos se
   liberan en orden de declaración, por lo que la conexión se descarta **mientras el
   contexto del runtime sigue activo**, que es lo que `sqlx` necesita para devolverla al pool.
 
-### 4.2 Migraciones (0001 → 0014)
+### 4.2 Migraciones (0001 → 0016)
 
 | Migración | Qué introduce |
 |---|---|
@@ -293,6 +311,8 @@ pub(crate) struct Database {
 | 0012 | `started_at`, `finished_at`, `filament_mm`, `notes` en `agenda_entries` |
 | 0013 | `filament_mm` en `print_files` |
 | 0014 | modelos y G-code pasan a disco; la base guarda rutas relativas |
+| 0015 | estado `rechazada` con su motivo y mails `aprobada` y `rechazada` |
+| 0016 | estado y mail `cancelada`, y `cancellation_reason` en `pieces` |
 
 ### 4.3 Relacional vs. archivos físicos
 
@@ -302,8 +322,10 @@ pub(crate) struct Database {
 - `FileStore::create()` reserva el tamaño final con `set_len()`, y los chunks se escriben
   "en su lugar" con `write_at()` — por eso la transferencia puede recibir segmentos en
   cualquier orden dentro del rango declarado.
-- WAL + `busy_timeout` permiten que el hilo de mantenimiento, los workers HTTP y los
-  workers de slicer/email compartan el pool sin errores de "database is locked".
+- WAL permite leer mientras otra conexión escribe. Para que el hilo de mantenimiento, los
+  workers HTTP y los de slicer/email esperen su turno al escribir, hacen falta `busy_timeout` y
+  `BEGIN IMMEDIATE` (ver 4.1). Si una espera supera los 5 s, todavía puede fallar con
+  "database is locked".
 
 ---
 

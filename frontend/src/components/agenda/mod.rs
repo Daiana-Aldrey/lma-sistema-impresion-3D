@@ -521,7 +521,7 @@ pub fn PrinterAgenda() -> impl IntoView {
                     view! {
                         <EntryDetailModal
                             entry=entry
-                            printers=printers.get()
+                            printers=printers.get_untracked()
                             on_close=move || selected_entry.set(None)
                             on_action=run_action
                             on_move=move_entry

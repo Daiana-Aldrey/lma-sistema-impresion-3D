@@ -95,7 +95,7 @@ fn stats_report_to_json(report: &StatsReport) -> String {
     let prints = &report.prints;
     format!(
         "{{\"from\":\"{}\",\"to\":\"{}\",\"group\":\"{}\",\
-         \"requests\":{{\"received\":{},\"approved\":{},\"rejected\":{},\"pieces\":{},\"finished\":{},\"cancelled\":{},\"pending\":{}}},\
+         \"requests\":{{\"received\":{},\"approved\":{},\"rejected\":{},\"requests_cancelled\":{},\"pieces\":{},\"finished\":{},\"cancelled\":{},\"pending\":{}}},\
          \"prints\":{{\"total\":{},\"successes\":{},\"failures\":{},\"success_rate\":{},\"reprints\":{},\
          \"total_hours\":{},\"failed_hours\":{},\"average_minutes\":{},\"average_wait_minutes\":{},\
          \"average_deviation_minutes\":{},\"overruns\":{}}},\
@@ -108,6 +108,7 @@ fn stats_report_to_json(report: &StatsReport) -> String {
         jobs.requests_received,
         jobs.approved,
         jobs.rejected,
+        jobs.requests_cancelled,
         jobs.pieces,
         jobs.finished,
         jobs.cancelled,
@@ -314,6 +315,7 @@ mod tests {
                 requests_received: 5,
                 approved: 3,
                 rejected: 1,
+                requests_cancelled: 1,
                 pieces: 7,
                 finished: 4,
                 cancelled: 1,
@@ -347,7 +349,7 @@ mod tests {
         assert!(
             json.starts_with("{\"from\":\"2026-11-01\",\"to\":\"2026-11-30\",\"group\":\"week\",")
         );
-        assert!(json.contains("\"requests\":{\"received\":5,\"approved\":3,\"rejected\":1,\"pieces\":7,\"finished\":4,\"cancelled\":1,\"pending\":2}"));
+        assert!(json.contains("\"requests\":{\"received\":5,\"approved\":3,\"rejected\":1,\"requests_cancelled\":1,\"pieces\":7,\"finished\":4,\"cancelled\":1,\"pending\":2}"));
         assert!(json.contains("\"success_rate\":null"));
         assert!(
             json.contains("\"total_hours\":2.5,\"failed_hours\":0.5,"),

@@ -145,7 +145,7 @@ impl Database {
         let row: Option<UserRow> = self
             .runtime
             .block_on(async {
-                let mut transaction = self.pool.begin().await?;
+                let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
 
                 let row: Option<UserRow> = sqlx::query_as(
                     "UPDATE users SET \
@@ -186,7 +186,7 @@ impl Database {
         active: bool,
     ) -> Result<Option<User>, ApplicationError> {
         let row: Option<UserRow> = self.runtime.block_on(async {
-            let mut transaction = self.pool.begin().await?;
+            let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
 
             let row: Option<UserRow> = sqlx::query_as(
                 "UPDATE users SET active = ? WHERE id = ? AND role = 'operador' \
@@ -229,7 +229,7 @@ impl Database {
         keep_token: &str,
     ) -> Result<(), ApplicationError> {
         self.runtime.block_on(async {
-            let mut transaction = self.pool.begin().await?;
+            let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
 
             sqlx::query("UPDATE users SET password_hash = ? WHERE id = ?")
                 .bind(password_hash)

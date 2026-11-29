@@ -1,6 +1,6 @@
 use leptos::prelude::*;
 
-use super::FORM_HASH;
+use super::{FORM_HASH, STATUS_HASH};
 
 #[component]
 pub fn Home() -> impl IntoView {
@@ -17,6 +17,9 @@ pub fn Home() -> impl IntoView {
                     </p>
                     <div class="hero-actions">
                         <a class="button button-large" href=FORM_HASH>"Solicitar impresión"</a>
+                        <a class="button button-light button-outline button-large" href=STATUS_HASH>
+                            "Consultar estado de mi solicitud"
+                        </a>
                     </div>
                 </div>
                 <PrinterIllustration />

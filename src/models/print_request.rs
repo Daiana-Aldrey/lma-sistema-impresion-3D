@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use chrono::NaiveDate;
+
 use crate::constants::model_constants::{MAX_COPIES_PER_FILE, MAX_FILES_PER_REQUEST};
 use crate::models::print_file::StlFile;
 use crate::models::status::{PieceStatus, PrintRequestStatus};
@@ -69,7 +71,7 @@ pub(crate) struct PrintRequest {
     pub(crate) email: String,
     pub(crate) description: String,
     pub(crate) created_at: String,
-    /// 'pendiente' | 'aprobada' | 'en_ejecucion' | 'finalizada' | 'rechazada'
+    /// 'pendiente' | 'aprobada' | 'en_ejecucion' | 'finalizada' | 'rechazada' | 'cancelada'
     pub(crate) status: PrintRequestStatus,
     pub(crate) rejection_reason: Option<String>,
     pub(crate) parameters: PrintParameters,
@@ -115,6 +117,19 @@ impl PrintRequest {
     pub(crate) fn ticket(&self) -> String {
         ticket_code(self.id, &self.created_at)
     }
+}
+
+/// Lo ve cualquiera que tenga el ticket y el email: no lleva datos personales.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RequestProgress {
+    pub(crate) ticket: String,
+    pub(crate) created_at: String,
+    pub(crate) status: PrintRequestStatus,
+    pub(crate) rejection_reason: Option<String>,
+    pub(crate) printed: i64,
+    pub(crate) pieces: i64,
+    pub(crate) ready_date: Option<NaiveDate>,
+    pub(crate) cancelled_text: String,
 }
 
 /// El código del ticket: año y mes de creación y el id de la solicitud, "LMA-2026-11-00042".

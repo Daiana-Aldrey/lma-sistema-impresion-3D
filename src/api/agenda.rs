@@ -149,7 +149,12 @@ pub(crate) fn handle_agenda_request(
                     form.get("notes").map(String::as_str),
                     email_notifier,
                 )?,
-                "cancel" => agenda_service::cancel(database, id, email_notifier)?,
+                "cancel" => agenda_service::cancel(
+                    database,
+                    id,
+                    form.get("notes").map_or("", String::as_str),
+                    email_notifier,
+                )?,
                 _ => return Err(ApplicationError::NotFound(request.path.clone())),
             }
             entry_response(database, id)
@@ -610,11 +615,18 @@ mod tests {
             .starts_with("Resource not found")
         );
 
-        let cancelled = send(
+        let without_reason = send(
             &database,
             "POST",
             &format!("/api/v1/agenda/{entry}/cancel"),
             "",
+        );
+        assert!(without_reason.contains("motivo"), "{without_reason}");
+        let cancelled = send(
+            &database,
+            "POST",
+            &format!("/api/v1/agenda/{entry}/cancel"),
+            "notes=No+hace+falta",
         );
         assert!(
             cancelled.contains("\"result\":\"cancelada\""),
@@ -624,7 +636,7 @@ mod tests {
             &database,
             "POST",
             &format!("/api/v1/agenda/{entry}/cancel"),
-            "",
+            "notes=otra+vez",
         );
         assert!(again.contains("ya terminó"), "{again}");
     }

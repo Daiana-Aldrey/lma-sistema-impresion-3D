@@ -279,6 +279,8 @@ Acceso: **público**, **personal** (operador o superadmin, con sesión iniciada)
 | `GET` | `/health` | Público | Estado del servidor y de la base |
 | `POST` | `/print-requests` | Público | Crea una solicitud con su STL |
 | `GET` | `/print-requests` | Personal | Lista las solicitudes, de la más nueva a la más vieja |
+| `POST` | `/print-requests/status` | Público | El estado de una solicitud, con `ticket` y `email` |
+| `POST` | `/print-requests/{id}/cancel` | Personal | Cancela una solicitud aprobada o en ejecución, con el motivo en `reason` |
 | `GET` | `/print-requests/{id}/stl` | Personal | Descarga el STL |
 | `GET` | `/print-requests/{id}/gcode` | Personal | Descarga el G-code |
 | `GET` | `/scheduler/status` | Personal | Estado de la cola de impresión |
@@ -342,6 +344,7 @@ El backend se configura con variables de entorno. Todas tienen un valor por defe
 | `ADMIN_EMAIL` | `lma@fi.uba.ar` | Email del superadmin inicial |
 | `ADMIN_PASSWORD` | `12345678` | Contraseña del superadmin inicial. **Cambiarla en producción** |
 | `SESSION_HOURS` | `8` | Cuántas horas dura una sesión |
+| `PUBLIC_URL` | `http://localhost:8080` | Dirección de la página para los links de los mails. **Cambiarla en producción**: la de por defecto solo funciona en la misma computadora |
 
 > Los datos del superadmin se usan **solo la primera vez**, cuando todavía no existe. Cambiar estas variables después no modifica al superadmin ya creado: la contraseña se cambia desde *Mi cuenta*.
 
@@ -384,7 +387,7 @@ Con Docker, el puerto publicado en la máquina se puede cambiar creando un archi
     ├── style.css
     └── src/
         ├── main.rs          App: encabezado, pie y elección de página
-        ├── pages/           Inicio, formulario de solicitud, guía y página del laboratorio
+        ├── pages/           Inicio, formulario y consulta de solicitudes, guía y página del laboratorio
         ├── components/      Agenda de impresoras
         ├── params.rs        Opciones de los parámetros de impresión
         ├── api.rs           Pedidos HTTP al backend

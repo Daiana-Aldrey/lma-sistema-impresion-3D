@@ -7,12 +7,12 @@ use chrono::{DateTime, Days, NaiveDate, Utc};
 use crate::constants::model_constants::{LAB_HOURS, READY_MARGIN_DAYS, TOTAL_MARGIN_MINUTES};
 use crate::db::{Database, Transaction};
 use crate::models::agenda::{
-    EmailSenderMode, EntryState, NewNotification, Notification, PieceCounts, RequestSummary,
-    WaitingPiece,
+    EmailSenderMode, EntryState, NewNotification, Notification, PieceCounts, RequestPiece,
+    RequestSummary, WaitingPiece,
 };
 use crate::models::lma::Ticket;
 use crate::models::print_file::{FileKey, Gcode};
-use crate::models::print_request::ticket_code;
+use crate::models::print_request::{piece_code, ticket_code};
 use crate::models::print_run::validate_notes;
 use crate::models::scheduler::agenda_time::parse_agenda_date_time;
 use crate::models::scheduler::{
@@ -24,6 +24,8 @@ use crate::utils::error::ApplicationError;
 
 /// Duración que se supone para una pieza cuyo G-code no trae la estimación.
 const DEFAULT_PIECE_MINUTES: f64 = 60.0;
+
+const MISSING_CANCELLATION_REASON: &str = "hay que indicar el motivo de la cancelación";
 
 fn conflict(reason: &str) -> ApplicationError {
     ApplicationError::Conflict(reason.to_string())
@@ -131,13 +133,7 @@ pub fn reject(
     reason: &str,
     rejected_by_user_id: Option<i64>,
 ) -> Result<Notification, ApplicationError> {
-    let reason = reason.trim();
-    if reason.is_empty() {
-        return Err(ApplicationError::BadRequest(
-            "hay que indicar el motivo del rechazo".to_string(),
-        ));
-    }
-    validate_notes(Some(reason))?;
+    let reason = required_reason(reason, "hay que indicar el motivo del rechazo")?;
     let mut transaction = database.begin()?;
     let request = pending_request(&mut transaction, print_request_id)?;
     transaction.set_request_rejected(print_request_id, reason, rejected_by_user_id)?;
@@ -158,6 +154,59 @@ pub fn reject(
     )?;
     transaction.commit()?;
     Ok(notification)
+}
+
+/// Las piezas ya impresas se conservan: si hay alguna, la solicitud queda lista para
+/// retirar en lugar de cancelada.
+pub(crate) fn cancel_request(
+    database: &Database,
+    print_request_id: i64,
+    reason: &str,
+    now: DateTime<Utc>,
+) -> Result<Option<Notification>, ApplicationError> {
+    let reason = required_reason(reason, MISSING_CANCELLATION_REASON)?;
+    let mut transaction = database.begin()?;
+    let request = transaction
+        .request_summary(print_request_id)?
+        .ok_or_else(|| ApplicationError::NotFound(format!("la solicitud {}", print_request_id)))?;
+    if !matches!(
+        request.status,
+        PrintRequestStatus::Aprobada | PrintRequestStatus::EnEjecucion
+    ) {
+        return Err(conflict(
+            "solo se puede cancelar una solicitud aprobada o en ejecución",
+        ));
+    }
+    let counts = transaction.piece_counts(print_request_id)?;
+    if counts.started > counts.finished {
+        return Err(conflict(
+            "la solicitud tiene una pieza imprimiéndose: primero marcala como finalizada o fallida",
+        ));
+    }
+    for piece in transaction.request_pieces(print_request_id)? {
+        let takes_reason = match piece.status {
+            PieceStatus::Pendiente | PieceStatus::Programada => true,
+            // Las que se cancelaron antes de la migración 0016 no tienen motivo.
+            PieceStatus::Cancelada => piece.cancellation_reason.is_none(),
+            PieceStatus::EnEjecucion | PieceStatus::Finalizada => false,
+        };
+        if takes_reason {
+            transaction.set_piece_cancelled(print_request_id, piece.piece_number, reason)?;
+        }
+    }
+    transaction.close_active_entries(print_request_id, "cancelada")?;
+    let notification = refresh_request_status(&mut transaction, print_request_id, now)?;
+    transaction.commit()?;
+    Ok(notification)
+}
+
+fn required_reason<'a>(reason: &'a str, missing: &str) -> Result<&'a str, ApplicationError> {
+    let reason = reason.trim();
+    if reason.is_empty() {
+        return Err(ApplicationError::BadRequest(missing.to_string()));
+    }
+    validate_notes(Some(reason))?;
+    Ok(reason)
 }
 
 fn pending_request(
@@ -319,8 +368,10 @@ pub(crate) fn finish_entry(
 pub(crate) fn cancel_entry(
     database: &Database,
     id: i64,
+    reason: &str,
     now: DateTime<Utc>,
 ) -> Result<Option<Notification>, ApplicationError> {
+    let reason = required_reason(reason, MISSING_CANCELLATION_REASON)?;
     let mut transaction = database.begin()?;
     let state = transaction.entry_state(id)?;
     require_active(&state)?;
@@ -330,7 +381,7 @@ pub(crate) fn cancel_entry(
         ));
     }
     transaction.set_entry_result(id, "cancelada")?;
-    transaction.set_piece_status(state.print_request_id, state.piece_number, "cancelada")?;
+    transaction.set_piece_cancelled(state.print_request_id, state.piece_number, reason)?;
     let notification = refresh_request_status(&mut transaction, state.print_request_id, now)?;
     transaction.commit()?;
     Ok(notification)
@@ -447,13 +498,15 @@ fn status_rank(status: &str) -> u8 {
     match status {
         "aprobada" => 1,
         "en_ejecucion" => 2,
-        "finalizada" => 3,
+        "finalizada" | "cancelada" => 3,
         _ => 0,
     }
 }
 
 fn request_status_from(counts: PieceCounts) -> &'static str {
-    if counts.pieces > 0 && counts.finished == counts.pieces {
+    if counts.pieces == 0 {
+        "cancelada"
+    } else if counts.finished == counts.pieces {
         "finalizada"
     } else if counts.started > 0 {
         "en_ejecucion"
@@ -463,8 +516,9 @@ fn request_status_from(counts: PieceCounts) -> &'static str {
 }
 
 /// Recalcula el estado de una solicitud aprobada a partir de sus piezas (las canceladas
-/// no cuentan). Solo avanza, nunca retrocede: si la única pieza que empezó falla, la
-/// solicitud sigue en ejecución, así el mail de inicio no se manda dos veces.
+/// no cuentan; si están todas canceladas, la solicitud también). Solo avanza, nunca
+/// retrocede: si la única pieza que empezó falla, la solicitud sigue en ejecución, así el
+/// mail de inicio no se manda dos veces.
 /// Si el estado cambia, deja registrado el mail para el solicitante.
 fn refresh_request_status(
     transaction: &mut Transaction,
@@ -477,13 +531,16 @@ fn refresh_request_status(
     if request.status == PrintRequestStatus::Pendiente {
         return Ok(None);
     }
-    let computed = request_status_from(transaction.piece_counts(print_request_id)?);
+    let counts = transaction.piece_counts(print_request_id)?;
+    let computed = request_status_from(counts);
     if status_rank(computed) <= status_rank(request.status.as_str()) {
         return Ok(None);
     }
     transaction.set_request_status(print_request_id, computed)?;
 
     let ticket = ticket_code(print_request_id, &request.created_at);
+    let cancelled = cancelled_pieces(transaction, print_request_id)?;
+    let cancelled_text = cancelled_pieces_text(&ticket, &cancelled);
     let (kind, subject, body) = match computed {
         "en_ejecucion" => {
             let finish = transaction.latest_planned_end(print_request_id)?;
@@ -491,26 +548,54 @@ fn refresh_request_status(
                 "inicio",
                 format!("Tu pedido {} empezó a imprimirse", ticket),
                 format!(
-                    "Hola {}: empezamos a imprimir tu pedido {}. {}Cuando todas las piezas \
+                    "Hola {}: empezamos a imprimir tu pedido {}. {}{}Cuando {} piezas \
                      estén terminadas te vamos a mandar otro mail para que pases a retirarlo; \
                      hasta que no te llegue ese mail, las piezas no están listas para retirar.",
                     request.name,
                     ticket,
+                    cancelled_text,
                     ready_estimate(now.date_naive(), finish.map(|end| end.date_naive())),
+                    if cancelled.is_empty() {
+                        "todas las"
+                    } else {
+                        "las demás"
+                    },
                 ),
             )
         }
-        "finalizada" => (
-            "listo",
-            format!("Tu pedido {} está listo para retirar", ticket),
+        "finalizada" => {
+            let printed = if cancelled.is_empty() {
+                format!("ya imprimimos todas las piezas de tu pedido {}. ", ticket)
+            } else {
+                format!(
+                    "tu pedido {} está listo: imprimimos {} de {} piezas. {}",
+                    ticket,
+                    counts.finished,
+                    counts.finished + cancelled.len() as i64,
+                    cancelled_text
+                )
+            };
+            (
+                "listo",
+                format!("Tu pedido {} está listo para retirar", ticket),
+                format!(
+                    "Hola {}: {}Podés pasar a retirarlo por el Laboratorio de Manufactura \
+                     Aditiva, Av. Paseo Colón 850. Horario de atención: {}.",
+                    request.name,
+                    printed,
+                    lab_hours_text()
+                ),
+            )
+        }
+        "cancelada" => (
+            "cancelada",
+            format!("Tu trabajo {} fue cancelado", ticket),
             format!(
-                "Hola {}: ya imprimimos todas las piezas de tu pedido {}. Podés pasar a \
-                 retirarlo por el Laboratorio de Manufactura Aditiva, Av. Paseo Colón 850. \
-                 Horario de atención: {}.",
-                request.name,
-                ticket,
-                lab_hours_text()
-            ),
+                "Hola {}: el laboratorio canceló tu trabajo {} y no se va a imprimir. {}",
+                request.name, ticket, cancelled_text
+            )
+            .trim_end()
+            .to_string(),
         ),
         _ => return Ok(None),
     };
@@ -524,6 +609,53 @@ fn refresh_request_status(
         body,
     )
     .map(Some)
+}
+
+pub(crate) fn cancelled_pieces(
+    transaction: &mut Transaction,
+    print_request_id: i64,
+) -> Result<Vec<RequestPiece>, ApplicationError> {
+    let mut pieces = transaction.request_pieces(print_request_id)?;
+    pieces.retain(|piece| piece.status == PieceStatus::Cancelada);
+    Ok(pieces)
+}
+
+pub(crate) fn cancelled_pieces_text(ticket: &str, pieces: &[RequestPiece]) -> String {
+    let mut by_reason: Vec<(Option<&str>, Vec<String>)> = Vec::new();
+    for piece in pieces {
+        let reason = piece.cancellation_reason.as_deref();
+        let name = format!(
+            "{} ({})",
+            piece_code(ticket, piece.piece_number),
+            piece.file_name
+        );
+        match by_reason.iter_mut().find(|(known, _)| *known == reason) {
+            Some((_, names)) => names.push(name),
+            None => by_reason.push((reason, vec![name])),
+        }
+    }
+    by_reason
+        .into_iter()
+        .map(|(reason, names)| {
+            let cancelled = if names.len() == 1 {
+                format!("La pieza {} fue cancelada. ", names[0])
+            } else {
+                format!("Las piezas {} fueron canceladas. ", join_list(&names))
+            };
+            let reason = reason.map_or_else(String::new, |reason| {
+                format!("Motivo: {} ", with_final_period(reason))
+            });
+            cancelled + &reason
+        })
+        .collect()
+}
+
+fn join_list(items: &[String]) -> String {
+    match items.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} y {}", rest.join(", "), last),
+        Some((last, _)) => last.clone(),
+        None => String::new(),
+    }
 }
 
 /// Deja registrado un mail para el solicitante. Sale con el remitente que corresponda
@@ -552,12 +684,14 @@ fn queue_requester_mail(
     })
 }
 
+pub(crate) fn ready_date(last_day: NaiveDate) -> Option<NaiveDate> {
+    last_day.checked_add_days(Days::new(READY_MARGIN_DAYS as u64))
+}
+
 /// Cuándo estaría listo el pedido según el último turno de la agenda (confirmado o
 /// sugerido), con `READY_MARGIN_DAYS` de margen. Vacío si no tiene turnos.
 fn ready_estimate(today: NaiveDate, last_day: Option<NaiveDate>) -> String {
-    let Some(ready) =
-        last_day.and_then(|day| day.checked_add_days(Days::new(READY_MARGIN_DAYS as u64)))
-    else {
+    let Some(ready) = last_day.and_then(ready_date) else {
         return String::new();
     };
     let days = (ready - today).num_days().max(1);
@@ -595,11 +729,7 @@ fn lab_hours_text() -> String {
             hours.map(|(open, close)| format!("{} de {} a {} h", day, open, close))
         })
         .collect();
-    match days.split_last() {
-        Some((last, rest)) if !rest.is_empty() => format!("{} y {}", rest.join(", "), last),
-        Some((last, _)) => last.clone(),
-        None => String::new(),
-    }
+    join_list(&days)
 }
 
 /// Si el modo activo es por operador y la solicitud la aprobó un usuario, su email es el
@@ -1035,7 +1165,7 @@ mod tests {
         let entries = active_entries(&database);
         let (cancelled, completed) = (entries[0].id, entries[1].id);
 
-        cancel_entry(&database, cancelled, monday(13, 0)).unwrap();
+        cancel_entry(&database, cancelled, "No hace falta", monday(13, 0)).unwrap();
         confirm_entry(&database, completed).unwrap();
         start_entry(&database, completed, monday(13, 0)).unwrap();
         finish_entry(&database, completed, true, None, monday(14, 0)).unwrap();
@@ -1056,5 +1186,386 @@ mod tests {
             slot(&active_entries(&database)[0]),
             (1, "2030-01-07T13:00", "2030-01-07T15:00")
         );
+    }
+
+    fn status_of(database: &Database, request: i64) -> PrintRequestStatus {
+        database
+            .list_print_requests()
+            .unwrap()
+            .into_iter()
+            .find(|item| item.id == request)
+            .unwrap()
+            .status
+    }
+
+    fn code(database: &Database, request: i64, piece_number: i64) -> String {
+        let ticket = database
+            .list_print_requests()
+            .unwrap()
+            .into_iter()
+            .find(|item| item.id == request)
+            .unwrap()
+            .ticket();
+        piece_code(&ticket, piece_number)
+    }
+
+    fn entry_of(database: &Database, piece_number: i64) -> i64 {
+        active_entries(database)
+            .into_iter()
+            .find(|entry| entry.piece_number == piece_number)
+            .unwrap()
+            .id
+    }
+
+    fn start_piece(database: &Database, piece_number: i64) -> i64 {
+        let entry = entry_of(database, piece_number);
+        confirm_entry(database, entry).unwrap();
+        start_entry(database, entry, monday(13, 0)).unwrap();
+        entry
+    }
+
+    fn print_piece(database: &Database, piece_number: i64) {
+        let entry = start_piece(database, piece_number);
+        finish_entry(database, entry, true, None, monday(14, 0)).unwrap();
+    }
+
+    #[test]
+    fn cancelling_needs_a_valid_reason_or_nothing_changes() {
+        let database = test_database();
+        let request = approved_request(&database, "ana@fi.uba.ar", 1, 60);
+        plan(&database, monday(13, 0));
+        let entry = entry_of(&database, 1);
+
+        for reason in ["   ".to_string(), "x".repeat(501)] {
+            assert!(matches!(
+                cancel_entry(&database, entry, &reason, monday(13, 0)),
+                Err(ApplicationError::BadRequest(_))
+            ));
+            assert!(matches!(
+                cancel_request(&database, request, &reason, monday(13, 0)),
+                Err(ApplicationError::BadRequest(_))
+            ));
+        }
+
+        assert_eq!(active_entries(&database).len(), 1);
+        assert_eq!(status_of(&database, request), PrintRequestStatus::Aprobada);
+    }
+
+    #[test]
+    fn mails_explain_the_pieces_cancelled_before_and_after_starting() {
+        let database = test_database();
+        let request = approved_request(&database, "ana@fi.uba.ar", 3, 60);
+        plan(&database, monday(13, 0));
+
+        cancel_entry(
+            &database,
+            entry_of(&database, 1),
+            " Muy fina ",
+            monday(13, 0),
+        )
+        .unwrap();
+        print_piece(&database, 2);
+
+        let first = format!(
+            "La pieza {} (pieza.stl) fue cancelada. Motivo: Muy fina. ",
+            code(&database, request, 1)
+        );
+        let start_mail = mail(&database, request, "inicio");
+        assert!(start_mail.contains(&first), "{start_mail}");
+        assert!(start_mail.contains("Cuando las demás piezas estén terminadas"));
+
+        cancel_entry(&database, entry_of(&database, 3), "Se rompe", monday(14, 0)).unwrap();
+
+        let ready_mail = mail(&database, request, "listo");
+        assert_eq!(
+            status_of(&database, request),
+            PrintRequestStatus::Finalizada
+        );
+        assert!(
+            ready_mail.contains("imprimimos 1 de 3 piezas"),
+            "{ready_mail}"
+        );
+        assert!(ready_mail.contains(&first), "{ready_mail}");
+        assert!(ready_mail.contains(&format!(
+            "La pieza {} (pieza.stl) fue cancelada. Motivo: Se rompe. ",
+            code(&database, request, 3)
+        )));
+        assert!(!ready_mail.contains("todas las piezas"));
+        assert_eq!(
+            database.notification_kinds(request).unwrap(),
+            vec!["recibida", "aprobada", "inicio", "listo"]
+        );
+    }
+
+    #[test]
+    fn mails_do_not_mention_cancellations_when_there_are_none() {
+        let database = test_database();
+        let request = approved_request(&database, "ana@fi.uba.ar", 1, 60);
+        plan(&database, monday(13, 0));
+
+        print_piece(&database, 1);
+
+        let start_mail = mail(&database, request, "inicio");
+        assert!(start_mail.contains("Cuando todas las piezas estén terminadas"));
+        assert!(!start_mail.contains("cancelada"));
+        let ready_mail = mail(&database, request, "listo");
+        assert!(ready_mail.contains("ya imprimimos todas las piezas de tu pedido"));
+        assert!(!ready_mail.contains("cancelada"));
+    }
+
+    #[test]
+    fn cancelling_every_piece_cancels_the_request() {
+        let database = test_database();
+        let request = approved_request(&database, "ana@fi.uba.ar", 2, 60);
+        plan(&database, monday(13, 0));
+
+        let failed = start_piece(&database, 1);
+        finish_entry(&database, failed, false, None, monday(14, 0)).unwrap();
+        plan(&database, monday(14, 0));
+        cancel_entry(
+            &database,
+            entry_of(&database, 1),
+            "Falla siempre",
+            monday(14, 0),
+        )
+        .unwrap();
+        assert_eq!(
+            status_of(&database, request),
+            PrintRequestStatus::EnEjecucion
+        );
+        cancel_entry(
+            &database,
+            entry_of(&database, 2),
+            "No sirve sola",
+            monday(14, 0),
+        )
+        .unwrap();
+
+        assert_eq!(status_of(&database, request), PrintRequestStatus::Cancelada);
+        let cancelled_mail = mail(&database, request, "cancelada");
+        assert!(cancelled_mail.contains("canceló tu trabajo"));
+        assert!(cancelled_mail.contains("Motivo: Falla siempre."));
+        assert!(cancelled_mail.contains("Motivo: No sirve sola."));
+        assert_eq!(
+            database.notification_kinds(request).unwrap(),
+            vec!["recibida", "aprobada", "inicio", "cancelada"]
+        );
+        assert_eq!(plan(&database, monday(14, 0)), 0);
+    }
+
+    #[test]
+    fn cancelling_a_request_cancels_pieces_with_and_without_entry() {
+        let database = test_database();
+        let request = approved_request(&database, "ana@fi.uba.ar", 3, 60);
+        let other = approved_request(&database, "beto@fi.uba.ar", 1, 60);
+        plan(&database, monday(13, 0));
+        let first = active_entries(&database)
+            .into_iter()
+            .find(|entry| entry.print_request_id == request && entry.piece_number == 1)
+            .unwrap();
+        cancel_entry(&database, first.id, "Muy fina", monday(13, 0)).unwrap();
+        let confirmed = active_entries(&database)
+            .into_iter()
+            .find(|entry| entry.print_request_id == request)
+            .unwrap();
+        confirm_entry(&database, confirmed.id).unwrap();
+
+        cancel_request(&database, request, "Pedido duplicado", monday(13, 0)).unwrap();
+
+        assert_eq!(status_of(&database, request), PrintRequestStatus::Cancelada);
+        let cancelled_mail = mail(&database, request, "cancelada");
+        assert!(cancelled_mail.contains("fue cancelada. Motivo: Muy fina."));
+        assert!(
+            cancelled_mail.contains(&format!(
+                "Las piezas {} (pieza.stl) y {} (pieza.stl) fueron canceladas. \
+                 Motivo: Pedido duplicado.",
+                code(&database, request, 2),
+                code(&database, request, 3)
+            )),
+            "{cancelled_mail}"
+        );
+        assert_eq!(plan(&database, monday(13, 0)), 0);
+        assert!(
+            active_entries(&database)
+                .iter()
+                .all(|entry| entry.print_request_id == other)
+        );
+        assert_eq!(status_of(&database, other), PrintRequestStatus::Aprobada);
+
+        let without_entries = approved_request(&database, "caro@fi.uba.ar", 2, 60);
+        cancel_request(&database, without_entries, "Sin filamento", monday(13, 0)).unwrap();
+        assert!(
+            mail(&database, without_entries, "cancelada")
+                .ends_with("fueron canceladas. Motivo: Sin filamento.")
+        );
+    }
+
+    #[test]
+    fn cancelling_a_request_keeps_the_printed_pieces() {
+        let database = test_database();
+        let request = approved_request(&database, "ana@fi.uba.ar", 3, 60);
+        plan(&database, monday(13, 0));
+        print_piece(&database, 1);
+
+        cancel_request(&database, request, "Alcanza con una", monday(14, 0)).unwrap();
+
+        assert_eq!(
+            status_of(&database, request),
+            PrintRequestStatus::Finalizada
+        );
+        assert!(mail(&database, request, "listo").contains("imprimimos 1 de 3 piezas"));
+        assert_eq!(
+            database.notification_kinds(request).unwrap(),
+            vec!["recibida", "aprobada", "inicio", "listo"]
+        );
+    }
+
+    #[test]
+    fn a_request_with_a_piece_printing_is_not_cancelled() {
+        let database = test_database();
+        let request = approved_request(&database, "ana@fi.uba.ar", 2, 60);
+        plan(&database, monday(13, 0));
+        start_piece(&database, 1);
+
+        assert!(matches!(
+            cancel_request(&database, request, "Tarde", monday(13, 30)),
+            Err(ApplicationError::Conflict(message)) if message.contains("imprimiéndose")
+        ));
+
+        assert_eq!(
+            status_of(&database, request),
+            PrintRequestStatus::EnEjecucion
+        );
+        assert_eq!(active_entries(&database).len(), 2);
+    }
+
+    #[test]
+    fn only_approved_or_running_requests_can_be_cancelled() {
+        let database = test_database();
+        let cancel = |request: i64| cancel_request(&database, request, "Error", monday(15, 0));
+        let pending = pending_request(&database, 1);
+        let rejected = pending_request(&database, 1);
+        reject(&database, rejected, "No entra", None).unwrap();
+        let finished = approved_request(&database, "ana@fi.uba.ar", 1, 60);
+        plan(&database, monday(13, 0));
+        print_piece(&database, 1);
+        let cancelled = approved_request(&database, "ana@fi.uba.ar", 1, 60);
+        cancel(cancelled).unwrap();
+
+        for request in [pending, rejected, finished, cancelled] {
+            assert!(matches!(
+                cancel(request),
+                Err(ApplicationError::Conflict(_))
+            ));
+        }
+        assert!(matches!(cancel(999), Err(ApplicationError::NotFound(_))));
+    }
+
+    #[test]
+    fn cancelling_a_request_explains_the_pieces_without_a_reason() {
+        let database = test_database();
+        let request = approved_request(&database, "ana@fi.uba.ar", 1, 60);
+        let mut transaction = database.begin().unwrap();
+        transaction
+            .set_piece_status(request, 1, "cancelada")
+            .unwrap();
+        transaction.commit().unwrap();
+
+        cancel_request(&database, request, "No se retiró", monday(13, 0)).unwrap();
+
+        assert_eq!(status_of(&database, request), PrintRequestStatus::Cancelada);
+        assert!(mail(&database, request, "cancelada").contains("Motivo: No se retiró."));
+    }
+
+    #[test]
+    fn cancelled_pieces_text_works_without_a_reason() {
+        let piece = |piece_number: i64, reason: Option<&str>| RequestPiece {
+            piece_number,
+            file_name: "ala.stl".to_string(),
+            status: PieceStatus::Cancelada,
+            cancellation_reason: reason.map(str::to_string),
+        };
+
+        assert_eq!(cancelled_pieces_text("LMA", &[]), "");
+        assert_eq!(
+            cancelled_pieces_text(
+                "LMA",
+                &[piece(1, None), piece(2, Some("¡Se rompe!")), piece(3, None)]
+            ),
+            "Las piezas LMA-01 (ala.stl) y LMA-03 (ala.stl) fueron canceladas. \
+             La pieza LMA-02 (ala.stl) fue cancelada. Motivo: ¡Se rompe! "
+        );
+    }
+
+    fn progress(
+        database: &Database,
+        request: i64,
+        today: DateTime<Utc>,
+    ) -> crate::models::print_request::RequestProgress {
+        let request = database
+            .list_print_requests()
+            .unwrap()
+            .into_iter()
+            .find(|item| item.id == request)
+            .unwrap();
+        crate::service::print_requests_service::request_progress(
+            database,
+            &format!(" {} ", request.ticket().to_lowercase()),
+            &format!(" {} ", request.email.to_uppercase()),
+            today.date_naive(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn progress_shows_the_cancellations_only_after_starting() {
+        let database = test_database();
+        let request = approved_request(&database, "ana@fi.uba.ar", 3, 60);
+        plan(&database, monday(13, 0));
+        cancel_entry(&database, entry_of(&database, 1), "Muy fina", monday(13, 0)).unwrap();
+
+        let approved = progress(&database, request, monday(13, 0));
+        assert_eq!(approved.status, PrintRequestStatus::Aprobada);
+        assert_eq!(approved.cancelled_text, "");
+        assert_eq!(approved.ready_date, None);
+
+        start_piece(&database, 2);
+        let running = progress(&database, request, monday(13, 0));
+        assert_eq!(running.status, PrintRequestStatus::EnEjecucion);
+        assert_eq!((running.printed, running.pieces), (0, 2));
+        assert!(running.cancelled_text.contains("Motivo: Muy fina."));
+        assert_eq!(
+            running.ready_date,
+            Some(january(8, 0, 0).date_naive()),
+            "el último turno termina el lunes 7, más un día de margen"
+        );
+        assert_eq!(
+            progress(&database, request, january(9, 0, 0)).ready_date,
+            None
+        );
+
+        let printing = entry_of(&database, 2);
+        finish_entry(&database, printing, true, None, monday(14, 0)).unwrap();
+        cancel_request(&database, request, "Alcanza con una", monday(14, 0)).unwrap();
+        let finished = progress(&database, request, monday(14, 0));
+        assert_eq!(finished.status, PrintRequestStatus::Finalizada);
+        assert_eq!(finished.ready_date, None);
+        assert!(finished.cancelled_text.contains("Motivo: Alcanza con una."));
+    }
+
+    #[test]
+    fn progress_of_rejected_and_cancelled_requests_has_the_reason() {
+        let database = test_database();
+        let rejected = pending_request(&database, 2);
+        reject(&database, rejected, "No entra", None).unwrap();
+        let cancelled = approved_request(&database, "beto@fi.uba.ar", 2, 60);
+        cancel_request(&database, cancelled, "Duplicado", monday(13, 0)).unwrap();
+
+        let rejected = progress(&database, rejected, monday(13, 0));
+        assert_eq!(rejected.rejection_reason.as_deref(), Some("No entra"));
+        assert_eq!(rejected.cancelled_text, "");
+        let cancelled = progress(&database, cancelled, monday(13, 0));
+        assert_eq!(cancelled.status, PrintRequestStatus::Cancelada);
+        assert!(cancelled.cancelled_text.contains("Motivo: Duplicado."));
     }
 }

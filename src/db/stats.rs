@@ -414,7 +414,7 @@ mod tests {
             .unwrap();
         let id = database.list_agenda(FROM, TO).unwrap()[0].id;
 
-        agenda_operations::cancel_entry(&database, id, Utc::now()).unwrap();
+        agenda_operations::cancel_entry(&database, id, "No hace falta", Utc::now()).unwrap();
 
         assert!(runs(&database).is_empty());
     }

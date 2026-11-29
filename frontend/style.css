@@ -93,6 +93,8 @@ body {
 .button-large { padding: 0.95rem 1.75rem; font-size: 1.05rem; border-radius: 12px; }
 .button-light { background: white; color: var(--fiuba-blue-dark); }
 .button-light:hover { background: var(--fiuba-blue-soft); }
+.button-outline { box-shadow: inset 0 0 0 2px var(--fiuba-blue-dark); }
+.button-outline:hover { box-shadow: inset 0 0 0 2px var(--fiuba-blue-dark); }
 
 /* ---------- Intro ---------- */
 
@@ -130,6 +132,7 @@ body {
   margin: 1rem 0;
 }
 .accent { color: var(--fiuba-blue); }
+.hero h1 .accent { display: block; }
 .lead { font-size: 1.1rem; color: var(--muted); max-width: 52ch; margin: 0 0 2rem; }
 .hero-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem; }
 
@@ -429,6 +432,7 @@ textarea:focus {
 .message { padding: 0.65rem 0.8rem; border-radius: 8px; margin: 0 0 0.75rem; }
 .error { color: #9b1c1c; background: #fde8e8; }
 .success { color: #14532d; background: #dcfce7; }
+.success a { color: inherit; font-weight: 700; text-decoration: underline; }
 
 /* Cartel gris de abajo del formulario */
 .notice {
@@ -450,6 +454,27 @@ textarea:focus {
 }
 .notice p { margin: 0; }
 .notice strong { color: #37474f; }
+.mail-reminder { align-items: center; margin: 0 0 1.5rem; }
+
+.progress-card { margin-top: 1.5rem; }
+.progress-card h2 { margin: 0; font-size: 1.2rem; font-weight: 700; }
+.progress-card p { margin: 0.5rem 0 0; }
+.progress-card progress {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 0.65rem;
+  margin: 0.5rem 0;
+  border: none;
+  border-radius: 999px;
+  background: var(--fiuba-blue-soft);
+  overflow: hidden;
+}
+.progress-card progress::-webkit-progress-bar { background: var(--fiuba-blue-soft); }
+.progress-card progress::-webkit-progress-value { background: var(--fiuba-blue); }
+.progress-card progress::-moz-progress-bar { background: var(--fiuba-blue); }
+.progress-title { color: var(--fiuba-blue-dark); font-size: 1.25rem; font-weight: 700; }
+.progress-note { padding: 0.75rem 0.9rem; border-radius: 8px; background: var(--background); }
 
 footer {
   text-align: center;
@@ -695,6 +720,7 @@ footer {
 .status-running { background: var(--fiuba-blue); color: white; }
 .status-done { background: #dcfce7; color: #14532d; }
 .status-rejected { background: #fee2e2; color: #7f1d1d; }
+.status-cancelled { background: #eceff1; color: #455a64; }
 
 .request-section { border-top: 1px solid var(--line); }
 .request-section > summary {
@@ -848,11 +874,13 @@ footer {
 
 .request-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.8rem; margin-bottom: 0.9rem; }
 .request-actions small { color: var(--muted); font-size: 0.82rem; }
+.request-actions .button-small { width: auto; margin-top: 0; }
 .button-danger { background: #b91c1c; }
 .button-danger:hover { background: #991b1b; }
 .button-danger:disabled { background: #f1a7a7; }
-.reject-form { display: flex; flex-direction: column; gap: 0.4rem; margin-bottom: 0.9rem; }
-.reject-form label { font-weight: 600; font-size: 0.9rem; }
+.reason-form { display: flex; flex-direction: column; gap: 0.4rem; margin-bottom: 0.9rem; }
+.reason-form p { margin: 0; }
+.reason-form label { font-weight: 600; font-size: 0.9rem; }
 .rejection-reason { background: #fee2e2; color: #7f1d1d; border-radius: 8px; padding: 0.6rem 0.8rem; margin-bottom: 0.9rem; }
 
 /* G-code automático: se puede imprimir con este o reemplazarlo por el del operador */
@@ -919,6 +947,7 @@ footer {
 .email-kind-listo { background: #dcfce7; color: #14532d; }
 .email-kind-aprobada { background: #ede9fe; color: #4c1d95; }
 .email-kind-rechazada { background: #fee2e2; color: #7f1d1d; }
+.email-kind-cancelada { background: #eceff1; color: #455a64; }
 .email-headers {
   display: grid;
   grid-template-columns: max-content 1fr;

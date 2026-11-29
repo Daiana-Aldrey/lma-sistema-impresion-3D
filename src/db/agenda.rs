@@ -9,7 +9,9 @@ use sqlx::SqliteConnection;
 use super::Database;
 use super::database::Transaction;
 use super::file_store::FileStore;
-use crate::models::agenda::{AgendaEntry, EntryState, PieceCounts, RequestSummary, WaitingPiece};
+use crate::models::agenda::{
+    AgendaEntry, EntryState, PieceCounts, RequestPiece, RequestSummary, WaitingPiece,
+};
 use crate::models::lma::{Printer, PrinterStatus};
 use crate::models::print_file::{FileKey, Gcode};
 use crate::models::scheduler::TimeRange;
@@ -95,6 +97,8 @@ const WAITING_SELECT: &str = "SELECT p.print_request_id, p.piece_number, r.email
      FROM pieces p \
      JOIN print_requests r ON r.id = p.print_request_id \
      JOIN print_files f ON f.print_request_id = p.print_request_id AND f.file_number = p.file_number";
+
+type RequestSummaryRow = (String, String, String, String, Option<i64>, Option<String>);
 
 /// (solicitud, pieza, email, minutos estimados)
 type WaitingRow = (i64, i64, String, Option<f64>);
@@ -400,21 +404,23 @@ impl Transaction<'_> {
         &mut self,
         print_request_id: i64,
     ) -> Result<Option<RequestSummary>, ApplicationError> {
-        let row: Option<(String, String, String, String, Option<i64>)> = self.runtime.block_on(
+        let row: Option<RequestSummaryRow> = self.runtime.block_on(
             sqlx::query_as(
-                "SELECT status, name, email, created_at, approved_by_user_id FROM print_requests WHERE id = ?",
+                "SELECT status, name, email, created_at, approved_by_user_id, rejection_reason \
+                 FROM print_requests WHERE id = ?",
             )
             .bind(print_request_id)
             .fetch_optional(&mut *self.connection),
         )?;
         row.map(
-            |(status, name, email, created_at, approved_by_user_id)| -> Result<RequestSummary, ApplicationError> {
+            |(status, name, email, created_at, approved_by_user_id, rejection_reason)| -> Result<RequestSummary, ApplicationError> {
                 Ok(RequestSummary {
                     status: PrintRequestStatus::parse(&status)?,
                     name,
                     email,
                     created_at,
                     approved_by_user_id,
+                    rejection_reason,
                 })
             },
         )
@@ -449,6 +455,68 @@ impl Transaction<'_> {
             started,
             finished,
         })
+    }
+
+    pub(crate) fn request_pieces(
+        &mut self,
+        print_request_id: i64,
+    ) -> Result<Vec<RequestPiece>, ApplicationError> {
+        let rows: Vec<(i64, String, String, Option<String>)> = self.runtime.block_on(
+            sqlx::query_as(
+                "SELECT p.piece_number, f.file_name, p.status, p.cancellation_reason \
+                 FROM pieces p \
+                 JOIN print_files f ON f.print_request_id = p.print_request_id AND f.file_number = p.file_number \
+                 WHERE p.print_request_id = ? ORDER BY p.piece_number",
+            )
+            .bind(print_request_id)
+            .fetch_all(&mut *self.connection),
+        )?;
+        rows.into_iter()
+            .map(|(piece_number, file_name, status, cancellation_reason)| {
+                Ok(RequestPiece {
+                    piece_number,
+                    file_name,
+                    status: PieceStatus::parse(&status)?,
+                    cancellation_reason,
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) fn set_piece_cancelled(
+        &mut self,
+        print_request_id: i64,
+        piece_number: i64,
+        reason: &str,
+    ) -> Result<(), ApplicationError> {
+        self.runtime.block_on(
+            sqlx::query(
+                "UPDATE pieces SET status = 'cancelada', cancellation_reason = ? \
+                 WHERE print_request_id = ? AND piece_number = ?",
+            )
+            .bind(reason)
+            .bind(print_request_id)
+            .bind(piece_number)
+            .execute(&mut *self.connection),
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn close_active_entries(
+        &mut self,
+        print_request_id: i64,
+        result: &str,
+    ) -> Result<(), ApplicationError> {
+        self.runtime.block_on(
+            sqlx::query(
+                "UPDATE agenda_entries SET result = ? \
+                 WHERE print_request_id = ? AND result IS NULL",
+            )
+            .bind(result)
+            .bind(print_request_id)
+            .execute(&mut *self.connection),
+        )?;
+        Ok(())
     }
 
     pub fn set_request_status(

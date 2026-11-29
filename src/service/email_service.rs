@@ -13,7 +13,7 @@ use lettre::message::{Mailbox, header::ContentType};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{Message, SmtpTransport, Transport};
 
-use crate::config::{EmailConfig, LAB_EMAIL_FROM, SmtpTlsMode};
+use crate::config::{DEFAULT_PUBLIC_URL, EmailConfig, LAB_EMAIL_FROM, SmtpTlsMode};
 use crate::db::Database;
 use crate::models::agenda::{EmailSenderMode, NotificationRecord, PendingNotification};
 use crate::utils::error::ApplicationError;
@@ -26,6 +26,7 @@ const SMTP_TIMEOUT: Duration = Duration::from_secs(15);
 pub(crate) struct EmailNotifier {
     sender: Option<Sender<()>>,
     global_from: String,
+    public_url: String,
 }
 
 impl Default for EmailNotifier {
@@ -39,18 +40,24 @@ impl EmailNotifier {
         Self {
             sender: None,
             global_from: LAB_EMAIL_FROM.to_string(),
+            public_url: DEFAULT_PUBLIC_URL.to_string(),
         }
     }
 
-    pub(crate) fn with_global_from(global_from: impl Into<String>) -> Self {
+    fn without_worker(config: EmailConfig) -> Self {
         Self {
             sender: None,
-            global_from: global_from.into(),
+            global_from: config.from_address,
+            public_url: config.public_url,
         }
     }
 
     pub(crate) fn global_from(&self) -> &str {
         &self.global_from
+    }
+
+    pub(crate) fn public_url(&self) -> &str {
+        &self.public_url
     }
 
     pub(crate) fn wake(&self) {
@@ -70,7 +77,7 @@ pub(crate) fn start_worker(mut config: EmailConfig, database: Arc<Database>) -> 
             "Email worker disabled (SMTP_HOST not set; sender configured as {})",
             config.from_address
         ));
-        return EmailNotifier::with_global_from(config.from_address);
+        return EmailNotifier::without_worker(config);
     }
 
     if config.is_mock() {
@@ -88,7 +95,7 @@ pub(crate) fn start_worker(mut config: EmailConfig, database: Arc<Database>) -> 
             }
             Err(err) => {
                 log_error(&format!("Could not start mock SMTP server: {}", err));
-                return EmailNotifier::with_global_from(config.from_address);
+                return EmailNotifier::without_worker(config);
             }
         }
     }
@@ -97,7 +104,7 @@ pub(crate) fn start_worker(mut config: EmailConfig, database: Arc<Database>) -> 
         Ok(client) => client,
         Err(err) => {
             log_error(&format!("Could not configure SMTP client: {}", err));
-            return EmailNotifier::with_global_from(config.from_address);
+            return EmailNotifier::without_worker(config);
         }
     };
 
@@ -134,6 +141,7 @@ pub(crate) fn start_worker(mut config: EmailConfig, database: Arc<Database>) -> 
     EmailNotifier {
         sender: Some(sender),
         global_from: config.from_address,
+        public_url: config.public_url,
     }
 }
 
@@ -649,6 +657,7 @@ mod tests {
             smtp_password: None,
             from_address: LAB_EMAIL_FROM.to_string(),
             smtp_tls: SmtpTlsMode::StartTls,
+            public_url: DEFAULT_PUBLIC_URL.to_string(),
         };
         let notifier = start_worker(config, database);
         notifier.wake();
@@ -672,6 +681,7 @@ mod tests {
             smtp_password: None,
             from_address: LAB_EMAIL_FROM.to_string(),
             smtp_tls: SmtpTlsMode::None,
+            public_url: DEFAULT_PUBLIC_URL.to_string(),
         };
         let notifier = start_worker(config, Arc::clone(&database));
 
@@ -726,6 +736,7 @@ mod tests {
             smtp_password: None,
             from_address: "lma@fi.uba.ar".to_string(),
             smtp_tls: SmtpTlsMode::StartTls,
+            public_url: DEFAULT_PUBLIC_URL.to_string(),
         };
         let notifier = start_worker(config, Arc::clone(&database));
 

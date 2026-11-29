@@ -15,12 +15,13 @@ pub fn EntryDetailModal<FClose, FAction, FMove>(
 ) -> impl IntoView
 where
     FClose: Fn() + 'static + Copy,
-    FAction: Fn(i64, &'static str, String) + 'static + Copy,
+    FAction: Fn(i64, &'static str, String) + Send + 'static + Copy,
     FMove: Fn(i64, i64, String) + 'static + Copy,
 {
     let entry_id = entry.id;
     let state = entry.state();
     let notes = RwSignal::new(String::new());
+    let cancelling = RwSignal::new(false);
     let move_printer = RwSignal::new(entry.printer_id);
     let move_date = RwSignal::new(entry.date.iso());
     let move_time = RwSignal::new(entry.start_time_str());
@@ -66,16 +67,27 @@ where
             </button>
         }
     };
+    let cancel_button = move || {
+        view! {
+            <button
+                type="button"
+                on:click=move |_| cancelling.set(true)
+                class=format!("px-3.5 py-2 rounded-lg text-xs font-semibold transition {DANGER}")
+            >
+                "Cancelar pieza"
+            </button>
+        }
+    };
     const PRIMARY: &str = "bg-fiuba-blue hover:bg-fiuba-celeb text-white shadow-sm";
     const DANGER: &str = "bg-red-50 hover:bg-red-100 text-red-600 border border-red-200";
     let actions = match state {
         EntryState::Suggested => view! {
-            {button("Cancelar pieza", "cancel", DANGER, true)}
+            {cancel_button()}
             {button("Confirmar", "confirm", PRIMARY, entry.has_gcode())}
         }
         .into_any(),
         EntryState::Confirmed => view! {
-            {button("Cancelar pieza", "cancel", DANGER, true)}
+            {cancel_button()}
             {button("Iniciar impresión", "start", PRIMARY, true)}
         }
         .into_any(),
@@ -164,6 +176,50 @@ where
                         </div>
                     })}
 
+                    {move || cancelling.get().then(|| view! {
+                        <div
+                            class="space-y-2 p-4 rounded-xl bg-red-50 border border-red-200"
+                            role="alertdialog"
+                            aria-labelledby="cancel-piece-title"
+                        >
+                            <h4 id="cancel-piece-title" class="font-bold text-red-800">
+                                "¿Seguro que querés cancelar esta pieza?"
+                            </h4>
+                            <p class="text-xs text-red-800">
+                                "No se va a imprimir y, una vez cancelada, no se puede volver atrás. "
+                                <strong>"Cancelar no es reprogramar: "</strong>
+                                "si querés cambiar el horario o la impresora, usá \"Mover turno\"."
+                            </p>
+                            <label for="cancel-reason" class="block text-xs font-bold text-slate-600">
+                                "Motivo (se le envía al solicitante por mail)"
+                            </label>
+                            <textarea
+                                id="cancel-reason"
+                                rows="2"
+                                maxlength="500"
+                                class="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                                bind:value=notes
+                            ></textarea>
+                            <div class="flex justify-end gap-2">
+                                <button
+                                    type="button"
+                                    on:click=move |_| cancelling.set(false)
+                                    class="px-3.5 py-2 rounded-lg text-xs font-semibold transition bg-slate-200 hover:bg-slate-300 text-slate-700"
+                                >
+                                    "Volver"
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled=move || notes.with(|text| text.trim().is_empty())
+                                    on:click=move |_| on_action(entry_id, "cancel", notes.get_untracked())
+                                    class="px-3.5 py-2 rounded-lg text-xs font-semibold transition bg-red-700 hover:bg-red-800 text-white disabled:opacity-40 disabled:cursor-not-allowed"
+                                >
+                                    "Confirmar cancelación"
+                                </button>
+                            </div>
+                        </div>
+                    })}
+
                     {movable.then(|| view! {
                         <div class="space-y-1">
                             <label class="block text-xs font-bold text-slate-600 uppercase">"Mover turno"</label>
@@ -210,7 +266,7 @@ where
                     >
                         "Cerrar"
                     </button>
-                    <div class="flex items-center gap-2">{actions}</div>
+                    <div class="flex items-center gap-2" class:hidden=move || cancelling.get()>{actions}</div>
                 </div>
             </div>
         </div>

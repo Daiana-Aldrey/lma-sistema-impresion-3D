@@ -18,6 +18,7 @@ services:
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       SMTP_FROM: ${SMTP_FROM:-lma@fi.uba.ar}
       SMTP_TLS: ${SMTP_TLS:-starttls}
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
       TZ: America/Argentina/Buenos_Aires
     ports:
       - "${APP_PORT:-8080}:8080"

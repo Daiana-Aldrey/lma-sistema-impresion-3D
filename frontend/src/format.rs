@@ -41,6 +41,26 @@ pub fn utc_to_utc_minus_3(timestamp: &str) -> String {
     )
 }
 
+pub fn local_date(timestamp: &str) -> String {
+    let local = utc_to_utc_minus_3(timestamp);
+    match local.get(..10).and_then(CalendarDate::parse) {
+        Some(date) => format!("{:02}/{:02}/{}", date.day, date.month, date.year),
+        None => local,
+    }
+}
+
+pub fn request_status_label(status: &str) -> (&'static str, &'static str) {
+    match status {
+        "pendiente" => ("Pendiente de aprobación", "status-pending"),
+        "aprobada" => ("Aprobada", "status-approved"),
+        "en_ejecucion" => ("En ejecución", "status-running"),
+        "finalizada" => ("Finalizada · lista para retirar", "status-done"),
+        "rechazada" => ("Rechazada", "status-rejected"),
+        "cancelada" => ("Cancelada", "status-cancelled"),
+        _ => ("Estado desconocido", "status-pending"),
+    }
+}
+
 pub fn megabytes(size_bytes: i64) -> String {
     format!("{:.1} MB", size_bytes as f64 / BYTES_PER_MB)
 }
@@ -175,6 +195,13 @@ mod tests {
         assert_eq!(period_label("2026-W47"), "Semana 47 de 2026");
         assert_eq!(period_label("2026-11"), "11/2026");
         assert_eq!(period_label("2026"), "2026");
+    }
+
+    #[test]
+    fn test_local_date_uses_argentina_day() {
+        assert_eq!(local_date("2026-11-24 15:00:00"), "24/11/2026");
+        assert_eq!(local_date("2026-12-01 02:00:00"), "30/11/2026");
+        assert_eq!(local_date("sin fecha"), "sin fecha");
     }
 
     #[test]

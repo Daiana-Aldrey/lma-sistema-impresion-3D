@@ -126,12 +126,13 @@ pub(super) fn SearchBox(
     }
 }
 
-const STATUS_FILTERS: [(&str, &str); 5] = [
+const STATUS_FILTERS: [(&str, &str); 6] = [
     ("pendiente", "Pendientes"),
     ("aprobada", "Aprobadas"),
     ("en_ejecucion", "En ejecución"),
     ("finalizada", "Finalizadas"),
     ("rechazada", "Rechazadas"),
+    ("cancelada", "Canceladas"),
 ];
 
 #[derive(Clone, Copy)]
@@ -292,14 +293,145 @@ fn request_key(request: &PrintRequest) -> String {
     )
 }
 
-fn request_status_label(status: &str) -> (&'static str, &'static str) {
-    match status {
-        "pendiente" => ("Pendiente de aprobación", "status-pending"),
-        "aprobada" => ("Aprobada", "status-approved"),
-        "en_ejecucion" => ("En ejecución", "status-running"),
-        "finalizada" => ("Finalizada · lista para retirar", "status-done"),
-        "rechazada" => ("Rechazada", "status-rejected"),
-        _ => ("Estado desconocido", "status-pending"),
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum CloseAction {
+    Reject,
+    Cancel { has_printed_pieces: bool },
+}
+
+impl CloseAction {
+    fn for_request(request: &PrintRequest) -> Option<Self> {
+        match request.status.as_str() {
+            "pendiente" => Some(Self::Reject),
+            "aprobada" | "en_ejecucion" => Some(Self::Cancel {
+                has_printed_pieces: request
+                    .pieces
+                    .iter()
+                    .any(|piece| piece.status == "finalizada"),
+            }),
+            _ => None,
+        }
+    }
+
+    fn api_action(self) -> &'static str {
+        match self {
+            Self::Reject => "reject",
+            Self::Cancel { .. } => "cancel",
+        }
+    }
+
+    fn button_label(self) -> &'static str {
+        match self {
+            Self::Reject => "Rechazar",
+            Self::Cancel { .. } => "Cancelar solicitud",
+        }
+    }
+
+    fn reason_label(self) -> &'static str {
+        match self {
+            Self::Reject => "Motivo del rechazo (se le envía al solicitante por mail)",
+            Self::Cancel { .. } => "Motivo de la cancelación (se le envía al solicitante por mail)",
+        }
+    }
+
+    fn confirm_label(self) -> &'static str {
+        match self {
+            Self::Reject => "Confirmar rechazo",
+            Self::Cancel { .. } => "Confirmar cancelación",
+        }
+    }
+
+    fn error_label(self) -> &'static str {
+        match self {
+            Self::Reject => "No se pudo rechazar",
+            Self::Cancel { .. } => "No se pudo cancelar",
+        }
+    }
+
+    fn warning(self) -> Option<&'static str> {
+        match self {
+            Self::Reject => None,
+            Self::Cancel {
+                has_printed_pieces: false,
+            } => Some(
+                "Se van a cancelar todas sus piezas. No se van a imprimir y no se puede volver atrás.",
+            ),
+            Self::Cancel {
+                has_printed_pieces: true,
+            } => Some(
+                "Se van a cancelar las piezas que todavía no se imprimieron y no se puede volver \
+                 atrás. Las piezas ya impresas van a quedar listas para retirar.",
+            ),
+        }
+    }
+}
+
+#[component]
+fn CloseRequest(
+    request_id: i64,
+    action: CloseAction,
+    working: RwSignal<bool>,
+    error: RwSignal<Option<String>>,
+    on_change: Callback<()>,
+    children: Children,
+) -> impl IntoView {
+    let asking_reason = RwSignal::new(false);
+    let reason = RwSignal::new(String::new());
+    let reason_id = format!("close-reason-{}", request_id);
+    let on_confirm = move |_| {
+        working.set(true);
+        error.set(None);
+        spawn_local(async move {
+            match api::close_request(request_id, action.api_action(), &reason.get_untracked()).await
+            {
+                Ok(()) => on_change.run(()),
+                Err(message) => error.set(Some(format!("{}: {}", action.error_label(), message))),
+            }
+            working.set(false);
+        });
+    };
+
+    view! {
+        <div class="request-actions">
+            {children()}
+            <button
+                class="button button-danger"
+                class:button-small=action != CloseAction::Reject
+                type="button"
+                disabled=move || working.get() || asking_reason.get()
+                on:click=move |_| asking_reason.set(true)
+            >
+                {action.button_label()}
+            </button>
+            {(action == CloseAction::Reject).then(|| view! {
+                <small>"Al aprobarla, sus piezas aparecen como sugerencias en la agenda."</small>
+            })}
+        </div>
+        {move || asking_reason.get().then(|| view! {
+            <div class="reason-form">
+                {action.warning().map(|warning| view! {
+                    <p class="message error" role="alert">
+                        <strong>"¿Seguro que querés cancelar esta solicitud? "</strong>
+                        {warning}
+                    </p>
+                })}
+                <label for=reason_id.clone()>{action.reason_label()}</label>
+                <textarea id=reason_id.clone() rows="3" maxlength="500" bind:value=reason></textarea>
+                <div class="request-actions">
+                    <button
+                        class="button button-danger"
+                        type="button"
+                        disabled=move || working.get() || reason.with(|text| text.trim().is_empty())
+                        on:click=on_confirm
+                    >
+                        {move || if working.get() { "Enviando..." } else { action.confirm_label() }}
+                    </button>
+                    <button type="button" class="link-button" on:click=move |_| asking_reason.set(false)>
+                        "Volver"
+                    </button>
+                </div>
+            </div>
+        })}
     }
 }
 
@@ -309,7 +441,7 @@ fn RequestCard(request: PrintRequest, on_change: Callback<()>) -> impl IntoView 
     let error = RwSignal::new(None::<String>);
     let working = RwSignal::new(false);
     let request_id = request.id;
-    let (status_label, status_class) = request_status_label(&request.status);
+    let (status_label, status_class) = format::request_status_label(&request.status);
     let estimate = request
         .estimated_minutes()
         .filter(|minutes| *minutes > 0)
@@ -332,20 +464,7 @@ fn RequestCard(request: PrintRequest, on_change: Callback<()>) -> impl IntoView 
         });
     };
 
-    let rejecting = RwSignal::new(false);
-    let reason = RwSignal::new(String::new());
-    let reason_id = format!("reject-reason-{}", request_id);
-    let on_reject = move |_| {
-        working.set(true);
-        error.set(None);
-        spawn_local(async move {
-            match api::reject_request(request_id, &reason.get_untracked()).await {
-                Ok(()) => on_change.run(()),
-                Err(message) => error.set(Some(format!("No se pudo rechazar: {}", message))),
-            }
-            working.set(false);
-        });
-    };
+    let close_action = CloseAction::for_request(&request);
 
     let files = if request.files.is_empty() {
         view! { <div class="file-status file-none">"Sin modelos 3D"</div> }.into_any()
@@ -418,40 +537,20 @@ fn RequestCard(request: PrintRequest, on_change: Callback<()>) -> impl IntoView 
                 {estimate}
             </div>
             <p class="request-description">{request.description}</p>
-            {(request.status == "pendiente").then(|| view! {
-                <div class="request-actions">
-                    <button class="button" type="button" disabled=move || working.get() on:click=on_approve>
-                        {move || if working.get() { "Aprobando..." } else { "Aprobar solicitud" }}
-                    </button>
-                    <button
-                        class="button button-danger"
-                        type="button"
-                        disabled=move || working.get() || rejecting.get()
-                        on:click=move |_| rejecting.set(true)
-                    >
-                        "Rechazar"
-                    </button>
-                    <small>"Al aprobarla, sus piezas aparecen como sugerencias en la agenda."</small>
-                </div>
-                {move || rejecting.get().then(|| view! {
-                    <div class="reject-form">
-                        <label for=reason_id.clone()>"Motivo del rechazo (se le envía al solicitante por mail)"</label>
-                        <textarea id=reason_id.clone() rows="3" maxlength="500" bind:value=reason></textarea>
-                        <div class="request-actions">
-                            <button
-                                class="button button-danger"
-                                type="button"
-                                disabled=move || working.get() || reason.with(|text| text.trim().is_empty())
-                                on:click=on_reject
-                            >
-                                {move || if working.get() { "Rechazando..." } else { "Confirmar rechazo" }}
-                            </button>
-                            <button type="button" class="link-button" on:click=move |_| rejecting.set(false)>
-                                "Cancelar"
-                            </button>
-                        </div>
-                    </div>
-                })}
+            {close_action.map(|action| view! {
+                <CloseRequest
+                    request_id=request_id
+                    action=action
+                    working=working
+                    error=error
+                    on_change=on_change
+                >
+                    {(action == CloseAction::Reject).then(|| view! {
+                        <button class="button" type="button" disabled=move || working.get() on:click=on_approve>
+                            {move || if working.get() { "Aprobando..." } else { "Aprobar solicitud" }}
+                        </button>
+                    })}
+                </CloseRequest>
             })}
             {request.rejection_reason.map(|reason| view! {
                 <p class="rejection-reason"><strong>"Motivo del rechazo: "</strong>{reason}</p>
@@ -740,6 +839,33 @@ pub(super) mod tests {
             parameters: api::PrintParams::default(),
             updated: api::PrintParams::default(),
         }
+    }
+
+    #[test]
+    fn test_close_action_depends_on_the_request() {
+        let mut request = request_with_status(1, None);
+        let mut action = |status: &str| {
+            request.status = status.to_string();
+            CloseAction::for_request(&request)
+        };
+        let cancel = Some(CloseAction::Cancel {
+            has_printed_pieces: false,
+        });
+        assert_eq!(action("pendiente"), Some(CloseAction::Reject));
+        assert_eq!(action("aprobada"), cancel);
+        assert_eq!(action("en_ejecucion"), cancel);
+        for closed in ["finalizada", "rechazada", "cancelada"] {
+            assert_eq!(action(closed), None);
+        }
+
+        request.status = "en_ejecucion".to_string();
+        request.pieces = vec![Piece {
+            code: "LMA-2026-10-00001-01".to_string(),
+            file_number: 1,
+            status: "finalizada".to_string(),
+        }];
+        let action = CloseAction::for_request(&request).unwrap();
+        assert!(action.warning().unwrap().contains("listas para retirar"));
     }
 
     #[test]

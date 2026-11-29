@@ -322,3 +322,156 @@ Todas estas pruebas de red las hice contra el servidor real, con una base y una 
 - **CPU con clientes lentos:** lo arregla Gonza. Después hay que revisar las secciones 2.2 y 5.8 de `ARQUITECTURA_Y_DECISIONES.md`.
 - **Conexiones inactivas:** con 140 conexiones abiertas sin mandar nada, `/health` tardó 44,5 s, porque ocupan la cola hasta que vencen. Lo medí antes de los arreglos, que no cambian ese límite.
 - **Para revisar:** son dos cosas que vi en el código y no probé. `try_read` no limita cuánto acumula en memoria mientras siguen llegando datos. Y si llegan dos pedidos juntos por la misma conexión, el segundo puede quedar esperando.
+
+---
+
+## 5. Cancelación de piezas y solicitudes
+
+### Por qué
+
+El laboratorio pide poder cancelar trabajos y avisarle al solicitante (puntos 9, 12 y 13 del documento del proyecto). Rechazar no alcanza, porque solo se puede con una solicitud pendiente. Ya se podía cancelar una pieza desde la agenda, pero:
+
+- no pedía confirmación ni un motivo, y no se puede deshacer;
+- no se le avisaba al solicitante, y el mail final decía "ya imprimimos todas las piezas" aunque se hubiera cancelado alguna;
+- si se cancelaban todas, la solicitud quedaba como aprobada o en ejecución.
+
+### Cómo quedó
+
+**Cancelar una pieza (agenda).** Muestra un cartel que avisa que no se puede volver atrás y que cancelar no es reprogramar: para cambiar el horario o la impresora está "Mover turno". El motivo es obligatorio.
+
+**Cancelar una solicitud (pestaña Solicitudes).** El botón aparece si está aprobada o en ejecución. Pide confirmación y un motivo, y cancela juntas todas las piezas que no empezaron, tengan turno o no.
+
+- Si ya hay piezas impresas, se conservan y la solicitud pasa a lista para retirar.
+- Si hay una pieza imprimiéndose, primero hay que marcarla como finalizada o fallida.
+- Las piezas que ya estaban canceladas conservan su motivo. Las que se cancelaron antes de este cambio no tienen, así que quedan con el de la solicitud.
+
+**Mails:**
+
+| Mail | Qué dice de las cancelaciones |
+|---|---|
+| Inicio de impresión | las piezas canceladas hasta ese momento, con su motivo |
+| Pedido listo | cuántas se imprimieron y cuáles se cancelaron, con su motivo |
+| Trabajo cancelado (nuevo) | se manda si se cancelaron todas, con el motivo de cada pieza |
+
+Las piezas con el mismo motivo van juntas. El mail de trabajo cancelado y el de pedido listo nunca se mandan para la misma solicitud. El de inicio se manda una sola vez: si una pieza se cancela después, aparece en el mail final.
+
+**Estadísticas.** Hay un dato nuevo, "Solicitudes canceladas", que cuenta las que se cancelaron por completo; también cuentan como aprobadas. El que ya estaba ahora se llama "Piezas canceladas" e incluye las de las solicitudes rechazadas.
+
+### Qué cambió en el código
+
+- **`0016_cancel_requests.sql`:** agrega el estado y el mail "cancelada", y la columna `pieces.cancellation_reason`. Conserva los datos que ya había.
+- **`service/agenda_operations.rs`:** `cancel_request` es nueva y `cancel_entry` ahora recibe el motivo. Las dos usan `refresh_request_status`, que ya decidía el estado y el mail. El motivo se valida con `required_reason`, que también usa el rechazo. El servicio decide qué piezas se cancelan y con qué motivo; la base solo lee las piezas (`request_pieces`) y guarda los cambios (`set_piece_cancelled` y `close_active_entries`).
+- **API:** `POST /print-requests/{id}/cancel`, solo para el personal. La ruta para cancelar una pieza es la misma y toma el motivo de `notes`, que el front ya mandaba.
+- **Front:** rechazar y cancelar una solicitud usan el mismo formulario (`CloseRequest`).
+
+### Decisiones
+
+**El motivo se guarda en la pieza.** Una pieza puede no tener turno, por ejemplo si no hay impresoras disponibles. Si el motivo se guardara en el turno, en ese caso se perdería.
+
+**No se puede deshacer.** Cancelar es descartar la pieza. Para cambiar el turno se puede mover, y si una impresión falla, la agenda ya sugiere otro.
+
+**La agenda sigue sin mostrar las canceladas,** porque otro turno puede ocupar ese horario y se complicaría la vista. Se ven tachadas en la solicitud.
+
+### Un error que encontré
+
+Cada 30 segundos, la agenda actualiza las impresoras y volvía a crear la ventana del turno, así que se borraba lo que el operador estaba escribiendo. También pasaba con las notas de una impresión. Ahora la ventana lee las impresoras con `get_untracked()` y la actualización no la vuelve a crear.
+
+### Estado
+
+| Verificación | Resultado |
+|---|---|
+| Backend: build con `-Dwarnings`, clippy y fmt | sin avisos |
+| Backend: `cargo test` | 304 pasan, 0 fallan, 7 ignorados |
+| Front: 50 tests, clippy y check para wasm | sin errores ni avisos |
+| Migración desde la versión 15 con datos | conserva solicitudes, piezas y mails |
+
+También lo probé en Chrome con el servidor real y una base temporal: cancelar una pieza, cancelar una solicitud con y sin piezas impresas, aprobar, rechazar y el error con una pieza imprimiéndose. El motivo sigue escrito después de la actualización de la agenda. Revisé el texto de los mails en la base, pero no los mandé.
+
+### Lo que no hice
+
+- No se guarda qué operador canceló. Los puntos 14 y 19 piden registrar quién hace cada cambio: conviene resolverlo aparte para todas las acciones.
+- Si una solicitud aprobada no tiene ninguna pieza (por ejemplo, porque todos sus archivos son inválidos) y se cancela, el mail sale sin el motivo, porque se guarda en las piezas.
+
+---
+
+## 6. Consulta del estado de una solicitud
+
+### Por qué
+
+El laboratorio pide que el solicitante pueda consultar el estado de su solicitud (punto 11) y ver solo las suyas (punto 19). Hasta ahora se enteraba solo por mail.
+
+### Cómo quedó
+
+La página nueva, "Consultar estado de mi solicitud" (`#estado`), pide el número de ticket y el email. Se entra desde el inicio, desde el mensaje que aparece al enviar una solicitud y desde el link del mail de solicitud recibida. Un cartel recuerda que las novedades también llegan por mail.
+
+| Estado | Qué muestra |
+|---|---|
+| Pendiente | que el laboratorio la está evaluando y que va a llegar un mail |
+| Aprobada | que próximamente va a comenzar a imprimirse |
+| En ejecución | "¡Ya se está imprimiendo!", las piezas impresas, la fecha estimada y las piezas canceladas con su motivo |
+| Finalizada | dónde retirarla y las piezas canceladas con su motivo |
+| Rechazada | el motivo |
+| Cancelada | las piezas canceladas con su motivo |
+
+### Decisiones
+
+**Ticket y email.** Los tickets son correlativos, así que el número solo no alcanza. El ticket tiene que coincidir completo; no importan las mayúsculas ni los espacios al principio o al final. Si el ticket no existe o el email no coincide, la respuesta es la misma, para no revelar qué tickets existen. No es tan seguro como una contraseña: quien conozca el email de otra persona puede probar tickets, y no hay un límite de intentos. Por eso se muestran pocos datos. El nombre de un archivo solo aparece si su pieza se canceló.
+
+**Es un `POST`,** para que el email no quede en la URL ni en el historial.
+
+**Las canceladas se ven desde que empieza la impresión,** igual que en los mails. No cuentan en el total de piezas.
+
+**La fecha estimada** se muestra solo en ejecución. Usa el mismo cálculo que el mail de inicio, pero con la agenda actual, así que puede ser distinta. Si ya pasó, no se muestra.
+
+**El link del mail** usa la variable `PUBLIC_URL`. Por defecto es `http://localhost:8080`, que solo funciona en la misma computadora: **en el laboratorio hay que configurarla** con la dirección real.
+
+### Qué cambió en el código
+
+- **`print_requests_service::request_progress`:** valida el ticket y el email, y arma la respuesta con las funciones que ya usaban los mails (`cancelled_pieces_text` y el cálculo de la fecha, que separé de `ready_estimate` en `ready_date`).
+- **API:** `POST /print-requests/status`, pública. Tiene su propio JSON, porque el del panel incluye datos personales.
+- **`PUBLIC_URL`:** se lee en `EmailConfig` y llega al servicio con `EmailNotifier`. `with_global_from` pasó a ser `without_worker`, que recibe la configuración completa.
+- **Front:** `pages/request_status.rs` es la página nueva. `request_status_label` pasó a `format.rs` para usarla también en el panel.
+
+### Estado
+
+| Verificación | Resultado |
+|---|---|
+| Backend: build con `-Dwarnings`, clippy y fmt | sin avisos |
+| Backend: `cargo test` | 308 pasan, 0 fallan, 7 ignorados |
+| Front: 52 tests, clippy, fmt y check para wasm | sin errores ni avisos |
+
+También probé en Chrome los seis estados, un email incorrecto, el botón del inicio y el tamaño de celular, con el servidor real y una base temporal. Revisé el mail con el link en la base, pero no lo mandé. No probé en Chrome el mensaje que aparece al enviar una solicitud.
+
+### Pendiente
+
+**La página depende de internet para abrir.** `index.html` carga Tailwind y Font Awesome desde otros servidores. Con la descarga de Tailwind interrumpida, la página tardó entre 33 y 35 s en abrir, también con la versión del servidor de `65c105a`. Si el laboratorio se queda sin internet, también pueden faltar estilos e íconos. Se resolvería sirviendo esos archivos desde nuestro servidor. En una prueba tampoco cargó el logo, que sí sale de nuestro servidor; no volvió a pasar y no encontré la causa.
+
+---
+
+## 7. Error `database is locked` al guardar
+
+### Qué pasaba
+
+Al cargar datos de prueba, algunas operaciones dieron error 500 con `database is locked`. Puede pasar con una sola persona usando el sistema, porque el servidor también escribe en la base cuando marca los mails como enviados. Ya pasaba antes del servidor nuevo: la versión `171efd7` también falla.
+
+Muchas transacciones primero leen y después escriben. Si otra conexión escribe en el medio, SQLite puede rechazar el cambio en el momento, sin esperar los 5 segundos de `BUSY_TIMEOUT`.
+
+### Cómo quedó
+
+Las transacciones empiezan con `BEGIN IMMEDIATE`, o sea que piden permiso para escribir desde el principio y, si hay otra escribiendo, esperan su turno. Son 7 lugares, en `database.rs`, `print_requests.rs` y `users.rs` (dos son funciones que solo usan los tests). No cambia ninguna regla de negocio.
+
+Lo medí con solicitudes completas (crear, subir el archivo y confirmar) y sin pausas, en un servidor temporal:
+
+| Personas a la vez | Solicitudes completas antes | Ahora |
+|---|---|---|
+| 1 | 15 de 20 | 20 de 20 |
+| 5 | 5 de 30 | 30 de 30 |
+| 20 | 6 de 40 | 40 de 40 |
+
+### La contra
+
+Las transacciones se hacen de a una, también la de la consulta de estado, aunque solo lee. Con 20 personas a la vez, la respuesta más lenta tardó entre 0,7 y 0,8 s (antes 0,4 s, pero con errores). Si una espera más de 5 segundos, todavía puede fallar.
+
+### Estado
+
+El test nuevo es `test_concurrent_writes_wait_for_their_turn`: 8 hilos crean archivos y cambian estados a la vez. Sin el arreglo falló 3 de 3 veces; con él pasó 8 de 8. En total pasan 309 tests del backend y hay 7 ignorados. El build con `-Dwarnings`, clippy y fmt no dan avisos.

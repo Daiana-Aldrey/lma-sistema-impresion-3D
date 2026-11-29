@@ -10,7 +10,9 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use api::StaffUser;
-use pages::{GuidePage, Home, Page, RequestPage, STAFF_HASH, StaffPage, current_page};
+use pages::{
+    GuidePage, Home, Page, RequestPage, RequestStatusPage, STAFF_HASH, StaffPage, current_page,
+};
 
 const MAPS_URL: &str = "https://www.google.com/maps/search/?api=1&query=Facultad+de+Ingenier%C3%ADa+UBA+Av.+Paseo+Col%C3%B3n+850+Buenos+Aires";
 
@@ -70,6 +72,7 @@ fn App() -> impl IntoView {
             }
             .into_any(),
             Page::Guide => view! { <GuidePage /> }.into_any(),
+            Page::Status => view! { <RequestStatusPage /> }.into_any(),
         }}
         {move || transfer_notice.get().map(|msg| view! {
             <div class="toast-notice" role="status">

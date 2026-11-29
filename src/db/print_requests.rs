@@ -252,7 +252,7 @@ impl Database {
         bytes: &[u8],
     ) -> Result<StlFile, ApplicationError> {
         self.runtime.block_on(async {
-            let mut transaction = self.pool.begin().await?;
+            let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
             let (file_number,): (i64,) = sqlx::query_as(
                 "SELECT COALESCE(MAX(file_number), 0) + 1 FROM print_files WHERE print_request_id = ?",
             )
@@ -387,7 +387,7 @@ impl Database {
         copies: u32,
     ) -> Result<(i64, FileKey), ApplicationError> {
         self.runtime.block_on(async {
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
 
             let next: Option<(i64,)> = sqlx::query_as(
                 "SELECT COALESCE((SELECT MAX(file_number) FROM print_files WHERE print_request_id = ?1), 0) + 1 \
@@ -558,7 +558,7 @@ impl Database {
         files: &[NewPrintFile],
     ) -> Result<PrintRequestDetail, ApplicationError> {
         let (request_row, file_rows, piece_rows) = self.runtime.block_on(async {
-            let mut transaction = self.pool.begin().await?;
+            let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
 
             let insert_request = format!(
                 "INSERT INTO print_requests ({INSERT_COLUMNS}) VALUES ({INSERT_PLACEHOLDERS}) \
@@ -1226,6 +1226,9 @@ mod tests {
             database.notification_kinds(created.id).unwrap(),
             vec!["recibida"]
         );
+        let body = &database.list_notifications().unwrap()[0].body;
+        assert!(body.contains(&format!("el número de ticket {}", created.ticket())));
+        assert!(body.ends_with(":\nhttp://localhost:8080/#estado"), "{body}");
         assert!(matches!(
             print_requests_service::confirm_received(&database, &notifier, 999),
             Err(ApplicationError::NotFound(_))

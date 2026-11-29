@@ -170,6 +170,7 @@ fn parse_session_hours(value: Option<String>) -> i64 {
 }
 
 const DEFAULT_SMTP_PORT: u16 = 587;
+pub(crate) const DEFAULT_PUBLIC_URL: &str = "http://localhost:8080";
 /// Correo único obligatorio del laboratorio para el modo global y los avisos de recepción.
 pub(crate) const LAB_EMAIL_FROM: &str = "lma@fi.uba.ar";
 
@@ -191,6 +192,7 @@ pub(crate) struct EmailConfig {
     pub(crate) smtp_password: Option<String>,
     pub(crate) from_address: String,
     pub(crate) smtp_tls: SmtpTlsMode,
+    pub(crate) public_url: String,
 }
 
 impl EmailConfig {
@@ -210,6 +212,10 @@ impl EmailConfig {
         let smtp_password = optional_value(get("SMTP_PASSWORD"));
         let from_address = LAB_EMAIL_FROM.to_string();
         let smtp_tls = parse_smtp_tls(get("SMTP_TLS"));
+        let public_url = optional_value(get("PUBLIC_URL"))
+            .unwrap_or_else(|| DEFAULT_PUBLIC_URL.to_string())
+            .trim_end_matches('/')
+            .to_string();
 
         EmailConfig {
             smtp_host,
@@ -218,6 +224,7 @@ impl EmailConfig {
             smtp_password,
             from_address,
             smtp_tls,
+            public_url,
         }
     }
 
@@ -291,6 +298,17 @@ mod tests {
         assert_eq!(config.from_address, "lma@fi.uba.ar");
         assert_eq!(config.smtp_port, 587);
         assert_eq!(config.smtp_tls, SmtpTlsMode::StartTls);
+        assert_eq!(config.public_url, DEFAULT_PUBLIC_URL);
+    }
+
+    #[test]
+    fn test_public_url_has_no_trailing_slash() {
+        let public_url = |value: &str| {
+            EmailConfig::from_lookup(|name| (name == "PUBLIC_URL").then(|| value.to_string()))
+                .public_url
+        };
+        assert_eq!(public_url(" https://lma.example/ "), "https://lma.example");
+        assert_eq!(public_url("  "), DEFAULT_PUBLIC_URL);
     }
 
     #[test]

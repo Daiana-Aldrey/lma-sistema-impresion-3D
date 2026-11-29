@@ -3,7 +3,8 @@ use std::sync::mpsc::Sender;
 use crate::db::Database;
 use crate::models::print_file::{FileKey, StlFile};
 use crate::models::print_request::{
-    NewPrintRequest, Piece, PrintParameters, PrintRequest, PrintRequestDetail, UpdatedParameters,
+    NewPrintRequest, Piece, PrintParameters, PrintRequest, PrintRequestDetail, RequestProgress,
+    UpdatedParameters,
 };
 use crate::server::http::{Request, json_response, parse_form};
 use crate::server::multipart::parse_multipart;
@@ -195,16 +196,66 @@ pub(super) fn reject_print_request(
     email_notifier: &EmailNotifier,
 ) -> Result<String, ApplicationError> {
     let id = request_id_from_path(&request.path, "/reject")?;
-    let form = parse_form(std::str::from_utf8(&request.body).unwrap_or(""));
-    let reason = form.get("reason").map(String::as_str).unwrap_or("");
     agenda_service::reject_request(
         database,
         id,
-        reason,
+        &reason_field(request),
         Some(rejected_by_user_id),
         email_notifier,
     )?;
     Ok(json_response(200, "{\"message\":\"Solicitud rechazada\"}"))
+}
+
+pub(super) fn cancel_print_request(
+    request: &Request,
+    database: &Database,
+    email_notifier: &EmailNotifier,
+) -> Result<String, ApplicationError> {
+    let id = request_id_from_path(&request.path, "/cancel")?;
+    agenda_service::cancel_request(database, id, &reason_field(request), email_notifier)?;
+    Ok(json_response(200, "{\"message\":\"Solicitud cancelada\"}"))
+}
+
+fn reason_field(request: &Request) -> String {
+    parse_form(std::str::from_utf8(&request.body).unwrap_or(""))
+        .remove("reason")
+        .unwrap_or_default()
+}
+
+/// El ticket y el email van en el cuerpo y no en la URL, para que el email no quede en el
+/// historial.
+pub(super) fn get_request_progress(
+    request: &Request,
+    database: &Database,
+) -> Result<String, ApplicationError> {
+    let form = parse_form(std::str::from_utf8(&request.body).unwrap_or(""));
+    let field = |name: &str| form.get(name).map_or("", String::as_str);
+    let progress = print_requests_service::request_progress(
+        database,
+        field("ticket"),
+        field("email"),
+        agenda_service::lab_now().date_naive(),
+    )?;
+    Ok(json_response(200, &request_progress_to_json(&progress)))
+}
+
+fn request_progress_to_json(progress: &RequestProgress) -> String {
+    format!(
+        "{{\"ticket\":\"{}\",\"created_at\":\"{}\",\"status\":\"{}\",\"rejection_reason\":{},\
+         \"printed\":{},\"pieces\":{},\"ready_date\":{},\"cancelled_text\":\"{}\"}}",
+        json_escape(&progress.ticket),
+        json_escape(&progress.created_at),
+        progress.status.as_str(),
+        json_opt_string(&progress.rejection_reason),
+        progress.printed,
+        progress.pieces,
+        json_opt_string(
+            &progress
+                .ready_date
+                .map(|date| date.format("%d/%m").to_string())
+        ),
+        json_escape(progress.cancelled_text.trim_end()),
+    )
 }
 
 /// El solicitante avisa que terminó de subir sus archivos: se le manda el mail de recibida.
@@ -627,5 +678,56 @@ mod tests {
         let json = stl_file_to_json(&file);
         assert!(json.contains("\"slicing_error\":\"falló\""));
         assert!(json.ends_with("\"estimated_minutes\":84}"));
+    }
+
+    #[test]
+    fn test_operator_cancels_an_approved_request() {
+        let database = test_database();
+        let id = seed_request_with_stl(&database);
+        let token = session_for(&database, Role::Operador, "jperez");
+        let path = format!("/api/v1/print-requests/{id}/cancel");
+        let cancel = |body: &str| send(&database, "POST", &path, Some(&token), body);
+
+        assert_eq!(status(&cancel("reason=Error")), 409);
+        crate::service::agenda_operations::approve(&database, id, None).unwrap();
+        assert_eq!(status(&cancel("reason=+")), 400);
+        assert_eq!(status(&cancel("reason=Pedido+duplicado")), 200);
+
+        let list = get(&database, "/api/v1/print-requests", &token);
+        assert!(body_text(&list).contains("\"status\":\"cancelada\""));
+        assert_eq!(status(&cancel("reason=otra+vez")), 409);
+    }
+
+    #[test]
+    fn test_request_progress_is_public_and_hides_personal_data() {
+        let database = test_database();
+        let id = seed_request_with_stl(&database);
+        let request = database.list_print_requests().unwrap().remove(0);
+        let ask = |ticket: &str, email: &str| {
+            let body = format!("ticket={ticket}&email={email}");
+            send(
+                &database,
+                "POST",
+                "/api/v1/print-requests/status",
+                None,
+                &body,
+            )
+        };
+
+        let found = ask(&request.ticket(), &request.email);
+        assert_eq!(status(&found), 200);
+        let text = body_text(&found);
+        assert!(text.contains("\"status\":\"pendiente\""), "{text}");
+        for private in ["name", "email", "description", "files"] {
+            assert!(!text.contains(&format!("\"{private}\"")), "{text}");
+        }
+        assert!(!text.contains(&request.email), "{text}");
+
+        let wrong_email = ask(&request.ticket(), "otra@fi.uba.ar");
+        assert_eq!(status(&wrong_email), 404);
+        let missing = format!("LMA-2026-11-{:05}", id + 1);
+        for ticket in [missing.as_str(), "LMA-1999-01-00001", "1", "hola", ""] {
+            assert_eq!(ask(ticket, &request.email), wrong_email, "{ticket}");
+        }
     }
 }

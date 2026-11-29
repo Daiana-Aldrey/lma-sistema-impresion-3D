@@ -1,11 +1,13 @@
 mod guide;
 mod home;
 mod request_form;
+mod request_status;
 mod staff;
 
 pub use guide::GuidePage;
 pub use home::Home;
 pub use request_form::RequestPage;
+pub use request_status::RequestStatusPage;
 pub use staff::StaffPage;
 
 use leptos::prelude::*;
@@ -13,6 +15,8 @@ use leptos::prelude::*;
 pub const FORM_HASH: &str = "#solicitar";
 pub const STAFF_HASH: &str = "#laboratorio";
 pub const GUIDE_HASH: &str = "#guia";
+/// Está también en el mail de solicitud recibida (print_requests_service.rs del backend).
+pub const STATUS_HASH: &str = "#estado";
 
 /// Enlace estándar para volver a la portada.
 #[component]
@@ -44,6 +48,7 @@ pub enum Page {
     Form,
     Staff,
     Guide,
+    Status,
 }
 
 pub fn current_page() -> Page {
@@ -52,6 +57,7 @@ pub fn current_page() -> Page {
         FORM_HASH => Page::Form,
         STAFF_HASH => Page::Staff,
         GUIDE_HASH => Page::Guide,
+        STATUS_HASH => Page::Status,
         _ => Page::Home,
     }
 }

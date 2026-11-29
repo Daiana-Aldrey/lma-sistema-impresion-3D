@@ -3,7 +3,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use web_sys::File;
 
-use super::{BackLink, GUIDE_HASH};
+use super::{BackLink, GUIDE_HASH, STATUS_HASH};
 use crate::api::{self, PrintParamsForm};
 use crate::format;
 use crate::params::{
@@ -340,7 +340,14 @@ fn NewRequestForm() -> impl IntoView {
             </div>
 
             {move || error.get().map(|message| view! { <p class="message error">{message}</p> })}
-            {move || success.get().map(|message| view! { <p class="message success">{message}</p> })}
+            {move || success.get().map(|message| view! {
+                <p class="message success" role="status">
+                    {message}
+                    " Guardá el número de ticket: con ese número y tu email podés "
+                    <a href=STATUS_HASH>"consultar el estado de tu solicitud"</a>
+                    "."
+                </p>
+            })}
 
             <button class="button" type="submit" disabled=move || sending.get()>
                 {button_label}

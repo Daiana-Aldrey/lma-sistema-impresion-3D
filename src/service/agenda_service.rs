@@ -130,6 +130,19 @@ pub(crate) fn reject_request(
     Ok(())
 }
 
+pub(crate) fn cancel_request(
+    database: &Database,
+    print_request_id: i64,
+    reason: &str,
+    email_notifier: &EmailNotifier,
+) -> Result<(), ApplicationError> {
+    let notification = locked(|| {
+        agenda_operations::cancel_request(database, print_request_id, reason, lab_now())
+    })?;
+    notify(notification, email_notifier);
+    Ok(())
+}
+
 pub(crate) fn upload_gcode(
     database: &Database,
     key: FileKey,
@@ -178,9 +191,10 @@ pub(crate) fn finish(
 pub(crate) fn cancel(
     database: &Database,
     id: i64,
+    reason: &str,
     email_notifier: &EmailNotifier,
 ) -> Result<(), ApplicationError> {
-    let notification = locked(|| agenda_operations::cancel_entry(database, id, lab_now()))?;
+    let notification = locked(|| agenda_operations::cancel_entry(database, id, reason, lab_now()))?;
     notify(notification, email_notifier);
     Ok(())
 }

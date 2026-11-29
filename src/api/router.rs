@@ -47,6 +47,9 @@ pub(crate) fn handle_request(
         ("POST", "/api/v1/print-requests") => {
             print_requests::create_print_requests(&request, database).map(String::into_bytes)
         }
+        ("POST", "/api/v1/print-requests/status") => {
+            print_requests::get_request_progress(&request, database).map(String::into_bytes)
+        }
         ("GET", "/api/v1/print-requests") => authorize(&request, database, STAFF)
             .and_then(|_| print_requests::list_print_requests(database))
             .map(String::into_bytes),
@@ -76,6 +79,13 @@ pub(crate) fn handle_request(
                         user.id,
                         email_notifier,
                     )
+                })
+                .map(String::into_bytes)
+        }
+        ("POST", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/cancel") => {
+            authorize(&request, database, STAFF)
+                .and_then(|_| {
+                    print_requests::cancel_print_request(&request, database, email_notifier)
                 })
                 .map(String::into_bytes)
         }
@@ -318,16 +328,18 @@ mod tests {
         let token = session_for(&database, Role::Operador, "jperez");
         assert_eq!(status(&get(&database, path, &token)), 200);
         assert_eq!(status(&get(&database, "/api/v1/agenda", &token)), 200);
-        assert_eq!(
-            status(&send(
-                &database,
-                "POST",
-                "/api/v1/print-requests/1/reject",
-                None,
-                "reason=x"
-            )),
-            401
-        );
+        for action in ["reject", "cancel"] {
+            assert_eq!(
+                status(&send(
+                    &database,
+                    "POST",
+                    &format!("/api/v1/print-requests/1/{action}"),
+                    None,
+                    "reason=x"
+                )),
+                401
+            );
+        }
     }
 
     #[test]

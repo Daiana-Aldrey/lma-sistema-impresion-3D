@@ -361,15 +361,16 @@ pub(crate) struct PieceRow {
 pub(crate) struct JobCounts {
     /// Solicitudes creadas en el período.
     pub(crate) requests_received: usize,
-    /// De esas solicitudes, cuántas aprobó un operador (estén o no terminadas).
+    /// De esas solicitudes, cuántas aprobó un operador (estén o no terminadas o canceladas).
     pub(crate) approved: usize,
     /// Cuántas rechazó un operador.
     pub(crate) rejected: usize,
+    pub(crate) requests_cancelled: usize,
     /// Piezas de esas solicitudes.
     pub(crate) pieces: usize,
     /// De esas piezas, cuántas ya se imprimieron.
     pub(crate) finished: usize,
-    /// Cuántas se cancelaron (también las de las solicitudes rechazadas).
+    /// Cuántas piezas se cancelaron (también las de las solicitudes rechazadas).
     pub(crate) cancelled: usize,
     /// Cuántas siguen esperando o imprimiéndose.
     pub(crate) pending: usize,
@@ -404,8 +405,10 @@ pub(crate) fn job_counts(
             PrintRequestStatus::Aprobada,
             PrintRequestStatus::EnEjecucion,
             PrintRequestStatus::Finalizada,
+            PrintRequestStatus::Cancelada,
         ]),
         rejected: with_status(&[PrintRequestStatus::Rechazada]),
+        requests_cancelled: with_status(&[PrintRequestStatus::Cancelada]),
         pieces: 0,
         finished: 0,
         cancelled: 0,
@@ -866,6 +869,7 @@ mod tests {
             request(2, at(17, 8, 0), PrintRequestStatus::EnEjecucion),
             request(5, at(17, 9, 0), PrintRequestStatus::Rechazada),
             request(6, at(17, 10, 0), PrintRequestStatus::Pendiente),
+            request(7, at(17, 11, 0), PrintRequestStatus::Cancelada),
             request(3, at(18, 0, 0), PrintRequestStatus::Aprobada), // el límite final no entra
             request(4, at(10, 8, 0), PrintRequestStatus::Rechazada), // antes del período
         ];
@@ -881,6 +885,7 @@ mod tests {
             piece(2, PieceStatus::EnEjecucion),
             piece(3, PieceStatus::Finalizada),
             piece(4, PieceStatus::Finalizada),
+            piece(7, PieceStatus::Cancelada),
         ];
 
         let counts = job_counts(&requests, &pieces, at(16, 0, 0), at(18, 0, 0));
@@ -888,12 +893,13 @@ mod tests {
         assert_eq!(
             counts,
             JobCounts {
-                requests_received: 4,
-                approved: 2,
+                requests_received: 5,
+                approved: 3,
                 rejected: 1,
-                pieces: 5,
+                requests_cancelled: 1,
+                pieces: 6,
                 finished: 1,
-                cancelled: 1,
+                cancelled: 2,
                 pending: 3
             }
         );
