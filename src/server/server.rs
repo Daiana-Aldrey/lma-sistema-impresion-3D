@@ -22,7 +22,7 @@ const HEADER_END: &[u8] = b"\r\n\r\n";
 
 const WORKER_COUNT: usize = 4;
 /// Tope de conexiones en cola. Se aplica SOLO en el aceptador: reencolar una
-/// conexión existente nunca bloquea a un worker, así no hay deadlock posible.
+/// conexión existente nunca bloquea a un worker.
 const QUEUE_CAPACITY: usize = 128;
 /// Backoff cuando la cola está vacía: evita que los workers giren en `WouldBlock`.
 const IDLE_BACKOFF: Duration = Duration::from_millis(2);
@@ -33,6 +33,12 @@ enum Step {
     Done,
     /// Quedan bytes por enviar o el socket todavía no tiene datos: se reencola.
     ContinueLater(ConnectionState),
+}
+
+struct ConnectionQueue {
+    pending: Mutex<VecDeque<ConnectionState>>,
+    not_empty: Condvar,
+    not_full: Condvar,
 }
 
 pub(crate) struct Server {
@@ -55,10 +61,11 @@ impl Server {
     where
         F: Fn(&[u8]) -> Vec<u8> + Send + Sync + 'static,
     {
-        let queue = Arc::new((
-            Mutex::new(VecDeque::<ConnectionState>::new()),
-            Condvar::new(),
-        ));
+        let queue = Arc::new(ConnectionQueue {
+            pending: Mutex::new(VecDeque::new()),
+            not_empty: Condvar::new(),
+            not_full: Condvar::new(),
+        });
         let handler = Arc::new(handler);
 
         spawn_workers(&queue, &handler);
@@ -67,7 +74,7 @@ impl Server {
 
     /// El aceptador NUNCA lee ni parsea: solo configura el socket, lo envuelve
     /// en `ConnectionState` y lo encola. Un cliente lento no puede frenarlo.
-    fn acceptor_loop(&self, queue: &Arc<(Mutex<VecDeque<ConnectionState>>, Condvar)>) {
+    fn acceptor_loop(&self, queue: &Arc<ConnectionQueue>) {
         for incoming in self.listener.incoming() {
             let stream = match incoming {
                 Ok(stream) => stream,
@@ -85,46 +92,44 @@ impl Server {
                 }
             };
 
-            let (lock, cvar) = &**queue;
             // El límite de capacidad se aplica únicamente aquí. Si hay cola,
             // el aceptador espera; los workers nunca bloquean al reencolar.
-            let mut pending = match lock.lock() {
+            let mut pending = match queue.pending.lock() {
                 Ok(guard) => guard,
                 Err(poisoned) => poisoned.into_inner(),
             };
             while pending.len() >= QUEUE_CAPACITY {
-                pending = match cvar.wait(pending) {
+                pending = match queue.not_full.wait(pending) {
                     Ok(guard) => guard,
                     Err(poisoned) => poisoned.into_inner(),
                 };
             }
             pending.push_back(state);
             drop(pending);
-            cvar.notify_one();
+            queue.not_empty.notify_one();
         }
     }
 }
 
 /// Encuela una conexión para que otro worker continúe. Nunca bloquea por capacidad.
-fn requeue(queue: &Arc<(Mutex<VecDeque<ConnectionState>>, Condvar)>, state: ConnectionState) {
-    let (lock, cvar) = &**queue;
-    match lock.lock() {
+fn requeue(queue: &Arc<ConnectionQueue>, state: ConnectionState) {
+    match queue.pending.lock() {
         Ok(mut pending) => {
             pending.push_back(state);
             drop(pending);
-            cvar.notify_one();
+            queue.not_empty.notify_one();
         }
         Err(poisoned) => {
             // Envenenamiento no es un error de la conexión: la estado sigue válido.
             let mut pending = poisoned.into_inner();
             pending.push_back(state);
             drop(pending);
-            cvar.notify_one();
+            queue.not_empty.notify_one();
         }
     }
 }
 
-fn spawn_workers<F>(queue: &Arc<(Mutex<VecDeque<ConnectionState>>, Condvar)>, handler: &Arc<F>)
+fn spawn_workers<F>(queue: &Arc<ConnectionQueue>, handler: &Arc<F>)
 where
     F: Fn(&[u8]) -> Vec<u8> + Send + Sync + 'static,
 {
@@ -134,13 +139,12 @@ where
         thread::spawn(move || {
             loop {
                 let state = {
-                    let (lock, cvar) = &*queue;
-                    let mut pending = match lock.lock() {
+                    let mut pending = match queue.pending.lock() {
                         Ok(guard) => guard,
                         Err(poisoned) => poisoned.into_inner(),
                     };
                     while pending.is_empty() {
-                        pending = match cvar.wait(pending) {
+                        pending = match queue.not_empty.wait(pending) {
                             Ok(guard) => guard,
                             Err(poisoned) => poisoned.into_inner(),
                         };
@@ -148,7 +152,10 @@ where
                     // `pop_front` garantiza que los bytes excedentes de una conexión
                     // sigan en el mismo socket y en el mismo orden.
                     match pending.pop_front() {
-                        Some(state) => state,
+                        Some(state) => {
+                            queue.not_full.notify_one();
+                            state
+                        }
                         None => continue,
                     }
                 };
@@ -198,7 +205,7 @@ where
             log_error(&format!("Failed to read request: {err}"));
             return Step::Done;
         }
-        Ok(Some(_)) => {}
+        Ok(Some(_)) => state.touch(),
     }
 
     // Paso 2 y 3: framing parcial. Si faltan bytes del body, reencolar.
@@ -211,9 +218,6 @@ where
         }
     };
     if state.buffered().len() < total_len {
-        if state.is_expired() {
-            return Step::Done;
-        }
         thread::sleep(IDLE_BACKOFF); // el cliente sigue enviando: ceder CPU
         return Step::ContinueLater(state);
     }
@@ -221,7 +225,6 @@ where
     // Paso 4: extraer exactamente un request y ejecutar el handler.
     let request_bytes = state.buffered()[..total_len].to_vec();
     state.consume(total_len);
-    state.touch(); // actividad útil: solo un request real reinicia el idle timeout
     let response = handler(&request_bytes);
     let close = !is_keep_alive(&request_bytes) || header_end.is_none();
     state.queue_write(&response, close);
@@ -316,7 +319,10 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpStream;
+    use std::sync::mpsc;
+    use std::time::Instant;
 
+    use super::super::connection::IDLE_TIMEOUT;
     use super::super::http::Request;
 
     #[test]
@@ -434,5 +440,88 @@ mod tests {
             thread::sleep(Duration::from_millis(1));
         }
         assert!(total >= 4 * 1024 * 1024, "solo llegaron {total} bytes");
+    }
+
+    #[test]
+    fn test_acceptor_resumes_after_the_queue_was_full() {
+        let server = Server::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+
+        let gate = Arc::new(Mutex::new(()));
+        let closed_gate = gate.lock().unwrap();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let handler_gate = Arc::clone(&gate);
+        thread::spawn(move || {
+            server.listen(move |_| {
+                let _ = entered_tx.send(());
+                drop(handler_gate.lock());
+                b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec()
+            });
+        });
+
+        let connect = || {
+            let mut stream = TcpStream::connect(address).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            stream
+                .write_all(b"GET / HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            stream
+        };
+
+        let mut clients: Vec<TcpStream> = (0..WORKER_COUNT).map(|_| connect()).collect();
+        for _ in 0..WORKER_COUNT {
+            entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        clients.extend((0..QUEUE_CAPACITY + 10).map(|_| connect()));
+        thread::sleep(Duration::from_millis(300));
+        drop(closed_gate);
+
+        for (number, client) in clients.iter_mut().enumerate() {
+            let mut response = String::new();
+            client
+                .read_to_string(&mut response)
+                .unwrap_or_else(|err| panic!("la conexión {number} no tuvo respuesta: {err}"));
+            assert!(response.starts_with("HTTP/1.1 200 OK"));
+        }
+    }
+
+    fn expired_connection() -> (TcpStream, ConnectionState) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        let mut state = ConnectionState::new(stream).unwrap();
+        state.last_activity = Instant::now()
+            .checked_sub(IDLE_TIMEOUT + Duration::from_secs(1))
+            .unwrap();
+        (client, state)
+    }
+
+    #[test]
+    fn test_receiving_data_renews_the_idle_timeout() {
+        let (mut client, state) = expired_connection();
+        client
+            .write_all(b"POST / HTTP/1.1\r\nContent-Length: 10\r\n\r\nhola")
+            .unwrap();
+        let mut byte = [0u8; 1];
+        while state.stream.peek(&mut byte).is_err() {
+            thread::sleep(Duration::from_millis(1));
+        }
+
+        match handle_connection(state, &|_| Vec::new()) {
+            Step::ContinueLater(state) => assert!(!state.is_expired()),
+            Step::Done => panic!("se cortó una subida que seguía recibiendo datos"),
+        }
+    }
+
+    #[test]
+    fn test_connection_without_new_data_expires() {
+        let (_client, state) = expired_connection();
+
+        assert!(matches!(
+            handle_connection(state, &|_| Vec::new()),
+            Step::Done
+        ));
     }
 }

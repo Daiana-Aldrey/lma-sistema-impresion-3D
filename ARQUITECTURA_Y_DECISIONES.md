@@ -62,8 +62,8 @@ integración externos. Todo el código es interno y usa visibilidad `pub(crate)`
       │  TcpListener::incoming() → set_nonblocking(true) + set_nodelay(true)
       │  ConnectionState::new(stream)  ← NUNCA lee bytes del socket
       ▼
- Arc<(Mutex<VecDeque<ConnectionState>>, Condvar)>   [capacidad 128 solo aquí]
-      │  Condvar despierta a los workers; reencolar NUNCA bloquea
+ Arc<ConnectionQueue>   [capacidad 128 solo aquí]
+      │  `not_empty` despierta a los workers y `not_full`, al aceptador; reencolar NUNCA bloquea
       ▼
  Worker (×4)                                [server/server.rs::handle_connection]
       │  0. flush_write() si hay respuesta pendiente → WouldBlock ⇒ reencola
@@ -170,10 +170,10 @@ Además, el **slicer externo** se ejecuta como subproceso (`std::process::Comman
 
 | Primitiva | Dónde | Recurso que protege | Por qué esa primitiva |
 |---|---|---|---|
-| `Arc<(Mutex<VecDeque<ConnectionState>>, Condvar)>` | `server/server.rs::listen` | Cola de conexiones pendientes | El `Mutex` protege el `VecDeque`; la `Condvar` duerme a los workers cuando está vacía (sin busy-waiting). La capacidad (128) se aplica **solo en el aceptador**: reencolar una conexión existente nunca bloquea, por lo que un worker no puede deadlockear a los demás |
+| `Arc<ConnectionQueue>` | `server/server.rs::listen` | Cola de conexiones pendientes | El `Mutex` protege el `VecDeque`; los workers esperan en la `Condvar` `not_empty` cuando está vacía y el aceptador en `not_full` cuando está llena (sin busy-waiting). Cada `pop_front()` avisa por `not_full`: sin ese aviso, el aceptador quedaría dormido aunque la cola se vacíe. Son dos `Condvar` para que `notify_one()` no despierte al hilo equivocado. La capacidad (128) se aplica **solo en el aceptador**: reencolar una conexión existente nunca bloquea |
 | `TcpStream` **sin `Mutex`** | `server/connection.rs::ConnectionState` | El socket, sus buffers y `last_activity` | `ConnectionState` se mueve por valor entre hilos; un mismo socket lo toca un solo worker a la vez → orden FIFO garantizado en keep-alive sin cerrojos. `set_nonblocking(true)` evita que un cliente lento bloquee a un worker; `set_nodelay(true)` evita el retardo de Nagle |
 | `thread::sleep(2ms)` (`IDLE_BACKOFF`) | `server/server.rs::handle_connection` | — | Backoff breve cuando `WouldBlock` o buffer vacío: evita que los workers quemen CPU al 100 % con conexiones ociosas o clientes lentos |
-| `IDLE_TIMEOUT` (45 s) | `server/connection.rs` | Conexiones inactivas | `touch()` se llama **solo al procesar un request real**; una conexión keep-alive abandonada expira aunque se reencole periódicamente |
+| `IDLE_TIMEOUT` (45 s) | `server/connection.rs` | Conexiones inactivas | `touch()` se llama **cada vez que llegan datos**: el límite es de 45 s sin recibir nada, no para completar el pedido. Así no se corta una subida lenta que sigue avanzando, como la de un G-code grande, que va entero en un solo pedido. Una conexión keep-alive abandonada o un pedido a medias que deja de avanzar expiran aunque se reencolen periódicamente. La contra es que un cliente que envía de a poco puede ocupar un lugar durante más tiempo |
 | `static Mutex<()>` (`AGENDA_LOCK`) | `service/agenda_service.rs` | **Toda** la agenda | Serializa operaciones que liberan/ocupan turnos: dos peticiones concurrentes no pueden proponer el mismo horario. Se usa `unwrap_or_else(|p| p.into_inner())`: si un hilo paniqueó con el lock, la base sigue consistente porque cada operación es una transacción |
 | `Arc<Mutex<HashMap<String, TransferSession>>>` | `protocol/transfer_registry.rs` | Sesiones de transferencia | Cada chunk toca una sola sesión; no hay lecturas dominantes, así `RwLock` solo añadiría overhead. El guard se suelta antes de tocar la base |
 | `mpsc::channel<FileKey>` | `slicing_service.rs` | Cola de archivos a laminar | Comunicación entre API y worker; `Sender` se clona y se pasa por `Arc` al handler |
@@ -189,7 +189,8 @@ El diseño evita ciclos **no tomando nunca dos locks a la vez en orden inverso**
    se suelta **antes** de `try_read`, del handler y de `flush_write`. Es por eso que
    reencolar no puede bloquear a otro worker aunque la cola esté llena (el límite solo lo
    aplica el aceptador).
-2. La `Condvar` se usa con `wait()` en un bucle `while pending.is_empty()`, tolerando
+2. Los workers esperan en `not_empty` con `while pending.is_empty()` y el aceptador en
+   `not_full` con `while pending.len() >= QUEUE_CAPACITY`. Los bucles toleran
    despertares espurios y envenenamiento del mutex (`into_inner()`).
 3. `AGENDA_LOCK` se toma solo dentro de `agenda_service::locked()` y se suelta antes de
    devolver; no toma otros locks del proceso.
@@ -313,7 +314,7 @@ pub(crate) struct Database {
 1. **Decisión:** `src/server/server.rs` implementa HTTP/1.1 sobre `TcpListener` con un
    aceptador que solo encola `ConnectionState` y 4 workers que leen, parsean, ejecutan
    `api::handle_request` y escriben la respuesta sobre el mismo socket. La cola es
-   `Arc<(Mutex<VecDeque<ConnectionState>>, Condvar)>` con capacidad 128 aplicada solo
+   `Arc<ConnectionQueue>` con capacidad 128 aplicada solo
    en el aceptador. No hay hilo respondedor.
 2. **Por qué / Ventajas:** cero frameworks web y cero runtime async en la capa HTTP;
    un cliente lento nunca frena la aceptación porque el socket es no bloqueante
@@ -404,14 +405,16 @@ pub(crate) struct Database {
 1. **Decisión:** `src/server/connection.rs` y `server.rs` usan `TcpStream` en modo
    no bloqueante (`set_nonblocking(true)`), buffers de lectura/escritura parciales
    (`try_read`, `queue_write`, `flush_write` con cursor), una cola
-   `Arc<(Mutex<VecDeque<ConnectionState>>, Condvar)>` y 4 workers. Si un worker recibe
+   `Arc<ConnectionQueue>` y 4 workers. Si un worker recibe
    `WouldBlock` al leer o al escribir, reencola la conexión y duerme 2 ms
-   (`IDLE_BACKOFF`) para no quemar CPU; el idle timeout es de 45 s (`IDLE_TIMEOUT`).
+   (`IDLE_BACKOFF`) para no quemar CPU; el idle timeout es de 45 s sin recibir
+   datos (`IDLE_TIMEOUT`).
 2. **Por qué / Ventajas:** el aceptador nunca lee bytes, así un cliente lento
    (`scripts/cliente_lento.sh`) no bloquea la aceptación de otros. El socket viaja por
    ownership (sin `Mutex`) → orden FIFO garantizado por conexión. `Condvar` evita el
    busy-waiting de un loop con `try_lock`, y la capacidad solo se aplica al aceptador,
-   por lo que reencolar nunca puede deadlockear. Cero dependencias nuevas.
+   por lo que reencolar nunca bloquea. Al sacar una conexión, el worker avisa por
+   `not_full` para que el aceptador siga. Cero dependencias nuevas.
 3. **Alternativa en industria:**
    - **`tokio` + `axum`**: un único runtime async con `epoll` por debajo, miles de
      conexiones por hilo, backpressure y timeouts nativos; `async fn` en vez de máquinas

@@ -9,8 +9,8 @@ use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
-/// Tiempo máximo que una conexión puede permanecer sin actividad útil.
-/// Cubre tanto clientes lentos como conexiones keep-alive abandonadas.
+/// Tiempo máximo que una conexión puede permanecer sin recibir datos.
+/// Cubre tanto pedidos que quedaron a medias como conexiones keep-alive abandonadas.
 pub(crate) const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Tamaño de cada `try_read`; nunca bloquea porque el socket es no bloqueante.
