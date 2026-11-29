@@ -4,16 +4,16 @@ use crate::utils::error::ApplicationError;
 use crate::utils::json::json_escape;
 
 #[derive(Debug, PartialEq)]
-pub struct Request {
-    pub method: String,
-    pub path: String,
-    pub query: String,
-    pub headers: HashMap<String, String>,
-    pub body: Vec<u8>,
+pub(crate) struct Request {
+    pub(crate) method: String,
+    pub(crate) path: String,
+    pub(crate) query: String,
+    pub(crate) headers: HashMap<String, String>,
+    pub(crate) body: Vec<u8>,
 }
 
 impl Request {
-    pub fn parse(raw_request: &[u8]) -> Result<Self, ApplicationError> {
+    pub(crate) fn parse(raw_request: &[u8]) -> Result<Self, ApplicationError> {
         let header_end = raw_request
             .windows(4)
             .position(|window| window == b"\r\n\r\n");
@@ -51,7 +51,7 @@ impl Request {
         })
     }
 
-    pub fn cookie(&self, name: &str) -> Option<&str> {
+    pub(crate) fn cookie(&self, name: &str) -> Option<&str> {
         self.headers
             .get("cookie")?
             .split(';')
@@ -63,14 +63,14 @@ impl Request {
 }
 
 
-pub fn with_header(response: String, header: &str) -> String {
+pub(crate) fn with_header(response: String, header: &str) -> String {
     match response.split_once("\r\n") {
         Some((status_line, rest)) => format!("{}\r\n{}\r\n{}", status_line, header, rest),
         None => response,
     }
 }
 
-pub fn response(status: u16, content_type: &str, body: &str) -> String {
+pub(crate) fn response(status: u16, content_type: &str, body: &str) -> String {
     format!(
         "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n{}",
         status,
@@ -81,18 +81,18 @@ pub fn response(status: u16, content_type: &str, body: &str) -> String {
     )
 }
 
-pub fn json_response(status: u16, json_body: &str) -> String {
+pub(crate) fn json_response(status: u16, json_body: &str) -> String {
     response(status, "application/json; charset=utf-8", json_body)
 }
 
-pub fn json_error(status: u16, message: &str) -> String {
+pub(crate) fn json_error(status: u16, message: &str) -> String {
     json_response(
         status,
         &format!("{{\"error\":\"{}\"}}", json_escape(message)),
     )
 }
 
-pub fn binary_response(body: &[u8]) -> Vec<u8> {
+pub(crate) fn binary_response(body: &[u8]) -> Vec<u8> {
     let head = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
         body.len()
@@ -102,7 +102,7 @@ pub fn binary_response(body: &[u8]) -> Vec<u8> {
     response
 }
 
-pub fn static_response(content_type: &str, cache_control: &str, body: &[u8]) -> Vec<u8> {
+pub(crate) fn static_response(content_type: &str, cache_control: &str, body: &[u8]) -> Vec<u8> {
     let head = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: {}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
         content_type,
@@ -129,7 +129,7 @@ fn reason_phrase(status: u16) -> &'static str {
     }
 }
 
-pub fn parse_form(body: &str) -> HashMap<String, String> {
+pub(crate) fn parse_form(body: &str) -> HashMap<String, String> {
     body.split('&')
         .filter(|pair| !pair.is_empty())
         .map(|pair| {
@@ -139,7 +139,7 @@ pub fn parse_form(body: &str) -> HashMap<String, String> {
         .collect()
 }
 
-pub fn url_decode(text: &str) -> String {
+pub(crate) fn url_decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut decoded: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut index = 0;

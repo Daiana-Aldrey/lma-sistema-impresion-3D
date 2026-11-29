@@ -9,7 +9,7 @@ use super::http::{json_error, static_response};
 
 const INDEX: &str = "index.html";
 
-pub fn serve_static(dir: &Path, path: &str) -> Vec<u8> {
+pub(crate) fn serve_static(dir: &Path, path: &str) -> Vec<u8> {
     let Some(file) = file_for_path(dir, path) else {
         return json_error(404, &format!("no existe {}", path)).into_bytes();
     };

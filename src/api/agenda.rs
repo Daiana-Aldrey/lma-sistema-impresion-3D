@@ -76,11 +76,11 @@ fn list_to_json<T>(items: &[T], to_json: fn(&T) -> String) -> String {
     format!("[{}]", items.join(","))
 }
 
-pub fn is_agenda_path(path: &str) -> bool {
+pub(crate) fn is_agenda_path(path: &str) -> bool {
     path.starts_with("/api/v1/printers") || path.starts_with("/api/v1/agenda")
 }
 
-pub fn handle_agenda_request(
+pub(crate) fn handle_agenda_request(
     request: &Request,
     database: &Database,
     email_notifier: &EmailNotifier,
@@ -121,7 +121,6 @@ pub fn handle_agenda_request(
                 .ok_or_else(|| {
                     ApplicationError::BadRequest("'start' debe tener el formato AAAA-MM-DDTHH:MM".to_string())
                 })?;
-            // El operador ya aceptó el aviso de "fuera de horario laboral".
             let allow_outside_hours = form.get("outside_hours").is_some_and(|value| value == "1");
             agenda_service::move_entry(database, id, printer_id, start, allow_outside_hours)?;
             entry_response(database, id)

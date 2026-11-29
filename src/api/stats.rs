@@ -12,7 +12,7 @@ use crate::service::stats_service::build_report;
 use crate::utils::error::ApplicationError;
 use crate::utils::json::json_escape;
 
-pub const STATS_PATH: &str = "/api/v1/stats";
+pub(crate) const STATS_PATH: &str = "/api/v1/stats";
 
 const DATE_FORMAT: &str = "%Y-%m-%d";
 /// Hasta cuántos días se agrupa por día por defecto; más que eso, por mes.
@@ -48,7 +48,7 @@ fn preset(name: &str, today: NaiveDate) -> Result<(NaiveDate, NaiveDate), Applic
 /// `GET /api/v1/stats`, con el período como `from=AAAA-MM-DD&to=AAAA-MM-DD` (los dos días
 /// incluidos) o con el atajo `period=today|week|month|year`. Sin nada, los últimos 30 días.
 /// `group=day|week|month|year` elige cómo se agrupan los trabajos realizados.
-pub fn get_stats(request: &Request, database: &Database) -> Result<String, ApplicationError> {
+pub(crate) fn get_stats(request: &Request, database: &Database) -> Result<String, ApplicationError> {
     let query = parse_form(&request.query);
     let now = lab_now();
     let today = now.date_naive();

@@ -70,6 +70,10 @@ fn main() -> Result<(), ApplicationError> {
     }
     let transfers = Arc::new(protocol::TransferRegistry::new());
     {
+        // Hilo de mantenimiento separado del scheduler: el scheduler solo decide turnos,
+        // mientras este hilo dispara los turnos vencidos y limpia transferencias huérfanas.
+        // Usar sleep en vez de Condvar basta porque la latencia tolerada es de 30 s y evita
+        // coordinar señales entre el servidor y la agenda.
         let database = Arc::clone(&database);
         let transfers = Arc::clone(&transfers);
         let email_notifier = email_notifier.clone();
@@ -92,22 +96,17 @@ fn main() -> Result<(), ApplicationError> {
 
     let database = Arc::clone(&database);
     let transfers = Arc::clone(&transfers);
-    server
-        .listen(move |_id, _client, request| {
-            api::handle_request(
-                &request,
-                &database,
-                &slicer_queue,
-                &email_notifier,
-                &auth_config,
-                &static_dir,
-                &transfers,
-            )
-        })
-        .map_err(|err| {
-            log_error(&format!("Fatal error running server: {}", err));
-            ApplicationError::from(err)
-        })?;
+    server.listen(move |request| {
+        api::handle_request(
+            request,
+            &database,
+            &slicer_queue,
+            &email_notifier,
+            &auth_config,
+            &static_dir,
+            &transfers,
+        )
+    });
 
     Ok(())
 }

@@ -1,4 +1,4 @@
-pub fn handle_health_check_request(
+pub(crate) fn handle_health_check_request(
     raw_request: &str,
     database_is_healthy: impl Fn() -> bool,
 ) -> String {

@@ -10,11 +10,11 @@ use crate::service::transfer_service::{self, FileKind};
 use crate::utils::error::ApplicationError;
 use crate::utils::json::json_escape;
 
-pub const TRANSFERS_PREFIX: &str = "/api/v1/transfers/";
+pub(crate) const TRANSFERS_PREFIX: &str = "/api/v1/transfers/";
 
 /// POST /api/v1/transfers/upload
 /// Body/Query: `print_request_id`, `name`, `total_size`, y opcional `copies` (default 1).
-pub fn start_upload(
+pub(crate) fn start_upload(
     request: &Request,
     database: &Database,
     transfers: &TransferRegistry,
@@ -43,7 +43,7 @@ pub fn start_upload(
 }
 
 /// POST /api/v1/transfers/upload/chunk
-pub fn upload_chunk(
+pub(crate) fn upload_chunk(
     request: &Request,
     database: &Database,
     slicer_queue: &Sender<FileKey>,
@@ -64,7 +64,7 @@ pub fn upload_chunk(
 
 /// POST /api/v1/transfers/download
 /// Body/Query: `print_request_id`, `file_number`, y opcional `kind` ("stl" | "gcode", default "stl").
-pub fn start_download(
+pub(crate) fn start_download(
     request: &Request,
     database: &Database,
     transfers: &TransferRegistry,
@@ -97,7 +97,7 @@ pub fn start_download(
 
 /// GET /api/v1/transfers/download/next
 /// Body: `transfer_id`
-pub fn download_next(
+pub(crate) fn download_next(
     request: &Request,
     database: &Database,
     transfers: &TransferRegistry,

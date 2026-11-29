@@ -12,7 +12,7 @@ const SESSION_COOKIE: &str = "lma_session";
 /// - SameSite=Strict: no viaja en pedidos que salen de otro sitio (evita CSRF).
 /// - Path=/: vale para todo el sitio.
 /// - Max-Age: el navegador la descarta cuando vence la sesión.
-pub fn session_cookie_header(token: &str, hours: i64) -> String {
+pub(crate) fn session_cookie_header(token: &str, hours: i64) -> String {
     format!(
         "Set-Cookie: {}={}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}",
         SESSION_COOKIE,
@@ -21,22 +21,22 @@ pub fn session_cookie_header(token: &str, hours: i64) -> String {
     )
 }
 
-pub fn clear_session_cookie_header() -> String {
+pub(crate) fn clear_session_cookie_header() -> String {
     format!(
         "Set-Cookie: {}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0",
         SESSION_COOKIE
     )
 }
 
-pub fn session_token(request: &Request) -> Option<&str> {
+pub(crate) fn session_token(request: &Request) -> Option<&str> {
     request.cookie(SESSION_COOKIE)
 }
 
-pub fn authenticate(request: &Request, database: &Database) -> Result<User, ApplicationError> {
+pub(crate) fn authenticate(request: &Request, database: &Database) -> Result<User, ApplicationError> {
     auth_service::authenticate(database, session_token(request))
 }
 
-pub fn authorize(request: &Request, database: &Database, allowed: &[Role]) -> Result<User, ApplicationError> {
+pub(crate) fn authorize(request: &Request, database: &Database, allowed: &[Role]) -> Result<User, ApplicationError> {
     auth_service::authorize(database, session_token(request), allowed)
 }
 

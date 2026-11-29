@@ -22,7 +22,7 @@ use crate::models::print_file::FileKey;
 use crate::utils::error::ApplicationError;
 use crate::utils::logger::log_error;
 
-pub fn handle_request(
+pub(crate) fn handle_request(
     raw_request: &[u8],
     database: &Database,
     slicer_queue: &Sender<FileKey>,
@@ -166,7 +166,7 @@ pub(super) mod test_support {
     use crate::models::user::Role;
     use crate::service::email_service::EmailNotifier;
 
-    pub fn auth_config() -> AuthConfig {
+    pub(crate) fn auth_config() -> AuthConfig {
         AuthConfig {
             admin_username: "LMAFIUBA".to_string(),
             admin_email: "lma@fi.uba.ar".to_string(),
@@ -175,7 +175,7 @@ pub(super) mod test_support {
         }
     }
 
-    pub fn send(
+    pub(crate) fn send(
         database: &Database,
         method: &str,
         path: &str,
@@ -185,7 +185,7 @@ pub(super) mod test_support {
         send_bytes(database, method, path, token, None, body.as_bytes())
     }
 
-    pub fn send_bytes(
+    pub(crate) fn send_bytes(
         database: &Database,
         method: &str,
         path: &str,
@@ -207,7 +207,7 @@ pub(super) mod test_support {
         )
     }
     #[allow(clippy::too_many_arguments)]
-    pub fn send_bytes_with_state(
+    pub(crate) fn send_bytes_with_state(
         database: &Database,
         method: &str,
         path: &str,
@@ -244,18 +244,18 @@ pub(super) mod test_support {
         )
     }
 
-    pub fn session_for(database: &Database, role: Role, username: &str) -> String {
+    pub(crate) fn session_for(database: &Database, role: Role, username: &str) -> String {
         let user = create_test_user(database, role, username);
         let token = format!("token-{}", username);
         database.create_session(&token, user.id, 8).unwrap();
         token
     }
 
-    pub fn status(response: &[u8]) -> u16 {
+    pub(crate) fn status(response: &[u8]) -> u16 {
         String::from_utf8_lossy(&response[9..12]).parse().unwrap()
     }
 
-    pub fn body_text(response: &[u8]) -> String {
+    pub(crate) fn body_text(response: &[u8]) -> String {
         let text = String::from_utf8_lossy(response);
         text.split_once("\r\n\r\n").map(|(_, body)| body.to_string()).unwrap_or_default()
     }

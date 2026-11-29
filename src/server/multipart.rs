@@ -22,18 +22,18 @@ use crate::utils::error::ApplicationError;
 const HEADER_END: &[u8] = b"\r\n\r\n";
 
 #[derive(Debug, PartialEq)]
-pub struct UploadedFile {
-    pub file_name: String,
-    pub bytes: Vec<u8>,
+pub(crate) struct UploadedFile {
+    pub(crate) file_name: String,
+    pub(crate) bytes: Vec<u8>,
 }
 
 #[derive(Debug, Default, PartialEq)]
-pub struct MultipartForm {
-    pub fields: HashMap<String, String>,
-    pub files: HashMap<String, UploadedFile>,
+pub(crate) struct MultipartForm {
+    pub(crate) fields: HashMap<String, String>,
+    pub(crate) files: HashMap<String, UploadedFile>,
 }
 
-pub fn parse_multipart(content_type: &str, body: &[u8]) -> Result<MultipartForm, ApplicationError> {
+pub(crate) fn parse_multipart(content_type: &str, body: &[u8]) -> Result<MultipartForm, ApplicationError> {
     let boundary = boundary_from_content_type(content_type).ok_or_else(|| {
         bad_request("se esperaba un formulario multipart/form-data con su boundary")
     })?;
@@ -130,10 +130,10 @@ fn bad_request(message: &str) -> ApplicationError {
 }
 
 #[cfg(test)]
-pub mod test_support {
+pub(crate) mod test_support {
     /// Arma un cuerpo multipart con campos de texto y archivos (nombre del campo,
     /// nombre del archivo, bytes).
-    pub fn multipart_body(
+    pub(crate) fn multipart_body(
         fields: &[(&str, &str)],
         files: &[(&str, &str, &[u8])],
     ) -> (String, Vec<u8>) {
