@@ -225,3 +225,100 @@ Los dos arreglos de seguridad de la transferencia siguen pendientes. Decidí no 
 
 También lo probé de punta a punta contra el servidor real, con una base y una carpeta temporales: crear una solicitud, subir un STL por chunks, laminarlo, aprobarla (y que la segunda aprobación dé 409), y bajar el STL y el G-code por chunks. Los archivos bajados son idénticos a los de disco y el log no tiene errores.
 
+---
+
+## 4. Arreglos en el servidor no bloqueante (`cd86904`)
+
+### Contexto
+
+Gonza cambió el servidor: ahora los sockets son no bloqueantes, y un aceptador y 4 workers comparten una cola de conexiones (`ConnectionState`). Después del merge (`65c105a`) comparé la versión anterior con la nueva:
+
+- **Lógica de negocio:** no se perdió nada. Sacando el formato y los `pub(crate)`, fuera del servidor y su conexión en `main.rs` solo cambiaron comentarios y la fecha que usa un test, y se borró `agenda_json.rs`, que ya no se usaba.
+- **Servidor:** el diseño nuevo conviene mantenerlo. Antes, una sola conexión abierta que no mandaba nada demoraba los demás pedidos casi 10 s; ahora `/health` responde al instante. Pero encontré tres problemas. Dos ya están arreglados, con el visto bueno de Gonza, y el tercero queda pendiente.
+
+### 1. El servidor se colgaba con la cola llena (arreglado)
+
+**Qué pasaba.** Cuando hay 128 conexiones en la cola, el aceptador se duerme en un `Condvar` hasta que haya lugar. Los workers sacaban conexiones sin avisarle. Si ninguna volvía a la cola, nadie lo despertaba: la cola se vaciaba, los workers también se dormían y el servidor no atendía conexiones nuevas hasta reiniciarlo.
+
+**Cómo lo probé.** Mandé 400 pedidos a la vez. Usé logins con una contraseña incorrecta porque tardan en procesarse, pero puede pasar con cualquier pedido. Respondió 132 (4 que tenían los workers y 128 de la cola) y se colgó.
+
+**Cómo quedó.** La cola es un struct, `ConnectionQueue`, con dos `Condvar`: los workers esperan en `not_empty` y el aceptador en `not_full`. Cada vez que un worker saca una conexión, avisa por `not_full`. Son dos para que `notify_one` no despierte al hilo equivocado. Siguen siendo 4 workers y 128 lugares: el cambio no aumenta la capacidad, solo evita el cuelgue.
+
+### 2. Las subidas lentas se cortaban a los 45 s (arreglado)
+
+**Qué pasaba.** Los 45 s de `IDLE_TIMEOUT` se contaban desde que se abría la conexión o desde el último pedido completo. Recibir datos no reiniciaba el reloj, así que un pedido que tardaba más en llegar se cortaba aunque siguiera avanzando. El caso más expuesto es el G-code que sube el operador, porque va entero en un solo pedido. Los modelos corren menos riesgo porque van en partes de 64 KB.
+
+**Cómo lo probé.** Hice una subida de 55 s que mandaba un byte por segundo. La conexión se cortó a los 46 s; con el servidor anterior terminaba bien.
+
+**Cómo quedó.** `touch()` se llama cada vez que llegan datos, así que el límite es de 45 s **sin recibir nada**. Saqué el `touch()` que se hacía al completar un pedido, que quedó redundante, y el control de vencimiento de los pedidos incompletos, que ya no podía cortar nada. Si los datos dejan de llegar, la conexión vence igual.
+
+**La contra.** Un cliente que manda de a poco puede ocupar un lugar en la cola durante más tiempo. Me pareció peor cortar una subida legítima.
+
+### 3. Uso de CPU con clientes lentos (pendiente)
+
+**Qué pasa.** Si la respuesta no entra en los buffers y el cliente la recibe más lento de lo que la enviamos, `flush_write` devuelve `Ok(false)` y la conexión vuelve a la cola sin ninguna pausa. Los workers reintentan todo el tiempo. Además, si el cliente deja de leer sin cerrar la conexión, los 45 s no lo cortan. La sección 5.8 de `ARQUITECTURA_Y_DECISIONES.md` dice que al escribir también se duermen 2 ms, pero el código todavía no lo hace.
+
+**Cómo lo probé.** Con un solo cliente lento, el servidor usó unos 2,5 núcleos (252 a 277 % de CPU). Pasó con uno que no leía y también con uno que leía a unos 460 KB/s. Con respuestas de 64 KB y 1 MB no pasó; con 3 MB, sí.
+
+**Qué solución probé.** Al retomar una respuesta pendiente que todavía no se puede terminar de enviar, cerrar la conexión si venció o, si no, esperar 2 ms antes de reencolarla. También llamar a `touch()` cada vez que se logran escribir datos. Sin eso, una descarga lenta se cortaría a los 45 s aunque siguiera avanzando. Resultados con clientes que no leen (para `/health`, la mediana de 60 pedidos):
+
+| Clientes | CPU sin el cambio | CPU con el cambio | `/health` sin el cambio | `/health` con el cambio |
+|---|---|---|---|---|
+| 1 | 258 % | 5 % | 0,3 ms | 0,8 ms |
+| 10 | 336 % | 11 % | 0,8 ms | 4,9 ms |
+| 100 | 341 % | 11 % | 1,1 ms | 54 ms |
+
+La contra es que el worker queda ocupado durante esos 2 ms, y con muchos clientes lentos los demás pedidos esperan un poco más.
+
+**Por qué no está aplicada.** Gonza está investigando si hay una solución mejor y lo va a arreglar él. Saqué el cambio y dejé los tests.
+
+### Tests
+
+**De lo que está arreglado.** Corren con `cargo test`:
+
+- `test_acceptor_resumes_after_the_queue_was_full`: llena la cola y comprueba que todas las conexiones reciban respuesta. Falla sin el arreglo.
+- `test_receiving_data_renews_the_idle_timeout`: si siguen llegando datos, la conexión no se corta. Falla sin el arreglo.
+- `test_connection_without_new_data_expires`: si no llega nada, la conexión vence. Pasa antes y después: comprueba que el límite siga funcionando.
+
+**De lo pendiente.** Están en `server/server.rs` con `#[ignore]`, porque fallan hasta que se arregle y romperían el CI:
+
+| Test | Qué comprueba |
+|---|---|
+| `test_pending_write_does_not_busy_wait` | con un cliente que no lee, el servidor usa menos del 50 % de un núcleo. Solo corre en Linux, porque lee `/proc/self/stat` |
+| `test_pending_write_expires_when_the_client_stops_reading` | si el cliente deja de leer, la conexión vence |
+| `test_pending_write_progress_renews_the_idle_timeout` | enviar datos renueva los 45 s, para no cortar descargas lentas |
+
+Se corren con:
+
+```bash
+cargo test pending_write -- --include-ignored --test-threads=1
+```
+
+Con `--include-ignored` corren los tres, tengan o no el `#[ignore]`, así que el comando sirve también después del arreglo. El `--test-threads=1` hace falta porque el primero mide la CPU de todo el proceso, y otro test corriendo a la vez cambiaría el resultado. Los tres fallan con el código actual y pasan con la solución que probé.
+
+**Ojo con `cargo test -- --ignored`**, el comando del README para los tests de PrusaSlicer: también corre estos tres. Hasta que esté el arreglo va a mostrar 3 fallos, que no son de PrusaSlicer. Después, el de CPU todavía puede fallar con ese comando si corre a la vez que otros tests. Para correr solo los de PrusaSlicer: `cargo test slicer -- --ignored`.
+
+Cuando esté el arreglo:
+
+- A los dos últimos se les puede sacar el `#[ignore]` para que corran en el CI.
+- **El de CPU conviene dejarlo ignorado** y correrlo aparte, porque con el resto de los tests en paralelo podría fallar sin que haya un problema. Hay que actualizar el texto de su `#[ignore]`.
+- El de CPU usa el servidor como un cliente cualquiera, así que sirve para cualquier solución que mantenga `Server::listen`. Los otros dos usan `ConnectionState`, y el de vencimiento también `handle_connection`: si la solución cambia esas partes, hay que adaptarlos, pero lo que comprueban tiene que seguir valiendo.
+
+### Estado
+
+| Verificación | Resultado |
+|---|---|
+| Backend: build con `-Dwarnings` | sin warnings |
+| Backend: `cargo test` | 292 pasan, 0 fallan, 7 ignorados (4 de PrusaSlicer y 3 del problema de CPU) |
+| Backend: `cargo clippy` y `cargo fmt --check` | sin avisos |
+| 400 pedidos a la vez, con los dos arreglos | responde los 400 y `/health` sigue funcionando |
+| Subida de 55 s | termina bien |
+| Subida que se frena o conexión que no manda nada | se cierran a los 45 s |
+
+Todas estas pruebas de red las hice contra el servidor real, con una base y una carpeta temporales. No subí un G-code real desde el navegador. Los tests de PrusaSlicer no los corrí en este paso.
+
+### Pendientes
+
+- **CPU con clientes lentos:** lo arregla Gonza. Después hay que revisar las secciones 2.2 y 5.8 de `ARQUITECTURA_Y_DECISIONES.md`.
+- **Conexiones inactivas:** con 140 conexiones abiertas sin mandar nada, `/health` tardó 44,5 s, porque ocupan la cola hasta que vencen. Lo medí antes de los arreglos, que no cambian ese límite.
+- **Para revisar:** son dos cosas que vi en el código y no probé. `try_read` no limita cuánto acumula en memoria mientras siguen llegando datos. Y si llegan dos pedidos juntos por la misma conexión, el segundo puede quedar esperando.

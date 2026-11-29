@@ -524,4 +524,83 @@ mod tests {
             Step::Done
         ));
     }
+
+    #[cfg(target_os = "linux")]
+    fn process_cpu_time() -> Duration {
+        const TICKS_PER_SECOND: u64 = 100;
+        let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
+        let (_, fields) = stat.rsplit_once(')').unwrap();
+        let ticks: u64 = fields
+            .split_whitespace()
+            .skip(11)
+            .take(2)
+            .map(|value| value.parse::<u64>().unwrap())
+            .sum();
+        Duration::from_millis(ticks * 1000 / TICKS_PER_SECOND)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "falla hasta arreglar la espera activa; mide la CPU de todo el proceso, correr con --test-threads=1"]
+    fn test_pending_write_does_not_busy_wait() {
+        let server = Server::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        thread::spawn(move || server.listen(|_| vec![b'x'; 32 * 1024 * 1024]));
+
+        let mut client = TcpStream::connect(address).unwrap();
+        client
+            .write_all(b"GET / HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        client.read_exact(&mut [0u8; 1]).unwrap();
+        thread::sleep(Duration::from_millis(500));
+
+        let cpu_before = process_cpu_time();
+        let start = Instant::now();
+        thread::sleep(Duration::from_secs(2));
+        let cpu_used = process_cpu_time() - cpu_before;
+        let percent = cpu_used.as_secs_f64() / start.elapsed().as_secs_f64() * 100.0;
+
+        assert!(
+            percent < 50.0,
+            "un cliente que no lee usa {percent:.0} % de CPU"
+        );
+    }
+
+    #[test]
+    #[ignore = "falla hasta que el límite de 45 s se aplique también al escribir"]
+    fn test_pending_write_expires_when_the_client_stops_reading() {
+        let (_client, mut state) = expired_connection();
+        let expired_at = state.last_activity;
+        state.queue_write(&vec![b'x'; 32 * 1024 * 1024], true);
+        assert!(!state.flush_write().unwrap());
+        let block = [b'x'; 64 * 1024];
+        let mut consecutive_blocks = 0;
+        while consecutive_blocks < 20 {
+            if state.stream.write(&block).is_ok() {
+                consecutive_blocks = 0;
+            } else {
+                consecutive_blocks += 1;
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+        state.last_activity = expired_at;
+
+        assert!(matches!(
+            handle_connection(state, &|_| Vec::new()),
+            Step::Done
+        ));
+    }
+
+    #[test]
+    #[ignore = "falla hasta que enviar datos renueve el límite de 45 s"]
+    fn test_pending_write_progress_renews_the_idle_timeout() {
+        let (_client, mut state) = expired_connection();
+        state.queue_write(b"hola", false);
+
+        assert!(state.flush_write().unwrap());
+        assert!(!state.is_expired());
+    }
 }
