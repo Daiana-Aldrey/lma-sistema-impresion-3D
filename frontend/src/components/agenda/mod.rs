@@ -171,7 +171,6 @@ pub fn PrinterAgenda() -> impl IntoView {
                         <button
                             on:click=move |_| {
                                 current_date.update(|d| *d = d.add_days(-1));
-                                show_toast("Fecha actualizada", ToastKind::Info);
                             }
                             title="Día anterior"
                             class="px-2.5 py-1 text-slate-600 hover:text-fiuba-blue hover:bg-white rounded-md transition text-sm font-medium"
@@ -181,7 +180,6 @@ pub fn PrinterAgenda() -> impl IntoView {
                         <button
                             on:click=move |_| {
                                 current_date.set(CalendarDate::today());
-                                show_toast("Mostrando fecha actual", ToastKind::Info);
                             }
                             title="Ir a hoy"
                             class="px-3 py-1 text-slate-700 hover:text-fiuba-blue hover:bg-white rounded-md transition text-sm font-semibold"
@@ -191,7 +189,6 @@ pub fn PrinterAgenda() -> impl IntoView {
                         <button
                             on:click=move |_| {
                                 current_date.update(|d| *d = d.add_days(1));
-                                show_toast("Fecha actualizada", ToastKind::Info);
                             }
                             title="Día siguiente"
                             class="px-2.5 py-1 text-slate-600 hover:text-fiuba-blue hover:bg-white rounded-md transition text-sm font-medium"

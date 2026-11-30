@@ -158,10 +158,10 @@ docker compose up --build
 
 La imagen compila también el frontend, y el backend sirve la página: se abre en **http://localhost:8080** y no hace falta la terminal 2. La primera vez tarda bastante (instala Trunk y compila las dos partes); después se reutiliza lo ya compilado.
 
-La base y los archivos se guardan en la carpeta `data/` de la raíz, por lo que los datos se conservan al apagar el contenedor.
+La base y los archivos se guardan en el volumen `lma-storage` de Docker, por lo que los datos se conservan al apagar el contenedor. Están separados de los de `cargo run` (`lma.db` y `data/files/`).
 
 - Apagar: `docker compose down`
-- Para **borrar todos los datos**, apagar el contenedor y borrar `data/lma.db*` y `data/files/`. `docker compose down -v` no los borra, porque `data/` es una carpeta de la máquina.
+- Apagar y **borrar todos los datos de Docker**: `docker compose down -v`. No borra los de `cargo run`.
 
 > Usar `cargo run` **o** Docker, no los dos a la vez: ambos usan el puerto 8080.
 
@@ -398,7 +398,7 @@ Con Docker, el puerto publicado en la máquina se puede cambiar creando un archi
 ├── Cargo.toml               Dependencias del backend
 ├── build.rs                 Recompila el backend cuando cambian las migraciones
 ├── Dockerfile               Imagen del backend
-├── docker-compose.yml       Backend + volumen para la base
+├── docker-compose.yml       Backend + volumen para la base y los archivos
 ├── scripts/                 Pruebas contra el servidor: subir una solicitud, carga y cliente lento
 ├── migrations/              Scripts SQL que crean y modifican las tablas
 ├── src/                     Backend

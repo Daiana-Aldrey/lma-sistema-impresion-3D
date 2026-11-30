@@ -271,6 +271,7 @@ fn NewRequestForm() -> impl IntoView {
                             id="layer_height"
                             type="text"
                             inputmode="decimal"
+                            maxlength="4"
                             title="Entre 0,08 y 0,40 mm"
                             placeholder="0,2"
                             bind:value=layer_height
@@ -278,7 +279,7 @@ fn NewRequestForm() -> impl IntoView {
                     </div>
                     <div class="field">
                         <label for="infill_percent">"Relleno (%)"</label>
-                        <input id="infill_percent" type="number" min="0" max="100" placeholder="20" bind:value=infill_percent />
+                        <input id="infill_percent" type="text" inputmode="numeric" maxlength="3" title="Entre 0 y 100 %" placeholder="20" bind:value=infill_percent />
                     </div>
                 </div>
 

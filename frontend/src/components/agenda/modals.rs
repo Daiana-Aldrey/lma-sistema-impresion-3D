@@ -1,6 +1,7 @@
 use leptos::prelude::*;
 
 use super::types::{AgendaEntry, EntryState, Printer};
+use crate::calendar::{CalendarDate, format_time, parse_date_time};
 
 /// Detalle de un turno, con las acciones que corresponden a su estado:
 /// sugerido → confirmar · confirmado → iniciar · imprimiendo → finalizó bien / falló.
@@ -23,7 +24,8 @@ where
     let notes = RwSignal::new(String::new());
     let cancelling = RwSignal::new(false);
     let move_printer = RwSignal::new(entry.printer_id);
-    let move_date = RwSignal::new(entry.date.iso());
+    let move_date = RwSignal::new(entry.date.day_first());
+    let invalid_date = RwSignal::new(false);
     let move_time = RwSignal::new(entry.start_time_str());
     let printer_name = printers
         .iter()
@@ -241,20 +243,39 @@ where
                                         })
                                         .collect_view()}
                                 </select>
-                                <input type="date" class="px-2 py-2 border border-slate-300 rounded-lg text-xs" bind:value=move_date />
+                                <input
+                                    type="text"
+                                    maxlength="10"
+                                    placeholder="dd/mm/aaaa"
+                                    title="Fecha: día/mes/año"
+                                    aria-label="Fecha (día/mes/año)"
+                                    style="width: 8rem"
+                                    bind:value=move_date
+                                />
                                 <input type="time" step="300" class="px-2 py-2 border border-slate-300 rounded-lg text-xs" bind:value=move_time />
                                 <button
                                     type="button"
-                                    on:click=move |_| on_move(
-                                        entry_id,
-                                        move_printer.get(),
-                                        format!("{}T{}", move_date.get(), move_time.get()),
-                                    )
+                                    on:click=move |_| {
+                                        let date = CalendarDate::parse_day_first(&move_date.get());
+                                        invalid_date.set(date.is_none());
+                                        if let Some(date) = date {
+                                            on_move(
+                                                entry_id,
+                                                move_printer.get(),
+                                                format!("{}T{}", date.iso(), move_time.get()),
+                                            );
+                                        }
+                                    }
                                     class="px-3 py-2 bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold rounded-lg transition"
                                 >
                                     "Mover"
                                 </button>
                             </div>
+                            {move || invalid_date.get().then(|| view! {
+                                <p class="message error">
+                                    "Ingresá una fecha válida como día/mes/año, por ejemplo 02/12/2026."
+                                </p>
+                            })}
                         </div>
                     })}
                 </div>
@@ -286,7 +307,9 @@ where
     FReject: Fn() + 'static + Copy,
     FAccept: Fn() + 'static + Clone,
 {
-    let when = start.replace('T', " a las ");
+    let when = parse_date_time(&start).map_or(start, |(date, minutes)| {
+        format!("{} a las {}", date.day_first(), format_time(minutes))
+    });
     view! {
         <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[60] flex items-center justify-center p-4">
             <div

@@ -140,7 +140,6 @@ pub enum ViewMode {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ToastKind {
     Success,
-    Info,
     Error,
 }
 

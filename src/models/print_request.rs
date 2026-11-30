@@ -358,7 +358,7 @@ fn optional_number(
                     param_label(name)
                 ))
             })?;
-            if number < min || number > max {
+            if !(min..=max).contains(&number) {
                 return Err(ApplicationError::BadRequest(format!(
                     "el parámetro '{}' debe estar entre {} y {}",
                     param_label(name),

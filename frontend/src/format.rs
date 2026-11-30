@@ -44,7 +44,7 @@ pub fn utc_to_utc_minus_3(timestamp: &str) -> String {
 pub fn local_date(timestamp: &str) -> String {
     let local = utc_to_utc_minus_3(timestamp);
     match local.get(..10).and_then(CalendarDate::parse) {
-        Some(date) => format!("{:02}/{:02}/{}", date.day, date.month, date.year),
+        Some(date) => date.day_first(),
         None => local,
     }
 }

@@ -103,6 +103,20 @@ impl CalendarDate {
         Self::new(year, month, day)
     }
 
+    // Lee una fecha "DD/MM/AAAA".
+    pub fn parse_day_first(text: &str) -> Option<Self> {
+        let mut parts = text.trim().splitn(3, '/');
+        let day = parts.next()?.parse().ok()?;
+        let month = parts.next()?.parse().ok()?;
+        let year = parts.next().filter(|year| year.len() == 4)?.parse().ok()?;
+        Self::new(year, month, day)
+    }
+
+    // formato -> 16/09/2026
+    pub fn day_first(self) -> String {
+        format!("{:02}/{:02}/{:04}", self.day, self.month, self.year)
+    }
+
     pub fn iso(self) -> String {
         format!("{:04}-{:02}-{:02}", self.year, self.month, self.day)
     }
@@ -235,6 +249,20 @@ mod tests {
         assert_eq!(CalendarDate::parse("2028-02-29"), Some(date(2028, 2, 29)));
         assert_eq!(CalendarDate::parse("16/09/2026"), None);
         assert_eq!(date(2026, 9, 6).iso(), "2026-09-06");
+    }
+
+    #[test]
+    fn test_day_first_dates() {
+        for valid in ["02/12/2026", " 2/12/2026 "] {
+            assert_eq!(
+                CalendarDate::parse_day_first(valid),
+                Some(date(2026, 12, 2))
+            );
+        }
+        for invalid in ["12/30/2026", "29/02/2026", "02/12/26", "2026-12-02", ""] {
+            assert_eq!(CalendarDate::parse_day_first(invalid), None, "{invalid}");
+        }
+        assert_eq!(date(2026, 12, 2).day_first(), "02/12/2026");
     }
 
     #[test]

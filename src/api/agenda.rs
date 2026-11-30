@@ -490,6 +490,42 @@ mod tests {
     }
 
     #[test]
+    fn confirmed_entries_cannot_be_moved_to_the_past() {
+        let database = test_database();
+        let id = create_request(&database, 1);
+        agenda_operations::save_sliced_gcode(
+            &database,
+            FileKey {
+                print_request_id: id,
+                file_number: 1,
+            },
+            &read_gcode(";TIME:3600\n"),
+        )
+        .unwrap();
+        agenda_service::approve_request(&database, id, None, &EmailNotifier::noop()).unwrap();
+        let path = format!("/api/v1/agenda/{}", agenda_ids(&database)[0]);
+        let future = send(
+            &database,
+            "PATCH",
+            &path,
+            "printer_id=1&start=2030-01-07T13%3A00",
+        );
+        assert!(future.starts_with("HTTP/1.1 200"), "{future}");
+        send(&database, "POST", &format!("{path}/confirm"), "");
+
+        for outside_hours in ["", "&outside_hours=1"] {
+            let body = format!("printer_id=1&start=2026-02-12T13%3A00{outside_hours}");
+            let refused = send(&database, "PATCH", &path, &body);
+            assert!(refused.contains("ya pasó"), "{refused}");
+        }
+
+        agenda_service::start_due(&database, &EmailNotifier::noop()).unwrap();
+        let entry = database.get_agenda_entry(agenda_ids(&database)[0]).unwrap();
+        assert_eq!(entry.start, "2030-01-07T13:00");
+        assert_eq!(entry.piece_status, PieceStatus::Programada);
+    }
+
+    #[test]
     fn confirmed_entries_start_on_time_when_the_printer_is_free() {
         let database = test_database();
         let id = create_request(&database, 2);

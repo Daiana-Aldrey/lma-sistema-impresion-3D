@@ -203,8 +203,9 @@ pub(crate) fn cancel(
 /// reconoce para preguntarle al operador si igual quiere hacerlo.
 pub(crate) const OUTSIDE_LAB_HOURS: &str = "comienzo de impresión fuera de horario laboral";
 
-/// Mueve un turno. Si arranca fuera del horario del laboratorio solo se acepta cuando el
-/// operador lo pidió explícitamente (`allow_outside_hours`).
+/// Mueve un turno a un horario que todavía no pasó. Si arranca fuera del horario del
+/// laboratorio solo se acepta cuando el operador lo pidió explícitamente
+/// (`allow_outside_hours`).
 pub(crate) fn move_entry(
     database: &Database,
     id: i64,
@@ -212,6 +213,11 @@ pub(crate) fn move_entry(
     start: DateTime<Utc>,
     allow_outside_hours: bool,
 ) -> Result<(), ApplicationError> {
+    if start < lab_now() {
+        return Err(ApplicationError::Conflict(
+            "no se puede mover un turno a un horario que ya pasó".to_string(),
+        ));
+    }
     if !allow_outside_hours && !LabHours::standard().allows_start(start) {
         return Err(ApplicationError::Conflict(OUTSIDE_LAB_HOURS.to_string()));
     }

@@ -23,4 +23,7 @@ services:
     ports:
       - "${APP_PORT:-8080}:8080"
     volumes:
-      - ./data:/app/data
+      - lma-storage:/app/data
+
+volumes:
+  lma-storage:
