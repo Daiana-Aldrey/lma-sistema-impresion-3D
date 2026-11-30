@@ -205,6 +205,19 @@ cargo run
 sqlite3 -header -column lma.db "SELECT * FROM print_requests;"
 ```
 
+### Usar una base temporal para las pruebas (opcional)
+
+`subir_solicitud.sh` y `carga_concurrente.sh` guardan solicitudes en la base. Para no mezclarlas con los datos de `lma.db`, apagar el backend (Ctrl + C) y volver a levantarlo desde la raíz con una base y una carpeta de archivos temporales:
+
+```bash
+mkdir -p /tmp/lma-demo/files
+DATABASE_URL=sqlite:///tmp/lma-demo/lma.db FILES_DIR=/tmp/lma-demo/files cargo run
+```
+
+Con el backend corriendo, ejecutar los comandos y scripts de las secciones siguientes en otra terminal, también desde la raíz.
+
+Para borrar los datos de prueba, apagar el backend y ejecutar `rm -rf /tmp/lma-demo`.
+
 ### Verificar el backend con `curl`
 
 ```bash
@@ -260,8 +273,8 @@ curl http://localhost:8080/api/v1/health
 # Backend (desde la raíz)
 cargo test
 
-# Tests del slicer que necesitan PrusaSlicer instalado
-cargo test -- --ignored
+# Tests ignorados: 4 necesitan PrusaSlicer instalado y 1 mide la CPU (solo en Linux), por eso se corren de a uno
+cargo test -- --ignored --test-threads=1
 
 # Frontend: lector de JSON, codificación de formularios y manejo de errores
 cd frontend
