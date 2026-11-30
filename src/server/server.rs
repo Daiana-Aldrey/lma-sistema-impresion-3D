@@ -249,8 +249,7 @@ where
 /// aún más la latencia ante micro-pausas en redes rápidas sería un
 /// backoff adaptativo/exponencial: contar `WouldBlock` consecutivos en
 /// `ConnectionState` y dormir 1 ms en los primeros intentos, escalando hasta
-/// 10–20 ms si el cliente sigue bloqueado (ver el resto de esta función y la
-/// decisión 5.8 en ARQUITECTURA_Y_DECISIONES.md).
+/// 10–20 ms si el cliente sigue bloqueado.
 fn flush_or_requeue(mut state: ConnectionState) -> Step {
     match state.flush_write() {
         Ok(true) => {
@@ -568,6 +567,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    #[ignore = "mide la CPU de todo el proceso, correr con --test-threads=1"]
     fn test_pending_write_does_not_busy_wait() {
         let server = Server::bind("127.0.0.1:0").unwrap();
         let address = server.local_addr().unwrap();
@@ -596,7 +596,6 @@ mod tests {
     }
 
     #[test]
-    // #[ignore = "falla hasta que el límite de 45 s se aplique también al escribir"]
     fn test_pending_write_expires_when_the_client_stops_reading() {
         let (_client, mut state) = expired_connection();
         let expired_at = state.last_activity;
@@ -621,7 +620,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "falla hasta que enviar datos renueve el límite de 45 s"]
     fn test_pending_write_progress_renews_the_idle_timeout() {
         let (_client, mut state) = expired_connection();
         state.queue_write(b"hola", false);

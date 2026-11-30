@@ -9,7 +9,7 @@ use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
-/// Tiempo máximo que una conexión puede permanecer sin recibir datos.
+/// Tiempo máximo que una conexión puede permanecer sin recibir ni enviar datos.
 /// Cubre tanto pedidos que quedaron a medias como conexiones keep-alive abandonadas.
 pub(crate) const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 
@@ -111,7 +111,10 @@ impl ConnectionState {
                         "socket cerrado al escribir la respuesta",
                     ));
                 }
-                Ok(n) => self.write_cursor += n,
+                Ok(n) => {
+                    self.write_cursor += n;
+                    self.touch();
+                }
                 Err(err) if err.kind() == io::ErrorKind::WouldBlock => return Ok(false),
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
                 Err(err) => return Err(err),
