@@ -243,10 +243,16 @@ curl -b cookies.txt http://localhost:8080/api/v1/print-requests
 
 ### Verificar la concurrencia
 
-**Varios clientes a la vez:** envía 20 solicitudes completas en paralelo (crea su propio STL). Al final tiene que decir `Completas: 20 de 20`:
+**Varios clientes a la vez:** envía 20 solicitudes completas en paralelo, cada una con un STL de prueba que crea el script. Al final tiene que decir `Completas: 20 de 20`:
 
 ```bash
 ./scripts/carga_concurrente.sh
+```
+
+También se puede indicar la cantidad de clientes y el archivo que sube cada uno:
+
+```bash
+./scripts/carga_concurrente.sh 50 "/ruta/a/tu_pieza.stl"
 ```
 
 **Un cliente lento no bloquea a los demás:** manda un pedido grande despacio y, mientras tanto, mide `/health`, que tiene que responder en milisegundos. La subida lenta termina con `HTTP 400`, porque no es una solicitud válida: así la prueba no guarda nada.
