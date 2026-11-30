@@ -14,7 +14,12 @@ const PARAMS: &[Param] = &[
         icon: "🧵",
         title: "Material",
         text: "El plástico con el que se imprime la pieza.",
-        options: &["PLA · fácil", "PETG · resistente", "ABS · técnico", "TPU · flexible"],
+        options: &[
+            "PLA · fácil",
+            "PETG · resistente",
+            "ABS · técnico",
+            "TPU · flexible",
+        ],
     },
     Param {
         icon: "📏",

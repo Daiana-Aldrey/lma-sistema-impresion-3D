@@ -13,19 +13,20 @@ use lettre::message::{Mailbox, header::ContentType};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{Message, SmtpTransport, Transport};
 
-use crate::config::{EmailConfig, LAB_EMAIL_FROM, SmtpTlsMode};
+use crate::config::{DEFAULT_PUBLIC_URL, EmailConfig, LAB_EMAIL_FROM, SmtpTlsMode};
 use crate::db::Database;
-use crate::models::agenda::PendingNotification;
+use crate::models::agenda::{EmailSenderMode, NotificationRecord, PendingNotification};
+use crate::utils::error::ApplicationError;
 use crate::utils::{log_error, log_info};
 
 const RETRY_INTERVAL: Duration = Duration::from_secs(60);
 const SMTP_TIMEOUT: Duration = Duration::from_secs(15);
 
-
 #[derive(Clone)]
-pub struct EmailNotifier {
+pub(crate) struct EmailNotifier {
     sender: Option<Sender<()>>,
     global_from: String,
+    public_url: String,
 }
 
 impl Default for EmailNotifier {
@@ -35,25 +36,31 @@ impl Default for EmailNotifier {
 }
 
 impl EmailNotifier {
-    pub fn noop() -> Self {
+    pub(crate) fn noop() -> Self {
         Self {
             sender: None,
             global_from: LAB_EMAIL_FROM.to_string(),
+            public_url: DEFAULT_PUBLIC_URL.to_string(),
         }
     }
 
-    pub fn with_global_from(global_from: impl Into<String>) -> Self {
+    fn without_worker(config: EmailConfig) -> Self {
         Self {
             sender: None,
-            global_from: global_from.into(),
+            global_from: config.from_address,
+            public_url: config.public_url,
         }
     }
 
-    pub fn global_from(&self) -> &str {
+    pub(crate) fn global_from(&self) -> &str {
         &self.global_from
     }
 
-    pub fn wake(&self) {
+    pub(crate) fn public_url(&self) -> &str {
+        &self.public_url
+    }
+
+    pub(crate) fn wake(&self) {
         if let Some(sender) = &self.sender {
             let _ = sender.send(());
         }
@@ -64,13 +71,13 @@ impl EmailNotifier {
 /// configurado, devuelve un notificador inactivo y los correos solo quedan en la base.
 /// Si `SMTP_HOST=mock`, levanta un servidor SMTP de juguete en `127.0.0.1` que registra
 /// cada correo recibido en la consola.
-pub fn start_worker(mut config: EmailConfig, database: Arc<Database>) -> EmailNotifier {
+pub(crate) fn start_worker(mut config: EmailConfig, database: Arc<Database>) -> EmailNotifier {
     if config.smtp_host.is_none() {
         log_info(&format!(
             "Email worker disabled (SMTP_HOST not set; sender configured as {})",
             config.from_address
         ));
-        return EmailNotifier::with_global_from(config.from_address);
+        return EmailNotifier::without_worker(config);
     }
 
     if config.is_mock() {
@@ -88,7 +95,7 @@ pub fn start_worker(mut config: EmailConfig, database: Arc<Database>) -> EmailNo
             }
             Err(err) => {
                 log_error(&format!("Could not start mock SMTP server: {}", err));
-                return EmailNotifier::with_global_from(config.from_address);
+                return EmailNotifier::without_worker(config);
             }
         }
     }
@@ -97,7 +104,7 @@ pub fn start_worker(mut config: EmailConfig, database: Arc<Database>) -> EmailNo
         Ok(client) => client,
         Err(err) => {
             log_error(&format!("Could not configure SMTP client: {}", err));
-            return EmailNotifier::with_global_from(config.from_address);
+            return EmailNotifier::without_worker(config);
         }
     };
 
@@ -134,12 +141,13 @@ pub fn start_worker(mut config: EmailConfig, database: Arc<Database>) -> EmailNo
     EmailNotifier {
         sender: Some(sender),
         global_from: config.from_address,
+        public_url: config.public_url,
     }
 }
 
 /// Intenta enviar todas las notificaciones pendientes (`sent_at IS NULL`) usando `send_fn`.
 /// Las que se envían se marcan con `sent_at`; las que fallan quedan pendientes para reintentar.
-pub fn process_pending<F>(database: &Database, mut send_fn: F)
+pub(crate) fn process_pending<F>(database: &Database, mut send_fn: F)
 where
     F: FnMut(&PendingNotification) -> Result<(), String>,
 {
@@ -222,10 +230,12 @@ fn build_message(
     default_from: &Mailbox,
     notification: &PendingNotification,
 ) -> Result<Message, String> {
-    let to_mailbox: Mailbox = notification
-        .email
-        .parse()
-        .map_err(|err| format!("email destinatario inválido '{}': {}", notification.email, err))?;
+    let to_mailbox: Mailbox = notification.email.parse().map_err(|err| {
+        format!(
+            "email destinatario inválido '{}': {}",
+            notification.email, err
+        )
+    })?;
     let (sender_mailbox, is_operator) = resolve_sender_mailbox(default_from, notification)?;
 
     let mut builder = Message::builder()
@@ -384,7 +394,10 @@ fn log_mock_email(mail_from: &str, rcpt_to: &[String], raw_data: &str) {
     if !subject.is_empty() {
         summary.push_str(&format!("\n  Subject: {}", subject));
     }
-    summary.push_str(&format!("\n  ---\n  {}", decoded_body.trim_end().replace('\n', "\n  ")));
+    summary.push_str(&format!(
+        "\n  ---\n  {}",
+        decoded_body.trim_end().replace('\n', "\n  ")
+    ));
     log_info(&summary);
 }
 
@@ -483,12 +496,31 @@ fn decode_base64_utf8(input: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+pub(crate) fn list_notifications(
+    database: &Database,
+) -> Result<Vec<NotificationRecord>, ApplicationError> {
+    database.list_notifications()
+}
+
+pub(crate) fn sender_mode(database: &Database) -> Result<EmailSenderMode, ApplicationError> {
+    database.email_sender_mode()
+}
+
+pub(crate) fn set_sender_mode(
+    database: &Database,
+    mode: EmailSenderMode,
+) -> Result<(), ApplicationError> {
+    database.set_email_sender_mode(mode)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::db::test_support::{test_database, unknown_parameters};
+    use crate::models::print_file::FileKey;
     use crate::models::print_request::{NewPrintFile, NewPrintRequest};
-    use crate::slicer::stl_file::FileKey;
+    use crate::service::agenda_operations;
+    use crate::slicer::gcode_info::read_gcode;
 
     fn sample_notification(email: &str) -> PendingNotification {
         PendingNotification {
@@ -575,39 +607,43 @@ mod tests {
         assert!(database.pending_notifications().unwrap().is_empty());
 
         // Avanzamos hasta inicio y finalización para comprobar las tres instancias.
-        database.approve_request(request.id, None).unwrap();
-        database
-            .save_gcode(
-                FileKey {
-                    print_request_id: request.id,
-                    file_number: 1,
-                },
-                ";TIME:600\nG28\n",
-            )
-            .unwrap();
+        agenda_operations::approve(&database, request.id, None).unwrap();
+        agenda_operations::save_sliced_gcode(
+            &database,
+            FileKey {
+                print_request_id: request.id,
+                file_number: 1,
+            },
+            &read_gcode(";TIME:600\nG28\n"),
+        )
+        .unwrap();
         let mut scheduler_now = chrono::Utc::now();
         scheduler_now += chrono::Duration::days(1);
-        database
-            .plan_suggestions(scheduler_now, &crate::models::scheduler::LabHours::standard())
-            .unwrap();
+        agenda_operations::plan_suggestions(
+            &database,
+            scheduler_now,
+            &crate::models::scheduler::LabHours::standard(),
+        )
+        .unwrap();
         let entry_id = database
             .list_agenda("2000-01-01T00:00", "2100-01-01T00:00")
             .unwrap()[0]
             .id;
-        database.confirm_entry(entry_id).unwrap();
-        database.start_entry(entry_id, chrono::Utc::now()).unwrap();
-        database.finish_entry(entry_id, true, None, chrono::Utc::now()).unwrap();
+        agenda_operations::confirm_entry(&database, entry_id).unwrap();
+        agenda_operations::start_entry(&database, entry_id, chrono::Utc::now()).unwrap();
+        agenda_operations::finish_entry(&database, entry_id, true, None, chrono::Utc::now())
+            .unwrap();
 
         let mut remaining_kinds = Vec::new();
         process_pending(&database, |item| {
             remaining_kinds.push(item.kind.clone());
             Ok(())
         });
-        assert_eq!(remaining_kinds, vec!["inicio", "listo"]);
+        assert_eq!(remaining_kinds, vec!["aprobada", "inicio", "listo"]);
         assert!(database.pending_notifications().unwrap().is_empty());
         assert_eq!(
             database.notification_kinds(request.id).unwrap(),
-            vec!["recibida", "inicio", "listo"]
+            vec!["recibida", "aprobada", "inicio", "listo"]
         );
     }
 
@@ -621,6 +657,7 @@ mod tests {
             smtp_password: None,
             from_address: LAB_EMAIL_FROM.to_string(),
             smtp_tls: SmtpTlsMode::StartTls,
+            public_url: DEFAULT_PUBLIC_URL.to_string(),
         };
         let notifier = start_worker(config, database);
         notifier.wake();
@@ -644,6 +681,7 @@ mod tests {
             smtp_password: None,
             from_address: LAB_EMAIL_FROM.to_string(),
             smtp_tls: SmtpTlsMode::None,
+            public_url: DEFAULT_PUBLIC_URL.to_string(),
         };
         let notifier = start_worker(config, Arc::clone(&database));
 
@@ -665,9 +703,18 @@ mod tests {
         notifier.wake();
 
         let transcript = smtp_server.join().unwrap();
-        assert!(transcript.contains("MAIL FROM:<lma@fi.uba.ar>"), "{transcript}");
-        assert!(transcript.contains("RCPT TO:<ana@fi.uba.ar>"), "{transcript}");
-        assert!(transcript.contains("Recibimos tu solicitud LMA-"), "{transcript}");
+        assert!(
+            transcript.contains("MAIL FROM:<lma@fi.uba.ar>"),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("RCPT TO:<ana@fi.uba.ar>"),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("Recibimos tu solicitud LMA-"),
+            "{transcript}"
+        );
 
         // Damos un instante mínimo para que mark_notification_sent termine tras el QUIT.
         for _ in 0..20 {
@@ -689,6 +736,7 @@ mod tests {
             smtp_password: None,
             from_address: "lma@fi.uba.ar".to_string(),
             smtp_tls: SmtpTlsMode::StartTls,
+            public_url: DEFAULT_PUBLIC_URL.to_string(),
         };
         let notifier = start_worker(config, Arc::clone(&database));
 
@@ -720,7 +768,10 @@ mod tests {
 
     #[test]
     fn test_decode_body_formats() {
-        assert_eq!(decode_body("Hola=20Mart=C3=ADn=\n!", "quoted-printable"), "Hola Martín!");
+        assert_eq!(
+            decode_body("Hola=20Mart=C3=ADn=\n!", "quoted-printable"),
+            "Hola Martín!"
+        );
         assert_eq!(decode_body("SG9sYSBNYXJ0w61u", "base64"), "Hola Martín");
         assert_eq!(decode_body("Texto plano", "7bit"), "Texto plano");
     }

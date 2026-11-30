@@ -4,25 +4,28 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Lee un archivo .env sin modificar las variables del proceso.
-pub fn load_dotenv_file(path: &Path) -> HashMap<String, String> {
+pub(crate) fn load_dotenv_file(path: &Path) -> HashMap<String, String> {
     let Ok(content) = fs::read_to_string(path) else {
         return HashMap::new();
     };
     parse_dotenv(&content)
 }
 
-pub fn load_dotenv() -> HashMap<String, String> {
+pub(crate) fn load_dotenv() -> HashMap<String, String> {
     load_dotenv_file(Path::new(".env"))
 }
 
-pub fn parse_dotenv(content: &str) -> HashMap<String, String> {
+pub(crate) fn parse_dotenv(content: &str) -> HashMap<String, String> {
     let mut values = HashMap::new();
     for raw_line in content.lines() {
         let line = raw_line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let line = line.strip_prefix("export ").map(str::trim_start).unwrap_or(line);
+        let line = line
+            .strip_prefix("export ")
+            .map(str::trim_start)
+            .unwrap_or(line);
         let Some((raw_key, raw_value)) = line.split_once('=') else {
             continue;
         };
@@ -47,25 +50,26 @@ fn unquote_env_value(value: &str) -> String {
 }
 
 /// Busca primero en las variables de entorno del proceso y, si no está, en el `.env`.
-pub fn lookup_env(dotenv: &HashMap<String, String>, name: &str) -> Option<String> {
+pub(crate) fn lookup_env(dotenv: &HashMap<String, String>, name: &str) -> Option<String> {
     env::var(name).ok().or_else(|| dotenv.get(name).cloned())
 }
 
 #[derive(Debug)]
-pub struct ServerConfiguration {
-    pub host: String,
-    pub port: u16,
-    pub database_url: String,
-    pub static_dir: PathBuf,
+pub(crate) struct ServerConfiguration {
+    pub(crate) host: String,
+    pub(crate) port: u16,
+    pub(crate) database_url: String,
+    pub(crate) static_dir: PathBuf,
+    pub(crate) files_dir: PathBuf,
 }
 
 impl ServerConfiguration {
     #[cfg(test)]
-    pub fn load_from_environment_variables() -> Self {
+    pub(crate) fn load_from_environment_variables() -> Self {
         Self::from_lookup(|name| env::var(name).ok())
     }
 
-    pub fn load_from_dotenv(dotenv: &HashMap<String, String>) -> Self {
+    pub(crate) fn load_from_dotenv(dotenv: &HashMap<String, String>) -> Self {
         Self::from_lookup(|name| lookup_env(dotenv, name))
     }
 
@@ -77,21 +81,43 @@ impl ServerConfiguration {
             .parse::<u16>()
             .unwrap_or(8080);
 
-        let database_url =
-            get("DATABASE_URL").unwrap_or_else(|| "sqlite://lma.db".to_string());
+        let database_url = get("DATABASE_URL").unwrap_or_else(|| "sqlite://lma.db".to_string());
 
         let static_dir = get("STATIC_DIR").unwrap_or_else(|| "frontend/dist".to_string());
+
+        let files_dir = get("FILES_DIR").unwrap_or_else(|| "data/files".to_string());
 
         ServerConfiguration {
             host,
             port,
             database_url,
             static_dir: PathBuf::from(static_dir),
+            files_dir: PathBuf::from(files_dir),
         }
     }
 
-    pub fn get_address(&self) -> String {
+    pub(crate) fn get_address(&self) -> String {
         format!("{}:{}", self.host, self.port)
+    }
+}
+
+pub(crate) struct SlicerConfig {
+    pub(crate) program: String,
+    pub(crate) profile_path: String,
+}
+
+impl SlicerConfig {
+    pub(crate) fn load_from_dotenv(dotenv: &HashMap<String, String>) -> Self {
+        Self::from_lookup(|name| lookup_env(dotenv, name))
+    }
+
+    fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
+        let program = get("SLICER_PROGRAM").unwrap_or_else(|| "prusa-slicer".to_string());
+        let profile_path = get("SLICER_PROFILE").unwrap_or_else(|| "slicer/config.ini".to_string());
+        SlicerConfig {
+            program,
+            profile_path,
+        }
     }
 }
 
@@ -99,28 +125,26 @@ const DEFAULT_SESSION_HOURS: i64 = 8;
 const DEFAULT_ADMIN_PASSWORD: &str = "12345678";
 
 /// Datos del superadmin inicial (solo se usan si todavía no existe) y duración de las sesiones.
-pub struct AuthConfig {
-    pub admin_username: String,
-    pub admin_email: String,
-    pub admin_password: String,
-    pub session_hours: i64,
+pub(crate) struct AuthConfig {
+    pub(crate) admin_username: String,
+    pub(crate) admin_email: String,
+    pub(crate) admin_password: String,
+    pub(crate) session_hours: i64,
 }
 
 impl AuthConfig {
     #[cfg(test)]
-    pub fn load_from_environment_variables() -> Self {
+    pub(crate) fn load_from_environment_variables() -> Self {
         Self::from_lookup(|name| env::var(name).ok())
     }
 
-    pub fn load_from_dotenv(dotenv: &HashMap<String, String>) -> Self {
+    pub(crate) fn load_from_dotenv(dotenv: &HashMap<String, String>) -> Self {
         Self::from_lookup(|name| lookup_env(dotenv, name))
     }
 
     fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
-        let admin_username =
-            get("ADMIN_USERNAME").unwrap_or_else(|| "LMAFIUBA".to_string());
-        let admin_email =
-            get("ADMIN_EMAIL").unwrap_or_else(|| "lma@fi.uba.ar".to_string());
+        let admin_username = get("ADMIN_USERNAME").unwrap_or_else(|| "LMAFIUBA".to_string());
+        let admin_email = get("ADMIN_EMAIL").unwrap_or_else(|| "lma@fi.uba.ar".to_string());
         let admin_password =
             get("ADMIN_PASSWORD").unwrap_or_else(|| DEFAULT_ADMIN_PASSWORD.to_string());
         let session_hours = parse_session_hours(get("SESSION_HOURS"));
@@ -133,7 +157,7 @@ impl AuthConfig {
         }
     }
 
-    pub fn uses_default_password(&self) -> bool {
+    pub(crate) fn uses_default_password(&self) -> bool {
         self.admin_password == DEFAULT_ADMIN_PASSWORD
     }
 }
@@ -146,11 +170,12 @@ fn parse_session_hours(value: Option<String>) -> i64 {
 }
 
 const DEFAULT_SMTP_PORT: u16 = 587;
+pub(crate) const DEFAULT_PUBLIC_URL: &str = "http://localhost:8080";
 /// Correo único obligatorio del laboratorio para el modo global y los avisos de recepción.
-pub const LAB_EMAIL_FROM: &str = "lma@fi.uba.ar";
+pub(crate) const LAB_EMAIL_FROM: &str = "lma@fi.uba.ar";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SmtpTlsMode {
+pub(crate) enum SmtpTlsMode {
     StartTls,
     Tls,
     None,
@@ -160,22 +185,23 @@ pub enum SmtpTlsMode {
 /// real queda deshabilitado y las notificaciones solo quedan registradas en la base.
 /// Si `smtp_host` es `"mock"`, el servidor levanta un SMTP de juguete local para pruebas/demos.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EmailConfig {
-    pub smtp_host: Option<String>,
-    pub smtp_port: u16,
-    pub smtp_user: Option<String>,
-    pub smtp_password: Option<String>,
-    pub from_address: String,
-    pub smtp_tls: SmtpTlsMode,
+pub(crate) struct EmailConfig {
+    pub(crate) smtp_host: Option<String>,
+    pub(crate) smtp_port: u16,
+    pub(crate) smtp_user: Option<String>,
+    pub(crate) smtp_password: Option<String>,
+    pub(crate) from_address: String,
+    pub(crate) smtp_tls: SmtpTlsMode,
+    pub(crate) public_url: String,
 }
 
 impl EmailConfig {
     #[cfg(test)]
-    pub fn load_from_environment_variables() -> Self {
+    pub(crate) fn load_from_environment_variables() -> Self {
         Self::from_lookup(|name| env::var(name).ok())
     }
 
-    pub fn load_from_dotenv(dotenv: &HashMap<String, String>) -> Self {
+    pub(crate) fn load_from_dotenv(dotenv: &HashMap<String, String>) -> Self {
         Self::from_lookup(|name| lookup_env(dotenv, name))
     }
 
@@ -186,6 +212,10 @@ impl EmailConfig {
         let smtp_password = optional_value(get("SMTP_PASSWORD"));
         let from_address = LAB_EMAIL_FROM.to_string();
         let smtp_tls = parse_smtp_tls(get("SMTP_TLS"));
+        let public_url = optional_value(get("PUBLIC_URL"))
+            .unwrap_or_else(|| DEFAULT_PUBLIC_URL.to_string())
+            .trim_end_matches('/')
+            .to_string();
 
         EmailConfig {
             smtp_host,
@@ -194,10 +224,11 @@ impl EmailConfig {
             smtp_password,
             from_address,
             smtp_tls,
+            public_url,
         }
     }
 
-    pub fn is_mock(&self) -> bool {
+    pub(crate) fn is_mock(&self) -> bool {
         self.smtp_host
             .as_deref()
             .is_some_and(|host| host.trim().eq_ignore_ascii_case("mock"))
@@ -218,7 +249,11 @@ fn parse_smtp_port(value: Option<String>) -> u16 {
 }
 
 fn parse_smtp_tls(value: Option<String>) -> SmtpTlsMode {
-    match value.as_deref().map(|text| text.trim().to_ascii_lowercase()).as_deref() {
+    match value
+        .as_deref()
+        .map(|text| text.trim().to_ascii_lowercase())
+        .as_deref()
+    {
         Some("tls" | "smtps" | "implicit") => SmtpTlsMode::Tls,
         Some("none" | "plain" | "off") => SmtpTlsMode::None,
         _ => SmtpTlsMode::StartTls,
@@ -236,6 +271,7 @@ mod tests {
         assert_eq!(config.port, 8080);
         assert_eq!(config.database_url, "sqlite://lma.db");
         assert_eq!(config.static_dir, PathBuf::from("frontend/dist"));
+        assert_eq!(config.files_dir, PathBuf::from("data/files"));
     }
 
     #[test]
@@ -262,6 +298,17 @@ mod tests {
         assert_eq!(config.from_address, "lma@fi.uba.ar");
         assert_eq!(config.smtp_port, 587);
         assert_eq!(config.smtp_tls, SmtpTlsMode::StartTls);
+        assert_eq!(config.public_url, DEFAULT_PUBLIC_URL);
+    }
+
+    #[test]
+    fn test_public_url_has_no_trailing_slash() {
+        let public_url = |value: &str| {
+            EmailConfig::from_lookup(|name| (name == "PUBLIC_URL").then(|| value.to_string()))
+                .public_url
+        };
+        assert_eq!(public_url(" https://lma.example/ "), "https://lma.example");
+        assert_eq!(public_url("  "), DEFAULT_PUBLIC_URL);
     }
 
     #[test]
@@ -273,7 +320,10 @@ mod tests {
         }
 
         assert_eq!(parse_smtp_tls(None), SmtpTlsMode::StartTls);
-        assert_eq!(parse_smtp_tls(Some("starttls".to_string())), SmtpTlsMode::StartTls);
+        assert_eq!(
+            parse_smtp_tls(Some("starttls".to_string())),
+            SmtpTlsMode::StartTls
+        );
         assert_eq!(parse_smtp_tls(Some("TLS".to_string())), SmtpTlsMode::Tls);
         assert_eq!(parse_smtp_tls(Some("none".to_string())), SmtpTlsMode::None);
     }
@@ -285,6 +335,7 @@ mod tests {
             port: 3000,
             database_url: "sqlite://test.db".to_string(),
             static_dir: PathBuf::from("frontend/dist"),
+            files_dir: PathBuf::from("data/files"),
         };
         assert_eq!(config.get_address(), "127.0.0.1:3000")
     }

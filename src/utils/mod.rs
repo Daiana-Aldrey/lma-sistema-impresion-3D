@@ -1,5 +1,6 @@
-pub mod error;
-pub mod logger;
+pub(crate) mod error;
+pub(crate) mod json;
+pub(crate) mod logger;
 
-pub use error::ApplicationError;
-pub use logger::{LogLevel, Logger, log_error, log_info};
+pub(crate) use error::ApplicationError;
+pub(crate) use logger::{LogLevel, Logger, log_error, log_info};

@@ -5,7 +5,7 @@ use crate::models::scheduler::queue::JobRequest;
 use crate::models::scheduler::time_range::TimeRange;
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
-pub enum PrinterStatus {
+pub(crate) enum PrinterStatus {
     Available,
     Busy,
     Maintenance,
@@ -13,7 +13,7 @@ pub enum PrinterStatus {
 }
 
 impl PrinterStatus {
-    pub fn as_str(&self) -> &'static str {
+    pub(crate) fn as_str(&self) -> &'static str {
         match self {
             PrinterStatus::Available => "available",
             PrinterStatus::Busy => "busy",
@@ -22,7 +22,7 @@ impl PrinterStatus {
         }
     }
 
-    pub fn parse(text: &str) -> Option<Self> {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
         match text.trim().to_lowercase().as_str() {
             "available" => Some(PrinterStatus::Available),
             "busy" => Some(PrinterStatus::Busy),
@@ -34,17 +34,17 @@ impl PrinterStatus {
 }
 
 #[derive(Debug)]
-pub struct Printer {
-    pub id: i64,
-    pub name: String,
-    pub status: PrinterStatus,
-    pub occupied_slots: Vec<TimeRange>,
-    pub max_capacity_mm3: Option<u64>,
-    pub supported_materials: Vec<String>,
+pub(crate) struct Printer {
+    pub(crate) id: i64,
+    pub(crate) name: String,
+    pub(crate) status: PrinterStatus,
+    pub(crate) occupied_slots: Vec<TimeRange>,
+    pub(crate) max_capacity_mm3: Option<u64>,
+    pub(crate) supported_materials: Vec<String>,
 }
 
 impl Printer {
-    pub fn new(id: i64) -> Self {
+    pub(crate) fn new(id: i64) -> Self {
         Self {
             id,
             name: format!("Impresora {id}"),
@@ -55,14 +55,14 @@ impl Printer {
         }
     }
 
-    pub fn with_details(id: i64, name: String, max_capacity_mm3: Option<u64>) -> Self {
+    pub(crate) fn with_details(id: i64, name: String, max_capacity_mm3: Option<u64>) -> Self {
         let mut printer = Self::new(id);
         printer.name = name;
         printer.max_capacity_mm3 = max_capacity_mm3;
         printer
     }
 
-    pub fn supports(&self, job: &JobRequest) -> bool {
+    pub(crate) fn supports(&self, job: &JobRequest) -> bool {
         let capacity_supported = match (job.required_capacity_mm3, self.max_capacity_mm3) {
             (Some(required), Some(maximum)) => required <= maximum,
             (Some(_), None) => false,
@@ -79,7 +79,7 @@ impl Printer {
 
     // Acepta trabajos (no está en mantenimiento ni apagada) y el turno no se superpone con
     // los ocupados. Puede estar ocupada imprimiendo: los turnos se agendan uno detrás de otro.
-    pub fn is_available_at(&self, proposed_slot: &TimeRange) -> bool {
+    pub(crate) fn is_available_at(&self, proposed_slot: &TimeRange) -> bool {
         if !self.accepts_jobs() {
             return false;
         }
@@ -91,7 +91,7 @@ impl Printer {
     }
 
     // El horario es el del laboratorio, el mismo para todas las impresoras.
-    pub fn find_next_slot(
+    pub(crate) fn find_next_slot(
         &self,
         current_time: DateTime<Utc>,
         duration_minutes: u32,
@@ -100,13 +100,12 @@ impl Printer {
         calendar::find_available_slot(current_time, duration_minutes, hours, &self.occupied_slots)
     }
 
-    pub fn assign_slot(&mut self, slot: TimeRange) {
+    pub(crate) fn assign_slot(&mut self, slot: TimeRange) {
         self.occupied_slots.push(slot);
         self.status = PrinterStatus::Busy;
     }
 
-    // Una impresora en mantenimiento o apagada no puede recibir trabajos desde la agenda.
-    pub fn accepts_jobs(&self) -> bool {
+    pub(crate) fn accepts_jobs(&self) -> bool {
         !matches!(
             self.status,
             PrinterStatus::Maintenance | PrinterStatus::Offline
@@ -115,7 +114,7 @@ impl Printer {
 
     // Indica si el turno no se superpone con los ya ocupados. `ignored` permite excluir
     // el turno actual de un trabajo que se está moviendo dentro de la misma impresora.
-    pub fn is_free_during(&self, slot: &TimeRange, ignored: Option<&TimeRange>) -> bool {
+    pub(crate) fn is_free_during(&self, slot: &TimeRange, ignored: Option<&TimeRange>) -> bool {
         !self
             .occupied_slots
             .iter()
@@ -123,8 +122,7 @@ impl Printer {
             .any(|occupied| occupied.overlaps(slot))
     }
 
-    // Libera un turno, si la impresora se queda sin trabajos vuelve a estar disponible.
-    pub fn release_slot(&mut self, slot: &TimeRange) {
+    pub(crate) fn release_slot(&mut self, slot: &TimeRange) {
         if let Some(position) = self
             .occupied_slots
             .iter()
@@ -146,17 +144,8 @@ mod tests {
     use chrono::{Duration, TimeZone};
 
     fn sample_job(capacity: Option<u64>, material: Option<&str>) -> JobRequest {
-        let now = Utc.with_ymd_and_hms(2026, 10, 26, 9, 0, 0).unwrap();
         JobRequest {
-            ticket: Ticket::new(
-                1,
-                "Ana".to_string(),
-                "ana@fi.uba.ar".to_string(),
-                None,
-                "Pieza".to_string(),
-                None,
-                now,
-            ),
+            ticket: Ticket::new(1),
             piece_number: 1,
             priority: Priority::Fiuba,
             duration_minutes: 60,
@@ -222,7 +211,10 @@ mod tests {
     fn busy_printer_is_available_for_a_later_slot_but_not_in_maintenance() {
         let mut printer = Printer::new(1);
         let start = Utc.with_ymd_and_hms(2026, 10, 26, 9, 0, 0).unwrap();
-        let first = TimeRange::Absolute { start, end: start + Duration::hours(1) };
+        let first = TimeRange::Absolute {
+            start,
+            end: start + Duration::hours(1),
+        };
         let later = TimeRange::Absolute {
             start: start + Duration::hours(1),
             end: start + Duration::hours(2),

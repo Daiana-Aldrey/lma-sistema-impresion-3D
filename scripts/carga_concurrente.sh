@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
-# Sube N archivos STL en paralelo a POST /api/v1/print-requests y mide cada pedido.
-# Uso: ./carga_concurrente.sh [N=20] [URL=http://localhost:8080]
+# Envía N solicitudes completas en paralelo (ver subir_solicitud.sh) y cuenta cuántas se guardan.
+# Uso: ./carga_concurrente.sh [N=20] [ARCHIVO=STL de prueba] [URL=http://localhost:8080]
 set -u
 N=${1:-20}
-URL=${2:-http://localhost:8080}
+ARCHIVO=${2:-}
+URL=${3:-http://localhost:8080}
 DIR=$(mktemp -d)
 trap 'rm -rf "$DIR"' EXIT
 
-# STL ASCII mínimo y válido: un tetraedro de 10 mm
-cat > "$DIR/pieza.stl" <<'EOF'
+if [[ -z $ARCHIVO ]]; then
+  ARCHIVO="$DIR/pieza.stl"
+  # STL ASCII mínimo y válido: un tetraedro de 10 mm
+  cat > "$ARCHIVO" <<'EOF'
 solid tetra
 facet normal 0 0 -1
  outer loop
@@ -40,22 +43,21 @@ facet normal 0.577 0.577 0.577
 endfacet
 endsolid tetra
 EOF
+elif [[ ! -f $ARCHIVO ]]; then
+  echo "No existe el archivo: $ARCHIVO" >&2
+  exit 1
+fi
 
-echo "Lanzando $N subidas concurrentes a $URL ..."
-inicio=$(date +%s.%N)
+SUBIR="$(dirname "$0")/subir_solicitud.sh"
+
+echo "Lanzando $N solicitudes concurrentes a $URL ..."
+inicio=$(date +%s%N)
 for i in $(seq 1 "$N"); do
-  curl -s -o "$DIR/resp_$i.txt" \
-    -w "cliente $i -> HTTP %{http_code} en %{time_total}s\n" \
-    -X POST "$URL/api/v1/print-requests" \
-    -F "name=Cliente $i" \
-    -F "email=cliente$i@fi.uba.ar" \
-    -F "description=Prueba de concurrencia $i" \
-    -F "stl=@$DIR/pieza.stl" &
+  bash "$SUBIR" "$ARCHIVO" "Cliente $i" "cliente$i@example.com" "$URL" >"$DIR/resp_$i.txt" 2>&1 &
 done
 wait
-fin=$(date +%s.%N)
+fin=$(date +%s%N)
 
+cat "$DIR"/resp_*.txt
 echo
-echo "Tiempo total: $(echo "$fin - $inicio" | bc)s"
-echo "Respuestas distintas de 2xx:"
-grep -L '"id"' "$DIR"/resp_*.txt | while read -r f; do echo "  $f: $(cat "$f")"; done
+echo "Completas: $(cat "$DIR"/resp_*.txt | grep -c '^Solicitud LMA-') de $N en $(((fin - inicio) / 1000000)) ms"

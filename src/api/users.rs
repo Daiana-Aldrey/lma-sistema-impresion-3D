@@ -1,16 +1,17 @@
 use std::collections::HashMap;
 
+use super::session::{
+    authenticate, authorize, clear_session_cookie_header, session_cookie_header, session_token,
+};
 use crate::config::AuthConfig;
 use crate::db::Database;
 use crate::models::agenda::EmailSenderMode;
-use crate::models::user::{NewOperator, OperatorChanges, Role};
-use crate::server::http::{Request, json_escape, json_response, parse_form, with_header};
-use crate::service::auth_service::{
-    SUPERADMIN, authenticate, authorize, change_password, clear_session_cookie_header,
-    hash_password, login, logout, session_cookie_header, session_token,
-};
-use crate::service::email_service::EmailNotifier;
+use crate::models::user::{NewOperator, OperatorChanges, User};
+use crate::server::http::{Request, json_response, parse_form, with_header};
+use crate::service::auth_service::{self, SUPERADMIN, change_password, login, logout};
+use crate::service::email_service::{self, EmailNotifier};
 use crate::utils::error::ApplicationError;
+use crate::utils::json::json_escape;
 
 pub(super) const OPERATORS_PREFIX: &str = "/api/v1/operators/";
 
@@ -28,6 +29,27 @@ fn form_value<'a>(
         .ok_or_else(|| ApplicationError::BadRequest(format!("falta el campo '{}'", name)))
 }
 
+/// Serializa un `User` al formato JSON de la API.
+/// Esta lógica vivía antes en `src/models/user.rs` (`User::to_json`) y se movió
+/// a la capa de transporte para no acoplar el dominio al formato de salida.
+fn user_to_json(user: &User) -> String {
+    let username = match &user.username {
+        Some(username) => format!("\"{}\"", json_escape(username)),
+        None => "null".to_string(),
+    };
+    format!(
+        "{{\"id\":{},\"username\":{},\"email\":\"{}\",\"first_name\":\"{}\",\"last_name\":\"{}\",\"role\":\"{}\",\"active\":{},\"created_at\":\"{}\"}}",
+        user.id,
+        username,
+        json_escape(&user.email),
+        json_escape(&user.first_name),
+        json_escape(&user.last_name),
+        user.role.as_str(),
+        user.active,
+        json_escape(&user.created_at),
+    )
+}
+
 pub(super) fn handle_login(
     request: &Request,
     database: &Database,
@@ -42,7 +64,7 @@ pub(super) fn handle_login(
     )?;
     // El token viaja solo en la cookie: el JavaScript de la página nunca lo ve.
     Ok(with_header(
-        json_response(200, &format!("{{\"user\":{}}}", user.to_json())),
+        json_response(200, &format!("{{\"user\":{}}}", user_to_json(&user))),
         &session_cookie_header(&token, auth_config.session_hours),
     ))
 }
@@ -52,7 +74,7 @@ pub(super) fn handle_logout(
     request: &Request,
     database: &Database,
 ) -> Result<String, ApplicationError> {
-    logout(database, request)?;
+    logout(database, session_token(request))?;
     Ok(with_header(
         json_response(200, "{\"message\":\"sesión cerrada\"}"),
         &clear_session_cookie_header(),
@@ -64,7 +86,7 @@ pub(super) fn current_user(
     database: &Database,
 ) -> Result<String, ApplicationError> {
     let user = authenticate(request, database)?;
-    Ok(json_response(200, &user.to_json()))
+    Ok(json_response(200, &user_to_json(&user)))
 }
 
 pub(super) fn update_own_password(
@@ -91,10 +113,9 @@ pub(super) fn list_operators(
     database: &Database,
 ) -> Result<String, ApplicationError> {
     authorize(request, database, SUPERADMIN)?;
-    let operators: Vec<String> = database
-        .list_operators()?
+    let operators: Vec<String> = auth_service::list_operators(database)?
         .iter()
-        .map(|operator| operator.to_json())
+        .map(user_to_json)
         .collect();
     Ok(json_response(200, &format!("[{}]", operators.join(","))))
 }
@@ -105,9 +126,8 @@ pub(super) fn create_operator(
 ) -> Result<String, ApplicationError> {
     authorize(request, database, SUPERADMIN)?;
     let operator = NewOperator::from_form(&body_form(request))?;
-    let password_hash = hash_password(&operator.password)?;
-    let created = database.create_user(&operator, Role::Operador, &password_hash)?;
-    Ok(json_response(201, &created.to_json()))
+    let created = auth_service::create_operator(database, &operator)?;
+    Ok(json_response(201, &user_to_json(&created)))
 }
 
 pub(super) fn update_operator(
@@ -117,12 +137,8 @@ pub(super) fn update_operator(
     authorize(request, database, SUPERADMIN)?;
     let id = operator_id_from_path(&request.path, "")?;
     let changes = OperatorChanges::from_form(&body_form(request))?;
-    let password_hash = changes.password.as_deref().map(hash_password).transpose()?;
-
-    let updated = database
-        .update_operator(id, &changes, password_hash.as_deref())?
-        .ok_or_else(|| ApplicationError::NotFound(format!("el operador {}", id)))?;
-    Ok(json_response(200, &updated.to_json()))
+    let updated = auth_service::update_operator(database, id, &changes)?;
+    Ok(json_response(200, &user_to_json(&updated)))
 }
 
 pub(super) fn set_operator_active(
@@ -141,10 +157,8 @@ pub(super) fn set_operator_active(
         }
     };
 
-    let updated = database
-        .set_operator_active(id, active)?
-        .ok_or_else(|| ApplicationError::NotFound(format!("el operador {}", id)))?;
-    Ok(json_response(200, &updated.to_json()))
+    let updated = auth_service::set_operator_active(database, id, active)?;
+    Ok(json_response(200, &user_to_json(&updated)))
 }
 
 fn email_settings_json(mode: EmailSenderMode, global_from: &str) -> String {
@@ -161,7 +175,7 @@ pub(super) fn get_email_settings(
     email_notifier: &EmailNotifier,
 ) -> Result<String, ApplicationError> {
     authorize(request, database, SUPERADMIN)?;
-    let mode = database.email_sender_mode()?;
+    let mode = email_service::sender_mode(database)?;
     Ok(json_response(
         200,
         &email_settings_json(mode, email_notifier.global_from()),
@@ -181,7 +195,7 @@ pub(super) fn update_email_settings(
             "'sender_mode' tiene que ser 'global' o 'operator'".to_string(),
         )
     })?;
-    database.set_email_sender_mode(mode)?;
+    email_service::set_sender_mode(database, mode)?;
     Ok(json_response(
         200,
         &email_settings_json(mode, email_notifier.global_from()),
@@ -201,8 +215,10 @@ fn operator_id_from_path(path: &str, suffix: &str) -> Result<i64, ApplicationErr
 #[cfg(test)]
 mod tests {
     use super::super::router::test_support::{body_text, send, session_for, status};
+    use super::user_to_json;
     use crate::db::test_support::test_database;
-    use crate::models::user::Role;
+    use crate::models::user::{Role, User};
+    use crate::service::agenda_operations;
     use crate::service::auth_service::{ensure_superadmin, hash_password};
 
     const OPERATOR_FORM: &str = "username=jperez&email=jperez%40fi.uba.ar&first_name=Juan&last_name=P%C3%A9rez&password=secreto123";
@@ -272,10 +288,9 @@ mod tests {
         let database = test_database();
         let token = superadmin_token(&database);
         let response = send(&database, "POST", "/api/v1/auth/logout", Some(&token), "");
-        assert!(
-            String::from_utf8_lossy(&response)
-                .contains("\r\nSet-Cookie: lma_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0\r\n")
-        );
+        assert!(String::from_utf8_lossy(&response).contains(
+            "\r\nSet-Cookie: lma_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0\r\n"
+        ));
     }
 
     #[test]
@@ -581,8 +596,9 @@ mod tests {
     #[test]
     fn test_operator_approval_sets_sender_email_only_in_operator_mode() {
         use crate::db::test_support::unknown_parameters;
+        use crate::models::print_file::FileKey;
         use crate::models::print_request::{NewPrintFile, NewPrintRequest};
-        use crate::slicer::stl_file::FileKey;
+        use crate::slicer::gcode_info::read_gcode;
 
         let database = test_database();
         let admin_token = superadmin_token(&database);
@@ -605,15 +621,15 @@ mod tests {
                     }],
                 )
                 .unwrap();
-            database
-                .save_gcode(
-                    FileKey {
-                        print_request_id: request.id,
-                        file_number: 1,
-                    },
-                    ";TIME:600\nG28\n",
-                )
-                .unwrap();
+            agenda_operations::save_sliced_gcode(
+                &database,
+                FileKey {
+                    print_request_id: request.id,
+                    file_number: 1,
+                },
+                &read_gcode(";TIME:600\nG28\n"),
+            )
+            .unwrap();
             request.id
         };
 
@@ -636,9 +652,10 @@ mod tests {
             .find(|entry| entry.print_request_id == req_global)
             .unwrap()
             .id;
-        database.confirm_entry(entry_global).unwrap();
-        database.start_entry(entry_global, chrono::Utc::now()).unwrap();
-        database.finish_entry(entry_global, true, None, chrono::Utc::now()).unwrap();
+        agenda_operations::confirm_entry(&database, entry_global).unwrap();
+        agenda_operations::start_entry(&database, entry_global, chrono::Utc::now()).unwrap();
+        agenda_operations::finish_entry(&database, entry_global, true, None, chrono::Utc::now())
+            .unwrap();
 
         let pending_global: Vec<_> = database
             .pending_notifications()
@@ -646,10 +663,14 @@ mod tests {
             .into_iter()
             .filter(|item| item.print_request_id == req_global)
             .collect();
-        assert_eq!(pending_global.len(), 3);
-        assert!(pending_global.iter().all(|item| item.sender_email.is_none()));
+        assert_eq!(pending_global.len(), 4);
+        assert!(
+            pending_global
+                .iter()
+                .all(|item| item.sender_email.is_none())
+        );
 
-        // 2) Modo operador: 'recibida' usa None (global), 'inicio' y 'listo' usan el email quien aprobó.
+        // 2) Modo operador: 'recibida' usa None (global); 'aprobada', 'inicio' y 'listo' usan el email de quien aprobó.
         assert_eq!(
             status(&send(
                 &database,
@@ -692,9 +713,10 @@ mod tests {
                 .find(|entry| entry.print_request_id == req_id)
                 .unwrap()
                 .id;
-            database.confirm_entry(entry_id).unwrap();
-            database.start_entry(entry_id, chrono::Utc::now()).unwrap();
-            database.finish_entry(entry_id, true, None, chrono::Utc::now()).unwrap();
+            agenda_operations::confirm_entry(&database, entry_id).unwrap();
+            agenda_operations::start_entry(&database, entry_id, chrono::Utc::now()).unwrap();
+            agenda_operations::finish_entry(&database, entry_id, true, None, chrono::Utc::now())
+                .unwrap();
         }
 
         let senders_for = |req_id: i64| -> Vec<(String, Option<String>)> {
@@ -711,6 +733,7 @@ mod tests {
             senders_for(req_pepe),
             vec![
                 ("recibida".to_string(), None),
+                ("aprobada".to_string(), Some("pepe@fi.uba.ar".to_string())),
                 ("inicio".to_string(), Some("pepe@fi.uba.ar".to_string())),
                 ("listo".to_string(), Some("pepe@fi.uba.ar".to_string())),
             ]
@@ -719,9 +742,28 @@ mod tests {
             senders_for(req_laura),
             vec![
                 ("recibida".to_string(), None),
+                ("aprobada".to_string(), Some("laura@fi.uba.ar".to_string())),
                 ("inicio".to_string(), Some("laura@fi.uba.ar".to_string())),
                 ("listo".to_string(), Some("laura@fi.uba.ar".to_string())),
             ]
+        );
+    }
+
+    #[test]
+    fn test_user_to_json() {
+        let user = User {
+            id: 2,
+            username: None,
+            email: "ana@fi.uba.ar".to_string(),
+            first_name: "Ana \"la\"".to_string(),
+            last_name: "Gómez".to_string(),
+            role: Role::Solicitante,
+            active: true,
+            created_at: "2026-10-31 12:00:00".to_string(),
+        };
+        assert_eq!(
+            user_to_json(&user),
+            "{\"id\":2,\"username\":null,\"email\":\"ana@fi.uba.ar\",\"first_name\":\"Ana \\\"la\\\"\",\"last_name\":\"Gómez\",\"role\":\"solicitante\",\"active\":true,\"created_at\":\"2026-10-31 12:00:00\"}"
         );
     }
 }

@@ -2,10 +2,7 @@
 //!
 //! Contains STL validation, slicing logic, and configuration.
 
+pub(crate) mod gcode_info;
 #[allow(clippy::module_inception)]
-pub mod slicer;
-pub mod gcode_info;
-pub mod stl_file;
-pub mod stl_validation;
-
-pub use crate::slicer::slicer::{SlicerConfig, start_worker};
+pub(crate) mod slicer;
+pub(crate) mod stl_validation;

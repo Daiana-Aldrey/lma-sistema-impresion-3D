@@ -1,6 +1,7 @@
 use leptos::prelude::*;
 
 use super::types::{AgendaEntry, EntryState, Printer};
+use crate::calendar::{CalendarDate, format_time, parse_date_time};
 
 /// Detalle de un turno, con las acciones que corresponden a su estado:
 /// sugerido → confirmar · confirmado → iniciar · imprimiendo → finalizó bien / falló.
@@ -15,14 +16,16 @@ pub fn EntryDetailModal<FClose, FAction, FMove>(
 ) -> impl IntoView
 where
     FClose: Fn() + 'static + Copy,
-    FAction: Fn(i64, &'static str, String) + 'static + Copy,
+    FAction: Fn(i64, &'static str, String) + Send + 'static + Copy,
     FMove: Fn(i64, i64, String) + 'static + Copy,
 {
     let entry_id = entry.id;
     let state = entry.state();
     let notes = RwSignal::new(String::new());
+    let cancelling = RwSignal::new(false);
     let move_printer = RwSignal::new(entry.printer_id);
-    let move_date = RwSignal::new(entry.date.iso());
+    let move_date = RwSignal::new(entry.date.day_first());
+    let invalid_date = RwSignal::new(false);
     let move_time = RwSignal::new(entry.start_time_str());
     let printer_name = printers
         .iter()
@@ -37,12 +40,24 @@ where
         entry.duration_str()
     );
     let gcode_status = match entry.gcode_source.as_str() {
-        "operador" => ("Se imprime con el G-code del operador", "bg-emerald-100 text-emerald-800 border-emerald-200"),
-        "auto" => ("Se imprime con el G-code automático", "bg-sky-100 text-sky-800 border-sky-200"),
-        _ => ("Todavía se está generando el G-code", "bg-amber-100 text-amber-800 border-amber-200"),
+        "operador" => (
+            "Se imprime con el G-code del operador",
+            "bg-emerald-100 text-emerald-800 border-emerald-200",
+        ),
+        "auto" => (
+            "Se imprime con el G-code automático",
+            "bg-sky-100 text-sky-800 border-sky-200",
+        ),
+        _ => (
+            "Todavía se está generando el G-code",
+            "bg-amber-100 text-amber-800 border-amber-200",
+        ),
     };
 
-    let button = |label: &'static str, action: &'static str, classes: &'static str, enabled: bool| {
+    let button = |label: &'static str,
+                  action: &'static str,
+                  classes: &'static str,
+                  enabled: bool| {
         view! {
             <button
                 type="button"
@@ -54,16 +69,27 @@ where
             </button>
         }
     };
+    let cancel_button = move || {
+        view! {
+            <button
+                type="button"
+                on:click=move |_| cancelling.set(true)
+                class=format!("px-3.5 py-2 rounded-lg text-xs font-semibold transition {DANGER}")
+            >
+                "Cancelar pieza"
+            </button>
+        }
+    };
     const PRIMARY: &str = "bg-fiuba-blue hover:bg-fiuba-celeb text-white shadow-sm";
     const DANGER: &str = "bg-red-50 hover:bg-red-100 text-red-600 border border-red-200";
     let actions = match state {
         EntryState::Suggested => view! {
-            {button("Cancelar pieza", "cancel", DANGER, true)}
+            {cancel_button()}
             {button("Confirmar", "confirm", PRIMARY, entry.has_gcode())}
         }
         .into_any(),
         EntryState::Confirmed => view! {
-            {button("Cancelar pieza", "cancel", DANGER, true)}
+            {cancel_button()}
             {button("Iniciar impresión", "start", PRIMARY, true)}
         }
         .into_any(),
@@ -72,7 +98,8 @@ where
             {button("Finalizó bien", "finish", PRIMARY, true)}
         }
         .into_any(),
-        _ => view! { <span class="text-xs text-slate-500">"Este intento ya terminó."</span> }.into_any(),
+        _ => view! { <span class="text-xs text-slate-500">"Este intento ya terminó."</span> }
+            .into_any(),
     };
     let movable = matches!(state, EntryState::Suggested | EntryState::Confirmed);
 
@@ -151,6 +178,50 @@ where
                         </div>
                     })}
 
+                    {move || cancelling.get().then(|| view! {
+                        <div
+                            class="space-y-2 p-4 rounded-xl bg-red-50 border border-red-200"
+                            role="alertdialog"
+                            aria-labelledby="cancel-piece-title"
+                        >
+                            <h4 id="cancel-piece-title" class="font-bold text-red-800">
+                                "¿Seguro que querés cancelar esta pieza?"
+                            </h4>
+                            <p class="text-xs text-red-800">
+                                "No se va a imprimir y, una vez cancelada, no se puede volver atrás. "
+                                <strong>"Cancelar no es reprogramar: "</strong>
+                                "si querés cambiar el horario o la impresora, usá \"Mover turno\"."
+                            </p>
+                            <label for="cancel-reason" class="block text-xs font-bold text-slate-600">
+                                "Motivo (se le envía al solicitante por mail)"
+                            </label>
+                            <textarea
+                                id="cancel-reason"
+                                rows="2"
+                                maxlength="500"
+                                class="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                                bind:value=notes
+                            ></textarea>
+                            <div class="flex justify-end gap-2">
+                                <button
+                                    type="button"
+                                    on:click=move |_| cancelling.set(false)
+                                    class="px-3.5 py-2 rounded-lg text-xs font-semibold transition bg-slate-200 hover:bg-slate-300 text-slate-700"
+                                >
+                                    "Volver"
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled=move || notes.with(|text| text.trim().is_empty())
+                                    on:click=move |_| on_action(entry_id, "cancel", notes.get_untracked())
+                                    class="px-3.5 py-2 rounded-lg text-xs font-semibold transition bg-red-700 hover:bg-red-800 text-white disabled:opacity-40 disabled:cursor-not-allowed"
+                                >
+                                    "Confirmar cancelación"
+                                </button>
+                            </div>
+                        </div>
+                    })}
+
                     {movable.then(|| view! {
                         <div class="space-y-1">
                             <label class="block text-xs font-bold text-slate-600 uppercase">"Mover turno"</label>
@@ -172,20 +243,39 @@ where
                                         })
                                         .collect_view()}
                                 </select>
-                                <input type="date" class="px-2 py-2 border border-slate-300 rounded-lg text-xs" bind:value=move_date />
+                                <input
+                                    type="text"
+                                    maxlength="10"
+                                    placeholder="dd/mm/aaaa"
+                                    title="Fecha: día/mes/año"
+                                    aria-label="Fecha (día/mes/año)"
+                                    style="width: 8rem"
+                                    bind:value=move_date
+                                />
                                 <input type="time" step="300" class="px-2 py-2 border border-slate-300 rounded-lg text-xs" bind:value=move_time />
                                 <button
                                     type="button"
-                                    on:click=move |_| on_move(
-                                        entry_id,
-                                        move_printer.get(),
-                                        format!("{}T{}", move_date.get(), move_time.get()),
-                                    )
+                                    on:click=move |_| {
+                                        let date = CalendarDate::parse_day_first(&move_date.get());
+                                        invalid_date.set(date.is_none());
+                                        if let Some(date) = date {
+                                            on_move(
+                                                entry_id,
+                                                move_printer.get(),
+                                                format!("{}T{}", date.iso(), move_time.get()),
+                                            );
+                                        }
+                                    }
                                     class="px-3 py-2 bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold rounded-lg transition"
                                 >
                                     "Mover"
                                 </button>
                             </div>
+                            {move || invalid_date.get().then(|| view! {
+                                <p class="message error">
+                                    "Ingresá una fecha válida como día/mes/año, por ejemplo 02/12/2026."
+                                </p>
+                            })}
                         </div>
                     })}
                 </div>
@@ -197,7 +287,7 @@ where
                     >
                         "Cerrar"
                     </button>
-                    <div class="flex items-center gap-2">{actions}</div>
+                    <div class="flex items-center gap-2" class:hidden=move || cancelling.get()>{actions}</div>
                 </div>
             </div>
         </div>
@@ -217,7 +307,9 @@ where
     FReject: Fn() + 'static + Copy,
     FAccept: Fn() + 'static + Clone,
 {
-    let when = start.replace('T', " a las ");
+    let when = parse_date_time(&start).map_or(start, |(date, minutes)| {
+        format!("{} a las {}", date.day_first(), format_time(minutes))
+    });
     view! {
         <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[60] flex items-center justify-center p-4">
             <div
@@ -386,10 +478,7 @@ where
 }
 
 #[component]
-pub fn NewPrinterModal<FClose, FCreate>(
-    on_close: FClose,
-    on_create: FCreate,
-) -> impl IntoView
+pub fn NewPrinterModal<FClose, FCreate>(on_close: FClose, on_create: FCreate) -> impl IntoView
 where
     FClose: Fn() + 'static + Copy,
     FCreate: Fn(String, Option<i64>) + 'static + Copy,

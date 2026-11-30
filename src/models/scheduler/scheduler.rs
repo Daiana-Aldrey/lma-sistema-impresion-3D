@@ -7,7 +7,7 @@ use super::time_range::TimeRange;
 use crate::models::lma::printer::Printer;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SchedulerError {
+pub(crate) enum SchedulerError {
     JobNotFound(JobId),
     PrinterNotFound(i64),
     PrinterUnavailable(i64),
@@ -33,23 +33,23 @@ impl fmt::Display for SchedulerError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ScheduledJob {
-    pub printer_id: i64,
-    pub job: JobRequest,
-    pub slot: TimeRange,
+pub(crate) struct ScheduledJob {
+    pub(crate) printer_id: i64,
+    pub(crate) job: JobRequest,
+    pub(crate) slot: TimeRange,
 }
 
 // El estado vive en la base (db/agenda.rs): para cada operación se arma un Scheduler con
 // lo que hay guardado, se calcula y se guarda el resultado.
-pub struct Scheduler {
-    pub queue: JobQueue,
-    pub printers: Vec<Printer>,
-    pub scheduled_jobs: Vec<ScheduledJob>,
-    pub hours: LabHours,
+pub(crate) struct Scheduler {
+    pub(crate) queue: JobQueue,
+    pub(crate) printers: Vec<Printer>,
+    pub(crate) scheduled_jobs: Vec<ScheduledJob>,
+    pub(crate) hours: LabHours,
 }
 
 impl Scheduler {
-    pub fn new(printers: Vec<Printer>, hours: LabHours) -> Self {
+    pub(crate) fn new(printers: Vec<Printer>, hours: LabHours) -> Self {
         Self {
             queue: JobQueue::new(),
             printers,
@@ -58,14 +58,14 @@ impl Scheduler {
         }
     }
 
-    pub fn enqueue_job(&mut self, job: JobRequest) {
+    pub(crate) fn enqueue_job(&mut self, job: JobRequest) {
         self.queue.enqueue(job);
     }
 
     // Saca de la cola el próximo trabajo y lo ubica en la impresora donde pueda empezar
     // antes (si dos empiezan a la misma hora, gana la primera). Si ninguna puede
     // recibirlo, vuelve a la cola.
-    pub fn dispatch_next_job(
+    pub(crate) fn dispatch_next_job(
         &mut self,
         current_time: DateTime<Utc>,
     ) -> Option<(i64, JobRequest, TimeRange)> {
@@ -85,7 +85,9 @@ impl Scheduler {
                 continue;
             };
 
-            let starts_earlier = best.as_ref().is_none_or(|(_, _, best_start)| start < *best_start);
+            let starts_earlier = best
+                .as_ref()
+                .is_none_or(|(_, _, best_start)| start < *best_start);
             if printer.is_available_at(&proposed_slot) && starts_earlier {
                 best = Some((index, proposed_slot, start));
             }
@@ -112,7 +114,7 @@ impl Scheduler {
     // Un trabajo que no entra en ninguna impresora vuelve a quedar primero en la cola: se
     // aparta para seguir con los demás (sigue esperando en la base y se vuelve a intentar
     // en la próxima planificación).
-    pub fn dispatch_all(&mut self, current_time: DateTime<Utc>) -> Vec<ScheduledJob> {
+    pub(crate) fn dispatch_all(&mut self, current_time: DateTime<Utc>) -> Vec<ScheduledJob> {
         let mut scheduled = Vec::new();
         while !self.queue.is_empty() {
             match self.dispatch_next_job(current_time) {
@@ -130,7 +132,7 @@ impl Scheduler {
     }
 
     // Mueve un trabajo agendado a otra impresora u horario, con la misma duración.
-    pub fn reschedule_job(
+    pub(crate) fn reschedule_job(
         &mut self,
         job_id: JobId,
         printer_id: i64,
@@ -158,7 +160,7 @@ impl Scheduler {
     }
 
     // Devuelve un trabajo agendado.
-    pub fn scheduled_job(&self, job_id: JobId) -> Result<&ScheduledJob, SchedulerError> {
+    pub(crate) fn scheduled_job(&self, job_id: JobId) -> Result<&ScheduledJob, SchedulerError> {
         Ok(&self.scheduled_jobs[self.scheduled_index(job_id)?])
     }
 
@@ -202,10 +204,9 @@ impl Scheduler {
     }
 }
 
-pub fn slot_bounds(slot: &TimeRange) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+pub(crate) fn slot_bounds(slot: &TimeRange) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
     match slot {
         TimeRange::Absolute { start, end } => Some((*start, *end)),
-        TimeRange::WeeklyRecurring { .. } => None,
     }
 }
 
@@ -219,15 +220,7 @@ mod tests {
 
     fn job(ticket_id: i64, email: &str, duration_minutes: u32) -> JobRequest {
         JobRequest {
-            ticket: Ticket::new(
-                ticket_id,
-                "Test User".to_string(),
-                email.to_string(),
-                Some("555-0100".to_string()),
-                "Test print".to_string(),
-                Some("test.stl".to_string()),
-                Utc.with_ymd_and_hms(2026, 10, 26, 9, 0, 0).unwrap(),
-            ),
+            ticket: Ticket::new(ticket_id),
             piece_number: 1,
             priority: Priority::from_email(email),
             duration_minutes,
@@ -277,7 +270,7 @@ mod tests {
 
         assert_eq!(scheduled[0].printer_id, 2);
         assert_eq!(scheduled[0].job.status, JobStatus::Scheduled);
-        assert_eq!(scheduled[0].job.ticket.label, "LMA-2026-10-00025");
+        assert_eq!(scheduled[0].job.ticket.id, 25);
     }
 
     #[test]
@@ -305,7 +298,10 @@ mod tests {
         in_maintenance.status = PrinterStatus::Maintenance;
         let mut scheduler = Scheduler::new(vec![in_maintenance, Printer::new(2)], office_hours());
         scheduler.enqueue_job(piece(1, 1, "a@fi.uba.ar", 60));
-        assert_eq!(summary(&scheduler.dispatch_all(monday(13, 0))), vec![((1, 1), 2, monday(13, 0))]);
+        assert_eq!(
+            summary(&scheduler.dispatch_all(monday(13, 0))),
+            vec![((1, 1), 2, monday(13, 0))]
+        );
 
         scheduler.printers[1].status = PrinterStatus::Offline;
         scheduler.enqueue_job(piece(2, 1, "a@fi.uba.ar", 60));
@@ -324,7 +320,10 @@ mod tests {
 
         let tuesday = Utc.with_ymd_and_hms(2026, 11, 10, 21, 45, 0).unwrap();
         let wednesday = Utc.with_ymd_and_hms(2026, 11, 11, 13, 0, 0).unwrap();
-        assert_eq!(slot_bounds(&scheduled[0].slot), Some((monday(21, 45), tuesday)));
+        assert_eq!(
+            slot_bounds(&scheduled[0].slot),
+            Some((monday(21, 45), tuesday))
+        );
         assert_eq!(slot_bounds(&scheduled[1].slot).unwrap().0, wednesday);
     }
 

@@ -158,10 +158,10 @@ docker compose up --build
 
 La imagen compila también el frontend, y el backend sirve la página: se abre en **http://localhost:8080** y no hace falta la terminal 2. La primera vez tarda bastante (instala Trunk y compila las dos partes); después se reutiliza lo ya compilado.
 
-La base se guarda en la carpeta `data/` de la raíz, por lo que los datos se conservan al apagar el contenedor.
+La base y los archivos se guardan en el volumen `lma-storage` de Docker, por lo que los datos se conservan al apagar el contenedor. Están separados de los de `cargo run` (`lma.db` y `data/files/`).
 
 - Apagar: `docker compose down`
-- Apagar y **borrar todos los datos**: `docker compose down -v`
+- Apagar y **borrar todos los datos de Docker**: `docker compose down -v`. No borra los de `cargo run`.
 
 > Usar `cargo run` **o** Docker, no los dos a la vez: ambos usan el puerto 8080.
 
@@ -205,22 +205,36 @@ cargo run
 sqlite3 -header -column lma.db "SELECT * FROM print_requests;"
 ```
 
+### Usar una base temporal para las pruebas (opcional)
+
+`subir_solicitud.sh` y `carga_concurrente.sh` guardan solicitudes en la base. Para no mezclarlas con los datos de `lma.db`, apagar el backend (Ctrl + C) y volver a levantarlo desde la raíz con una base y una carpeta de archivos temporales:
+
+```bash
+mkdir -p /tmp/lma-demo/files
+DATABASE_URL=sqlite:///tmp/lma-demo/lma.db FILES_DIR=/tmp/lma-demo/files cargo run
+```
+
+Con el backend corriendo, ejecutar los comandos y scripts de las secciones siguientes en otra terminal, también desde la raíz.
+
+Para borrar los datos de prueba, apagar el backend y ejecutar `rm -rf /tmp/lma-demo`.
+
 ### Verificar el backend con `curl`
 
 ```bash
 # Estado del servidor y de la base
 curl http://localhost:8080/api/v1/health
 
-# Crear una solicitud: los datos y el STL van juntos en un solo pedido (multipart)
-curl -i -X POST http://localhost:8080/api/v1/print-requests \
-  -F "name=Ana Pérez" \
-  -F "email=ana@fi.uba.ar" \
-  -F "description=Engranaje de prueba" \
-  -F "stl=@pieza.stl"
+# Crear una solicitud completa con un modelo propio: la crea, sube el archivo en
+# segmentos y confirma el envío. Muestra el ticket.
+./scripts/subir_solicitud.sh pieza.stl "Ana Pérez" ana@example.com
+
+# Consultar su estado (reemplazar el ticket por el que mostró el script)
+curl -X POST http://localhost:8080/api/v1/print-requests/status \
+  -d "ticket=LMA-2026-11-00001" -d "email=ana@example.com"
 
 # Error de validación (responde 400 y no se guarda nada)
 curl -i -X POST http://localhost:8080/api/v1/print-requests \
-  -F "name=Ana" -F "email=malo" -F "description=X" -F "stl=@pieza.stl"
+  -d "name=Ana" -d "email=malo" -d "description=X" -d "params_unknown=true"
 
 # Listar las solicitudes: hace falta iniciar sesión. La cookie se guarda en cookies.txt.
 curl -c cookies.txt -d "login=LMAFIUBA&password=12345678" http://localhost:8080/api/v1/auth/login
@@ -229,18 +243,25 @@ curl -b cookies.txt http://localhost:8080/api/v1/print-requests
 
 ### Verificar la concurrencia
 
-**Varios clientes a la vez:** crear 20 solicitudes en paralelo. Todas deben responder `201`:
+**Varios clientes a la vez:** envía 20 solicitudes completas en paralelo, cada una con un STL de prueba que crea el script. Al final tiene que decir `Completas: 20 de 20`:
 
 ```bash
-for i in $(seq 1 20); do
-  curl -s -o /dev/null -w "%{http_code} " -X POST http://localhost:8080/api/v1/print-requests \
-    -F "name=Prueba$i" -F "email=p$i@fi.uba.ar" -F "description=Concurrente$i" -F "stl=@pieza.stl" &
-done; wait; echo
+./scripts/carga_concurrente.sh
 ```
 
-Al listarlas, aparecen en un orden distinto al de envío, porque cada pedido se atendió en su propio hilo.
+También se puede indicar la cantidad de clientes y el archivo que sube cada uno:
 
-**Un cliente lento no bloquea a los demás:** abrir una conexión que no envía nada (requiere `sudo apt install netcat-openbsd`):
+```bash
+./scripts/carga_concurrente.sh 50 "/ruta/a/tu_pieza.stl"
+```
+
+**Un cliente lento no bloquea a los demás:** manda un pedido grande despacio y, mientras tanto, mide `/health`, que tiene que responder en milisegundos. La subida lenta termina con `HTTP 400`, porque no es una solicitud válida: así la prueba no guarda nada.
+
+```bash
+./scripts/cliente_lento.sh
+```
+
+También se puede probar con una conexión que no envía nada (requiere `sudo apt install netcat-openbsd`):
 
 ```bash
 nc localhost 8080
@@ -258,8 +279,8 @@ curl http://localhost:8080/api/v1/health
 # Backend (desde la raíz)
 cargo test
 
-# Tests del slicer que necesitan PrusaSlicer instalado
-cargo test -- --ignored
+# Tests ignorados: 4 necesitan PrusaSlicer instalado y 1 mide la CPU (solo en Linux), por eso se corren de a uno
+cargo test -- --ignored --test-threads=1
 
 # Frontend: lector de JSON, codificación de formularios y manejo de errores
 cd frontend
@@ -270,18 +291,31 @@ cargo test
 
 Todas las rutas comienzan con `/api/v1`.
 
-| Método | Ruta | Descripción | Respuesta exitosa |
-|---|---|---|---|
 Acceso: **público**, **personal** (operador o superadmin, con sesión iniciada) o **superadmin**.
 
 | Método | Ruta | Acceso | Descripción |
 |---|---|---|---|
 | `GET` | `/health` | Público | Estado del servidor y de la base |
-| `POST` | `/print-requests` | Público | Crea una solicitud con su STL |
+| `POST` | `/print-requests` | Público | Crea una solicitud, todavía sin archivos |
 | `GET` | `/print-requests` | Personal | Lista las solicitudes, de la más nueva a la más vieja |
-| `GET` | `/print-requests/{id}/stl` | Personal | Descarga el STL |
-| `GET` | `/print-requests/{id}/gcode` | Personal | Descarga el G-code |
-| `GET` | `/scheduler/status` | Personal | Estado de la cola de impresión |
+| `POST` | `/print-requests/status` | Público | El estado de una solicitud, con `ticket` y `email` |
+| `POST` | `/print-requests/{id}/submitted` | Público | Confirma que se subieron todos los archivos y genera el mail de recibida |
+| `POST` | `/print-requests/{id}/approve` | Personal | Aprueba una solicitud pendiente |
+| `POST` | `/print-requests/{id}/reject` | Personal | Rechaza una solicitud pendiente, con el motivo en `reason` |
+| `POST` | `/print-requests/{id}/cancel` | Personal | Cancela una solicitud aprobada o en ejecución, con el motivo en `reason` |
+| `PATCH` | `/print-requests/{id}/parameters` | Personal | Ajusta los parámetros de impresión |
+| `POST` | `/print-requests/{id}/files/{n}/gcode` | Personal | Reemplaza el G-code de un archivo (`multipart/form-data`, campo `gcode`) |
+| `POST` | `/transfers/upload` | Público | Empieza a subir un modelo y devuelve el `transfer_id` |
+| `POST` | `/transfers/upload/chunk` | Público | Sube un segmento del modelo |
+| `POST` | `/transfers/download` | Personal | Empieza a descargar un modelo (`kind=stl`) o su G-code (`kind=gcode`) |
+| `GET` | `/transfers/download/next` | Personal | Descarga el segmento siguiente, con `transfer_id` |
+| `GET` | `/agenda` | Personal | Turnos entre `from` y `to` (`AAAA-MM-DD`, los dos incluidos) |
+| `PATCH` | `/agenda/{id}` | Personal | Mueve un turno a otra impresora u horario |
+| `POST` | `/agenda/{id}/{acción}` | Personal | `confirm`, `start`, `finish`, `fail` o `cancel` (con el motivo en `notes`) |
+| `GET` | `/stats` | Personal | Estadísticas de un período |
+| `GET` | `/notifications` | Personal | Mails generados y si ya se enviaron |
+| `GET` | `/email-settings` | Superadmin | Con qué remitente salen los mails |
+| `PATCH` | `/email-settings` | Superadmin | Cambia ese remitente |
 | `POST` | `/auth/login` | Público | Inicia sesión con `login` (usuario o email) y `password` |
 | `POST` | `/auth/logout` | Personal | Cierra la sesión |
 | `GET` | `/auth/me` | Personal | El usuario de la sesión |
@@ -290,22 +324,29 @@ Acceso: **público**, **personal** (operador o superadmin, con sesión iniciada)
 | `POST` | `/operators` | Superadmin | Da de alta un operador |
 | `PATCH` | `/operators/{id}` | Superadmin | Edita un operador (solo los campos enviados) |
 | `PATCH` | `/operators/{id}/active` | Superadmin | Habilita o deshabilita un operador |
+| `GET` | `/printers` | Personal | Lista las impresoras |
 | `POST` | `/printers` | Superadmin | Agrega una impresora |
+| `PATCH` | `/printers/{id}/status` | Personal | Cambia el estado de una impresora |
+| `DELETE` | `/printers/{id}` | Superadmin | Da de baja una impresora |
 
 Cualquier otra ruta `GET` que no empiece con `/api/` devuelve los archivos de la página.
 
-### `POST /print-requests`
+### Enviar una solicitud
 
-Se envía como `multipart/form-data`, igual que un formulario HTML con un archivo. La solicitud y el STL se guardan juntos: si algo es inválido, no se guarda ninguno de los dos.
+La página lo hace en estos pasos, y `scripts/subir_solicitud.sh` también:
 
-| Campo | Obligatorio | Límite |
-|---|---|---|
-| `name` | Sí | 100 caracteres |
-| `email` | Sí (con formato válido) | 254 caracteres |
-| `description` | Sí | 2000 caracteres |
-| `stl` | Sí (archivo `.stl` válido) | 10 MB |
+1. **`POST /print-requests`**, como formulario (`application/x-www-form-urlencoded`). Responde `201` con la solicitud, en estado `pendiente` y todavía sin archivos.
 
-Respuesta (`201`): la solicitud con su archivo, en estado `pending` hasta que se genera el G-code.
+   | Campo | Obligatorio | Límite |
+   |---|---|---|
+   | `name` | Sí | 100 caracteres |
+   | `email` | Sí (con formato válido) | 254 caracteres |
+   | `description` | Sí | 2000 caracteres |
+   | Parámetros de impresión | Todos, o `params_unknown=true` si falta alguno | – |
+
+2. **`POST /transfers/upload`** por cada archivo, con `print_request_id`, `name`, `total_size` y `copies`. Responde `201` con el `transfer_id`. Se aceptan hasta 20 archivos `.stl` u `.obj` por solicitud, de hasta 50 MB y entre 1 y 20 copias cada uno.
+3. **`POST /transfers/upload/chunk`** por cada segmento de hasta 64 KB, en orden. El formato es `[número: u16][largo del id: u16][transfer_id][bytes]`, en big-endian. Con el último se valida el modelo: si es inválido responde `400`; si es válido, empieza a generarse el G-code.
+4. **`POST /print-requests/{id}/submitted`**, cuando terminaron de subirse todos. Genera el mail de solicitud recibida.
 
 > `created_at` se guarda en hora **UTC**.
 
@@ -342,6 +383,7 @@ El backend se configura con variables de entorno. Todas tienen un valor por defe
 | `ADMIN_EMAIL` | `lma@fi.uba.ar` | Email del superadmin inicial |
 | `ADMIN_PASSWORD` | `12345678` | Contraseña del superadmin inicial. **Cambiarla en producción** |
 | `SESSION_HOURS` | `8` | Cuántas horas dura una sesión |
+| `PUBLIC_URL` | `http://localhost:8080` | Dirección de la página para los links de los mails. **Cambiarla en producción**: la de por defecto solo funciona en la misma computadora |
 
 > Los datos del superadmin se usan **solo la primera vez**, cuando todavía no existe. Cambiar estas variables después no modifica al superadmin ya creado: la contraseña se cambia desde *Mi cuenta*.
 
@@ -356,7 +398,8 @@ Con Docker, el puerto publicado en la máquina se puede cambiar creando un archi
 ├── Cargo.toml               Dependencias del backend
 ├── build.rs                 Recompila el backend cuando cambian las migraciones
 ├── Dockerfile               Imagen del backend
-├── docker-compose.yml       Backend + volumen para la base
+├── docker-compose.yml       Backend + volumen para la base y los archivos
+├── scripts/                 Pruebas contra el servidor: subir una solicitud, carga y cliente lento
 ├── migrations/              Scripts SQL que crean y modifican las tablas
 ├── src/                     Backend
 │   ├── main.rs              Punto de entrada: configuración, base, slicer y servidor
@@ -375,6 +418,7 @@ Con Docker, el puerto publicado en la máquina se puede cambiar creando un archi
 │   ├── models/              Solicitud de impresión, agenda, usuarios y planificador
 │   ├── service/             Reglas que combinan varias operaciones (agenda, autenticación)
 │   ├── slicer/              Validación de STL y generación del G-code con PrusaSlicer
+│   ├── protocol/            Transferencia de archivos por segmentos
 │   ├── server/              Servidor TCP, HTTP, multipart y archivos estáticos
 │   └── utils/               Errores y logger
 └── frontend/                Frontend (proyecto independiente)
@@ -384,7 +428,7 @@ Con Docker, el puerto publicado en la máquina se puede cambiar creando un archi
     ├── style.css
     └── src/
         ├── main.rs          App: encabezado, pie y elección de página
-        ├── pages/           Inicio, formulario de solicitud, guía y página del laboratorio
+        ├── pages/           Inicio, formulario y consulta de solicitudes, guía y página del laboratorio
         ├── components/      Agenda de impresoras
         ├── params.rs        Opciones de los parámetros de impresión
         ├── api.rs           Pedidos HTTP al backend
@@ -394,7 +438,7 @@ Con Docker, el puerto publicado en la máquina se puede cambiar creando un archi
 
 ## 9. Decisiones técnicas
 
-- **Servidor HTTP propio:** implementado con `std::net`, sin frameworks, según los lineamientos de la cátedra. Cada conexión se atiende en **un hilo propio** (`std::thread`), con lectura completa de la petición, límite de tamaño y tiempo máximo de espera.
+- **Servidor HTTP propio:** implementado con `std::net`, sin frameworks, según los lineamientos de la cátedra. Un hilo acepta las conexiones y **4 workers** (`std::thread`) las atienden desde una cola compartida. Los sockets son no bloqueantes, así que un worker no se queda esperando los datos de un cliente lento. Hay un límite de tamaño por pedido, y una conexión que pasa 45 s sin mandar nada se cierra.
 - **Base de datos SQLite:** se guarda en un único archivo, sin servidor aparte. Usa el modo **WAL**, que permite lecturas concurrentes mientras se escribe; las escrituras se ejecutan de a una, lo que resulta suficiente para el volumen del laboratorio.
 - **`sqlx` y `tokio`:** `sqlx` es asíncrono, por lo que el backend usa un entorno de `tokio` **únicamente para ejecutar las consultas a la base**. El servidor y los hilos son propios.
 - **Sin `serde`:** la lectura de formularios, la generación de JSON (backend) y la lectura de JSON (frontend) están implementadas con la biblioteca estándar.

@@ -3,14 +3,22 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use web_sys::File;
 
-use super::{BackLink, GUIDE_HASH};
+use super::{BackLink, GUIDE_HASH, STATUS_HASH};
 use crate::api::{self, PrintParamsForm};
 use crate::format;
-use crate::params::{ChoiceOptions, MATERIAL_OPTIONS, PATTERN_OPTIONS, QUALITY_OPTIONS, SUPPORT_OPTIONS};
+use crate::params::{
+    ChoiceOptions, MATERIAL_OPTIONS, PATTERN_OPTIONS, QUALITY_OPTIONS, SUPPORT_OPTIONS,
+};
 
 /// Los mismos límites que valida el backend (stl_file.rs y model_constants.rs).
 const MAX_STL_MB: u32 = 50;
 const MAX_COPIES_PER_FILE: u32 = 20;
+
+#[derive(Clone)]
+struct ChosenFile {
+    file: File,
+    copies: u32,
+}
 
 #[component]
 pub fn RequestPage() -> impl IntoView {
@@ -54,11 +62,8 @@ fn NewRequestForm() -> impl IntoView {
     let email = RwSignal::new(String::new());
     let description = RwSignal::new(String::new());
     let stl_input = NodeRef::<html::Input>::new();
-    // Los archivos elegidos, cada uno con su cantidad de copias. `File` es un objeto del
-    // navegador y no se puede compartir entre hilos, por eso la señal es local.
     let chosen = RwSignal::new_local(Vec::<ChosenFile>::new());
 
-    // Parámetros de impresión. Cada uno es texto; el vacío significa "no lo completó".
     let material = RwSignal::new(String::new());
     let layer_height = RwSignal::new(String::new());
     let infill_percent = RwSignal::new(String::new());
@@ -68,6 +73,7 @@ fn NewRequestForm() -> impl IntoView {
     let quality = RwSignal::new(String::new());
     let params_unknown = RwSignal::new(false);
 
+    let upload_status = RwSignal::new(None::<String>);
     let sending = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
     let success = RwSignal::new(None::<String>);
@@ -81,7 +87,7 @@ fn NewRequestForm() -> impl IntoView {
         let files: Vec<(File, u32)> = chosen
             .get_untracked()
             .into_iter()
-            .map(|chosen| (chosen.file, chosen.copies))
+            .map(|item| (item.file, item.copies))
             .collect();
         if files.is_empty() {
             error.set(Some("Agregá al menos un modelo 3D.".to_string()));
@@ -102,61 +108,115 @@ fn NewRequestForm() -> impl IntoView {
         };
 
         spawn_local(async move {
-            let result = api::create_print_request(
+            // 1. Inicializar la solicitud y obtener su ID
+            let created = match api::init_print_request(
                 &name.get_untracked(),
                 &email.get_untracked(),
                 &description.get_untracked(),
                 &parameters,
-                &files,
             )
-            .await;
-
-            // Si falla no se creó nada: se dejan los datos cargados para corregir y reenviar.
-            match result {
-                Ok(created) => {
-                    success.set(Some(format!(
-                        "Solicitud {} creada: {} {} y {} {} para imprimir.",
-                        created.ticket,
-                        created.files.len(),
-                        if created.files.len() == 1 { "archivo" } else { "archivos" },
-                        created.pieces.len(),
-                        if created.pieces.len() == 1 { "pieza" } else { "piezas" },
-                    )));
-                    name.set(String::new());
-                    email.set(String::new());
-                    description.set(String::new());
-                    material.set(String::new());
-                    layer_height.set(String::new());
-                    infill_percent.set(String::new());
-                    infill_pattern.set(String::new());
-                    supports.set(String::new());
-                    orientation.set(String::new());
-                    quality.set(String::new());
-                    params_unknown.set(false);
-                    chosen.set(Vec::new());
+            .await
+            {
+                Ok(req) => req,
+                Err(message) => {
+                    error.set(Some(format!("No se envió la solicitud: {}", message)));
+                    sending.set(false);
+                    return;
                 }
-                Err(message) => error.set(Some(format!("No se envió la solicitud: {}", message))),
+            };
+
+            // 2. Subir todos los STL en trozos de 64 KB asociados a `created.id`
+            let total_pieces: u32 = files.iter().map(|(_, copies)| *copies).sum();
+
+            for (idx, (file, copies)) in files.iter().enumerate() {
+                let file_name = file.name();
+                let res = api::upload_file_chunked(created.id, *copies, file, |done, total| {
+                    let percent = if total > 0 {
+                        (done as u64 * 100) / total as u64
+                    } else {
+                        100
+                    };
+                    upload_status.set(Some(format!(
+                        "Subiendo {} ({}/{}) — progreso {}%...",
+                        file_name,
+                        idx + 1,
+                        files.len(),
+                        percent
+                    )));
+                })
+                .await;
+
+                if let Err(msg) = res {
+                    error.set(Some(format!("Error subiendo {}: {}", file_name, msg)));
+                    upload_status.set(None);
+                    sending.set(false);
+                    return;
+                }
             }
+
+            upload_status.set(None);
+            if let Err(message) = api::confirm_request_received(created.id).await {
+                error.set(Some(format!(
+                    "Los archivos se subieron, pero no se pudo confirmar la solicitud {}: {}",
+                    created.ticket, message
+                )));
+                sending.set(false);
+                return;
+            }
+
+            success.set(Some(format!(
+                "Solicitud {} creada: {} {} y {} {} para imprimir.",
+                created.ticket,
+                files.len(),
+                if files.len() == 1 {
+                    "archivo"
+                } else {
+                    "archivos"
+                },
+                total_pieces,
+                if total_pieces == 1 { "pieza" } else { "piezas" },
+            )));
+
+            name.set(String::new());
+            email.set(String::new());
+            description.set(String::new());
+            material.set(String::new());
+            layer_height.set(String::new());
+            infill_percent.set(String::new());
+            infill_pattern.set(String::new());
+            supports.set(String::new());
+            orientation.set(String::new());
+            quality.set(String::new());
+            params_unknown.set(false);
+            chosen.set(Vec::new());
             sending.set(false);
         });
     };
 
-    // Los archivos nuevos se suman a los que ya estaban, con 1 copia cada uno. Después se
-    // vacía el input para poder volver a elegir el mismo archivo si se quitó por error.
     let on_file_change = move |_| {
         let Some(input) = stl_input.get_untracked() else {
             return;
         };
         if let Some(list) = input.files() {
-            chosen.update(|chosen| {
+            chosen.update(|list_chosen| {
                 for index in 0..list.length() {
                     if let Some(file) = list.get(index) {
-                        chosen.push(ChosenFile { file, copies: 1 });
+                        list_chosen.push(ChosenFile { file, copies: 1 });
                     }
                 }
             });
         }
         input.set_value("");
+    };
+
+    let button_label = move || {
+        upload_status.get().unwrap_or_else(|| {
+            if sending.get() {
+                "Enviando...".to_string()
+            } else {
+                "Enviar solicitud".to_string()
+            }
+        })
     };
 
     view! {
@@ -207,12 +267,11 @@ fn NewRequestForm() -> impl IntoView {
                 <div class="row">
                     <div class="field">
                         <label for="layer_height">"Altura de capa (mm)"</label>
-                        // Texto y no "number": un campo numérico informa vacío mientras el número
-                        // está a medio escribir ("0,") y la señal borraba la coma o el punto.
                         <input
                             id="layer_height"
                             type="text"
                             inputmode="decimal"
+                            maxlength="4"
                             title="Entre 0,08 y 0,40 mm"
                             placeholder="0,2"
                             bind:value=layer_height
@@ -220,7 +279,7 @@ fn NewRequestForm() -> impl IntoView {
                     </div>
                     <div class="field">
                         <label for="infill_percent">"Relleno (%)"</label>
-                        <input id="infill_percent" type="number" min="0" max="100" placeholder="20" bind:value=infill_percent />
+                        <input id="infill_percent" type="text" inputmode="numeric" maxlength="3" title="Entre 0 y 100 %" placeholder="20" bind:value=infill_percent />
                     </div>
                 </div>
 
@@ -282,35 +341,36 @@ fn NewRequestForm() -> impl IntoView {
             </div>
 
             {move || error.get().map(|message| view! { <p class="message error">{message}</p> })}
-            {move || success.get().map(|message| view! { <p class="message success">{message}</p> })}
+            {move || success.get().map(|message| view! {
+                <p class="message success" role="status">
+                    {message}
+                    " Guardá el número de ticket: con ese número y tu email podés "
+                    <a href=STATUS_HASH>"consultar el estado de tu solicitud"</a>
+                    "."
+                </p>
+            })}
 
             <button class="button" type="submit" disabled=move || sending.get()>
-                {move || if sending.get() { "Enviando..." } else { "Enviar solicitud" }}
+                {button_label}
             </button>
         </form>
     }
 }
 
-#[derive(Clone)]
-struct ChosenFile {
-    file: File,
-    copies: u32,
-}
-
 #[component]
 fn ChosenFileList(chosen: RwSignal<Vec<ChosenFile>, LocalStorage>) -> impl IntoView {
     let change_copies = move |index: usize, delta: i32| {
-        chosen.update(|chosen| {
-            if let Some(item) = chosen.get_mut(index) {
+        chosen.update(|list_chosen| {
+            if let Some(item) = list_chosen.get_mut(index) {
                 let copies = item.copies as i32 + delta;
                 item.copies = copies.clamp(1, MAX_COPIES_PER_FILE as i32) as u32;
             }
         });
     };
     let remove = move |index: usize| {
-        chosen.update(|chosen| {
-            if index < chosen.len() {
-                chosen.remove(index);
+        chosen.update(|list_chosen| {
+            if index < list_chosen.len() {
+                list_chosen.remove(index);
             }
         });
     };
@@ -324,7 +384,11 @@ fn ChosenFileList(chosen: RwSignal<Vec<ChosenFile>, LocalStorage>) -> impl IntoV
         let summary = format!(
             "{} {} · {} {} para imprimir",
             items.len(),
-            if items.len() == 1 { "archivo" } else { "archivos" },
+            if items.len() == 1 {
+                "archivo"
+            } else {
+                "archivos"
+            },
             pieces,
             if pieces == 1 { "pieza" } else { "piezas" },
         );

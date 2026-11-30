@@ -1,11 +1,12 @@
 mod agenda;
-pub mod database;
+pub(crate) mod database;
+mod file_store;
 mod notifications;
 mod print_requests;
-mod users;
 mod stats;
+mod users;
 
-pub use database::Database;
+pub(crate) use database::{Database, Transaction};
 
 #[cfg(test)]
-pub use database::test_support;
+pub(crate) use database::test_support;

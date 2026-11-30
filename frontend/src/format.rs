@@ -41,6 +41,26 @@ pub fn utc_to_utc_minus_3(timestamp: &str) -> String {
     )
 }
 
+pub fn local_date(timestamp: &str) -> String {
+    let local = utc_to_utc_minus_3(timestamp);
+    match local.get(..10).and_then(CalendarDate::parse) {
+        Some(date) => date.day_first(),
+        None => local,
+    }
+}
+
+pub fn request_status_label(status: &str) -> (&'static str, &'static str) {
+    match status {
+        "pendiente" => ("Pendiente de aprobación", "status-pending"),
+        "aprobada" => ("Aprobada", "status-approved"),
+        "en_ejecucion" => ("En ejecución", "status-running"),
+        "finalizada" => ("Finalizada · lista para retirar", "status-done"),
+        "rechazada" => ("Rechazada", "status-rejected"),
+        "cancelada" => ("Cancelada", "status-cancelled"),
+        _ => ("Estado desconocido", "status-pending"),
+    }
+}
+
 pub fn megabytes(size_bytes: i64) -> String {
     format!("{:.1} MB", size_bytes as f64 / BYTES_PER_MB)
 }
@@ -53,6 +73,31 @@ pub fn shorten(text: &str, max_chars: usize) -> String {
     }
     let cut: String = text.chars().take(max_chars).collect();
     format!("{}…", cut.trim_end())
+}
+
+pub fn in_date_range(timestamp: &str, from: &str, to: &str) -> bool {
+    let local = utc_to_utc_minus_3(timestamp);
+    let date = local.get(..10).unwrap_or(&local);
+    (from.is_empty() || date >= from) && (to.is_empty() || date <= to)
+}
+
+pub fn matches_search(text: &str, query: &str) -> bool {
+    fold(text).contains(&fold(query.trim()))
+}
+
+fn fold(text: &str) -> String {
+    text.chars()
+        .flat_map(char::to_lowercase)
+        .map(|character| match character {
+            'á' | 'à' | 'ä' | 'â' => 'a',
+            'é' | 'è' | 'ë' | 'ê' => 'e',
+            'í' | 'ì' | 'ï' | 'î' => 'i',
+            'ó' | 'ò' | 'ö' | 'ô' => 'o',
+            'ú' | 'ù' | 'ü' | 'û' => 'u',
+            'ñ' => 'n',
+            other => other,
+        })
+        .collect()
 }
 
 pub fn percent(ratio: f64) -> String {
@@ -85,7 +130,9 @@ pub fn duration(minutes: f64) -> String {
 pub fn period_label(label: &str) -> String {
     let parts: Vec<&str> = label.split('-').collect();
     match parts.as_slice() {
-        [year, week] if week.starts_with('W') => format!("Semana {} de {}", week.trim_start_matches('W'), year),
+        [year, week] if week.starts_with('W') => {
+            format!("Semana {} de {}", week.trim_start_matches('W'), year)
+        }
         [year, month] => format!("{}/{}", month, year),
         [year, month, day] => format!("{}/{}/{}", day, month, year),
         _ => label.to_string(),
@@ -95,6 +142,35 @@ pub fn period_label(label: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_in_date_range_uses_argentina_date() {
+        assert!(in_date_range("2026-11-18 12:47:17", "", ""));
+        assert!(in_date_range(
+            "2026-11-18 12:47:17",
+            "2026-11-18",
+            "2026-11-18"
+        ));
+        assert!(!in_date_range("2026-11-18 12:47:17", "2026-11-19", ""));
+        assert!(!in_date_range("2026-11-18 12:47:17", "", "2026-11-17"));
+        assert!(in_date_range("2026-11-19 01:00:00", "", "2026-11-18"));
+        assert!(!in_date_range("2026-11-19 01:00:00", "2026-11-19", ""));
+    }
+
+    #[test]
+    fn test_matches_search_ignores_case_and_accents() {
+        assert!(matches_search("Lucía Martínez", "martinez"));
+        assert!(matches_search("Núñez", "NUNEZ"));
+        assert!(matches_search("LMA-2026-11-00045", "00045"));
+        assert!(matches_search("ana@fi.uba.ar", "  FI.UBA "));
+        assert!(!matches_search("Tomás Gómez", "martinez"));
+    }
+
+    #[test]
+    fn test_matches_search_with_empty_query_matches_everything() {
+        assert!(matches_search("Ana", ""));
+        assert!(matches_search("Ana", "   "));
+    }
 
     #[test]
     fn test_stats_numbers() {
@@ -119,6 +195,13 @@ mod tests {
         assert_eq!(period_label("2026-W47"), "Semana 47 de 2026");
         assert_eq!(period_label("2026-11"), "11/2026");
         assert_eq!(period_label("2026"), "2026");
+    }
+
+    #[test]
+    fn test_local_date_uses_argentina_day() {
+        assert_eq!(local_date("2026-11-24 15:00:00"), "24/11/2026");
+        assert_eq!(local_date("2026-12-01 02:00:00"), "30/11/2026");
+        assert_eq!(local_date("sin fecha"), "sin fecha");
     }
 
     #[test]

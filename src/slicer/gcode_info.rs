@@ -1,15 +1,29 @@
 //! Datos que los slicers dejan escritos en comentarios dentro del G-code.
 
+use crate::models::print_file::Gcode;
+
+pub(crate) fn read_gcode(text: &str) -> Gcode {
+    Gcode {
+        text: text.to_string(),
+        estimated_minutes: estimated_minutes(text),
+        filament_mm: filament_mm(text),
+    }
+}
+
 /// La duración estimada de la impresión, en minutos, si el G-code la trae.
 ///
 /// Reconoce los formatos más comunes:
 /// - PrusaSlicer / OrcaSlicer: `; estimated printing time (normal mode) = 1d 2h 3m 4s`
 /// - Cura: `;TIME:5025` (en segundos)
-pub fn estimated_minutes(gcode: &str) -> Option<f64> {
+pub(crate) fn estimated_minutes(gcode: &str) -> Option<f64> {
     gcode.lines().find_map(|line| {
         let comment = line.trim().strip_prefix(';')?.trim();
         if let Some(seconds) = comment.strip_prefix("TIME:") {
-            return seconds.trim().parse::<f64>().ok().map(|seconds| seconds / 60.0);
+            return seconds
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .map(|seconds| seconds / 60.0);
         }
         let (key, value) = comment.split_once('=')?;
         if key.trim().starts_with("estimated printing time") {
@@ -28,7 +42,7 @@ pub fn estimated_minutes(gcode: &str) -> Option<f64> {
 ///
 /// Se leen los mm y no los gramos porque los gramos dependen de la densidad del perfil
 /// (`filament_density` en `slicer/config.ini`, hoy 0, y entonces PrusaSlicer escribe 0 g).
-pub fn filament_mm(gcode: &str) -> Option<f64> {
+pub(crate) fn filament_mm(gcode: &str) -> Option<f64> {
     // los comentarios están al final (Prusa) o al principio (Cura): se mira todo el archivo
     gcode.lines().find_map(|line| {
         let comment = line.trim().strip_prefix(';')?.trim();
@@ -86,7 +100,10 @@ mod tests {
 
     #[test]
     fn test_cura_estimate() {
-        assert_eq!(estimated_minutes(";FLAVOR:Marlin\n;TIME:5400\nG28\n"), Some(90.0));
+        assert_eq!(
+            estimated_minutes(";FLAVOR:Marlin\n;TIME:5400\nG28\n"),
+            Some(90.0)
+        );
     }
 
     #[test]
@@ -94,8 +111,14 @@ mod tests {
         let gcode = "G1 X10\n; filament used [mm] = 3456.78\n; filament used [cm3] = 8.31\n\
                      ; filament used [g] = 0.00\n; filament_density = 0\n";
         assert_eq!(filament_mm(gcode), Some(3456.78));
-        assert_eq!(filament_mm("; filament used [mm] = 100.5, 200.25\n"), Some(300.75));
-        assert_eq!(filament_mm("  ;   filament used [mm]  =  12.5  \r\n"), Some(12.5));
+        assert_eq!(
+            filament_mm("; filament used [mm] = 100.5, 200.25\n"),
+            Some(300.75)
+        );
+        assert_eq!(
+            filament_mm("  ;   filament used [mm]  =  12.5  \r\n"),
+            Some(12.5)
+        );
     }
 
     #[test]
@@ -112,14 +135,24 @@ mod tests {
         assert_eq!(filament_mm("; filament_diameter = 1.75\n"), None);
         assert_eq!(filament_mm("filament used [mm] = 99\n"), None);
         for invalid in ["0.00", "-5", "abc", "10, abc", "NaN", "inf", ""] {
-            assert_eq!(filament_mm(&format!("; filament used [mm] = {invalid}\n")), None, "{invalid}");
+            assert_eq!(
+                filament_mm(&format!("; filament used [mm] = {invalid}\n")),
+                None,
+                "{invalid}"
+            );
         }
     }
 
     #[test]
     fn test_without_estimate() {
-        assert_eq!(estimated_minutes("G28\nG1 X10 ; TIME:no es un comentario de tiempo\n"), None);
-        assert_eq!(estimated_minutes("; estimated printing time (normal mode) = pronto"), None);
+        assert_eq!(
+            estimated_minutes("G28\nG1 X10 ; TIME:no es un comentario de tiempo\n"),
+            None
+        );
+        assert_eq!(
+            estimated_minutes("; estimated printing time (normal mode) = pronto"),
+            None
+        );
         assert_eq!(estimated_minutes(""), None);
     }
 }

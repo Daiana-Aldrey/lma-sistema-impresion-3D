@@ -4,15 +4,23 @@ use sqlx::query::QueryAs;
 use sqlx::sqlite::SqliteArguments;
 use sqlx::{AssertSqlSafe, Sqlite, SqliteConnection};
 
+use std::path::PathBuf;
+
 use super::Database;
+use super::database::Transaction;
+use super::file_store::FileStore;
+#[cfg(test)]
 use super::notifications::insert_notification;
+use crate::models::print_file::{FileKey, Gcode, SlicingParameters, StlFile};
+#[cfg(test)]
+use crate::models::print_request::ticket_code;
 use crate::models::print_request::{
-    NewPrintFile, NewPrintRequest, Piece, PrintParameters, PrintRequest, PrintRequestDetail,
-    UpdatedParameters, ticket_code,
+    NewPrintRequest, Piece, PrintParameters, PrintRequest, PrintRequestDetail, UpdatedParameters,
 };
-use crate::slicer::gcode_info::{estimated_minutes, filament_mm};
-use crate::slicer::slicer::SlicingParameters;
-use crate::slicer::stl_file::{FileKey, StlFile};
+use crate::models::status::{GcodeOrigin, PieceStatus, PrintRequestStatus, SlicingStatus};
+
+#[cfg(test)]
+use crate::models::print_request::NewPrintFile;
 use crate::utils::error::ApplicationError;
 
 /// Columnas que se insertan al crear una solicitud (sin id ni created_at, que los pone SQLite).
@@ -23,7 +31,7 @@ const INSERT_PLACEHOLDERS: &str = "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?";
 const REQUEST_COLUMNS: &str = "id, name, email, description, created_at, status, material, \
      layer_height, infill_percent, infill_pattern, supports, orientation, quality, params_unknown, \
      material_updated, layer_height_updated, infill_percent_updated, infill_pattern_updated, \
-     supports_updated, orientation_updated, quality_updated";
+     supports_updated, orientation_updated, quality_updated, rejection_reason";
 
 /// Una fila de `print_requests`. Es un struct y no una tupla porque sqlx no lee tuplas
 /// de más de 16 columnas. Los nombres de los campos son los de las columnas.
@@ -50,16 +58,18 @@ struct PrintRequestRow {
     supports_updated: Option<bool>,
     orientation_updated: Option<String>,
     quality_updated: Option<String>,
+    rejection_reason: Option<String>,
 }
 
-fn row_to_print_request(row: PrintRequestRow) -> PrintRequest {
-    PrintRequest {
+fn row_to_print_request(row: PrintRequestRow) -> Result<PrintRequest, ApplicationError> {
+    Ok(PrintRequest {
         id: row.id,
         name: row.name,
         email: row.email,
         description: row.description,
         created_at: row.created_at,
-        status: row.status,
+        status: PrintRequestStatus::parse(&row.status)?,
+        rejection_reason: row.rejection_reason,
         parameters: PrintParameters {
             material: row.material,
             layer_height: row.layer_height,
@@ -79,7 +89,7 @@ fn row_to_print_request(row: PrintRequestRow) -> PrintRequest {
             orientation: row.orientation_updated,
             quality: row.quality_updated,
         },
-    }
+    })
 }
 
 /// Liga los campos de una solicitud nueva a los placeholders de `INSERT_COLUMNS`,
@@ -103,9 +113,8 @@ fn bind_new_request<'q, O>(
         .bind(parameters.params_unknown)
 }
 
-/// Columnas que se leen de un archivo, en el orden de `StlFileRow`. El STL no se trae:
-/// solo su tamaño, para no cargar los bytes cuando no hacen falta.
-pub(super) const FILE_COLUMNS: &str = "print_request_id, file_number, file_name, length(stl), \
+/// Columnas que se leen de un archivo, en el orden de `StlFileRow`.
+pub(super) const FILE_COLUMNS: &str = "print_request_id, file_number, file_name, size_bytes, \
      created_at, slicing_status, slicing_error, gcode_origin, estimated_minutes";
 
 type StlFileRow = (
@@ -132,18 +141,18 @@ fn row_to_stl_file(
         gcode_origin,
         estimated_minutes,
     ): StlFileRow,
-) -> StlFile {
-    StlFile {
+) -> Result<StlFile, ApplicationError> {
+    Ok(StlFile {
         print_request_id,
         file_number,
         file_name,
         size_bytes,
         created_at,
-        slicing_status,
+        slicing_status: SlicingStatus::parse(&slicing_status)?,
         slicing_error,
-        gcode_origin,
+        gcode_origin: GcodeOrigin::parse(&gcode_origin)?,
         estimated_minutes,
-    }
+    })
 }
 
 const PIECE_COLUMNS: &str = "print_request_id, piece_number, file_number, status";
@@ -152,19 +161,383 @@ type PieceRow = (i64, i64, i64, String);
 
 type SlicingParametersRow = (Option<f64>, Option<i64>, Option<String>, Option<bool>);
 
-fn row_to_piece((_, piece_number, file_number, status): PieceRow) -> Piece {
-    Piece {
+fn row_to_piece(
+    (_, piece_number, file_number, status): PieceRow,
+) -> Result<Piece, ApplicationError> {
+    Ok(Piece {
         piece_number,
         file_number,
-        status,
-    }
+        status: PieceStatus::parse(&status)?,
+    })
 }
 
 impl Database {
-    /// Solo para los tests: en la aplicación una solicitud siempre se crea con su STL
-    /// (ver `create_print_request_with_stl`).
+    pub fn list_print_requests(&self) -> Result<Vec<PrintRequest>, ApplicationError> {
+        let list_query = format!("SELECT {REQUEST_COLUMNS} FROM print_requests ORDER BY id DESC");
+        let rows: Vec<PrintRequestRow> = self
+            .runtime
+            .block_on(sqlx::query_as(AssertSqlSafe(list_query)).fetch_all(&self.pool))?;
+        rows.into_iter()
+            .map(row_to_print_request)
+            .collect::<Result<Vec<PrintRequest>, ApplicationError>>()
+    }
+
+    /// Todas las solicitudes con sus archivos y piezas. Son tres consultas en total
+    /// (no tres por solicitud): se traen todos los archivos y piezas y se reparten acá.
+    pub fn list_print_requests_with_files(
+        &self,
+    ) -> Result<Vec<PrintRequestDetail>, ApplicationError> {
+        let requests = self.list_print_requests()?;
+
+        let files_query = format!(
+            "SELECT {FILE_COLUMNS} FROM print_files ORDER BY print_request_id, file_number"
+        );
+        let pieces_query =
+            format!("SELECT {PIECE_COLUMNS} FROM pieces ORDER BY print_request_id, piece_number");
+        let (file_rows, piece_rows): (Vec<StlFileRow>, Vec<PieceRow>) =
+            self.runtime.block_on(async {
+                let files = sqlx::query_as(AssertSqlSafe(files_query))
+                    .fetch_all(&self.pool)
+                    .await?;
+                let pieces = sqlx::query_as(AssertSqlSafe(pieces_query))
+                    .fetch_all(&self.pool)
+                    .await?;
+                Ok::<_, sqlx::Error>((files, pieces))
+            })?;
+
+        let mut files_by_request: HashMap<i64, Vec<StlFile>> = HashMap::new();
+        for row in file_rows {
+            let file = row_to_stl_file(row)?;
+            files_by_request
+                .entry(file.print_request_id)
+                .or_default()
+                .push(file);
+        }
+        let mut pieces_by_request: HashMap<i64, Vec<Piece>> = HashMap::new();
+        for (print_request_id, piece_number, file_number, status) in piece_rows {
+            let piece = row_to_piece((print_request_id, piece_number, file_number, status))?;
+            pieces_by_request
+                .entry(print_request_id)
+                .or_default()
+                .push(piece);
+        }
+
+        Ok(requests
+            .into_iter()
+            .map(|request| {
+                let files = files_by_request.remove(&request.id).unwrap_or_default();
+                let pieces = pieces_by_request.remove(&request.id).unwrap_or_default();
+                (request, files, pieces)
+            })
+            .collect())
+    }
+
+    pub(crate) fn get_slicing_parameters(
+        &self,
+        print_request_id: i64,
+    ) -> Result<Option<SlicingParameters>, ApplicationError> {
+        self.runtime.block_on(async {
+            let mut connection = self.pool.acquire().await?;
+            Ok(slicing_parameters(&mut connection, print_request_id).await?)
+        })
+    }
+
+    /// Solo para los tests: agrega un archivo, con el número siguiente, a una solicitud
+    /// ya creada. En la aplicación los archivos llegan por la transferencia por chunks.
     #[cfg(test)]
-    pub fn create_print_request(
+    pub(crate) fn save_stl(
+        &self,
+        print_request_id: i64,
+        file_name: &str,
+        bytes: &[u8],
+    ) -> Result<StlFile, ApplicationError> {
+        self.runtime.block_on(async {
+            let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+            let (file_number,): (i64,) = sqlx::query_as(
+                "SELECT COALESCE(MAX(file_number), 0) + 1 FROM print_files WHERE print_request_id = ?",
+            )
+            .bind(print_request_id)
+            .fetch_one(&mut *transaction)
+            .await?;
+            let key = FileKey { print_request_id, file_number };
+            let row = self.insert_test_file(&mut transaction, key, file_name, bytes).await?;
+            transaction.commit().await?;
+            row_to_stl_file(row)
+        })
+    }
+
+    #[cfg(test)]
+    async fn insert_test_file(
+        &self,
+        connection: &mut SqliteConnection,
+        key: FileKey,
+        file_name: &str,
+        bytes: &[u8],
+    ) -> Result<StlFileRow, ApplicationError> {
+        let model_path = FileStore::model_path(key, file_name);
+        self.files.write(&model_path, bytes)?;
+        let query = format!(
+            "INSERT INTO print_files (print_request_id, file_number, file_name, model_path, size_bytes) \
+             VALUES (?, ?, ?, ?, ?) RETURNING {FILE_COLUMNS}"
+        );
+        Ok(sqlx::query_as(AssertSqlSafe(query))
+            .bind(key.print_request_id)
+            .bind(key.file_number)
+            .bind(file_name)
+            .bind(&model_path)
+            .bind(bytes.len() as i64)
+            .fetch_one(&mut *connection)
+            .await?)
+    }
+
+    pub(crate) fn get_file(&self, key: FileKey) -> Result<Option<StlFile>, ApplicationError> {
+        let query = format!(
+            "SELECT {FILE_COLUMNS} FROM print_files WHERE print_request_id = ? AND file_number = ?"
+        );
+        let row: Option<StlFileRow> = self.runtime.block_on(
+            sqlx::query_as(AssertSqlSafe(query))
+                .bind(key.print_request_id)
+                .bind(key.file_number)
+                .fetch_optional(&self.pool),
+        )?;
+        row.map(row_to_stl_file).transpose()
+    }
+
+    fn file_paths(
+        &self,
+        key: FileKey,
+    ) -> Result<Option<(String, Option<String>)>, ApplicationError> {
+        Ok(self.runtime.block_on(
+            sqlx::query_as(
+                "SELECT model_path, gcode_path FROM print_files WHERE print_request_id = ? AND file_number = ?",
+            )
+            .bind(key.print_request_id)
+            .bind(key.file_number)
+            .fetch_optional(&self.pool),
+        )?)
+    }
+
+    pub(crate) fn get_stl(&self, key: FileKey) -> Result<Option<Vec<u8>>, ApplicationError> {
+        match self.file_paths(key)? {
+            Some((model_path, _)) => Ok(Some(self.files.read(&model_path)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Dónde está el modelo en disco, para que el slicer lo lea sin copiarlo.
+    pub(crate) fn model_location(&self, key: FileKey) -> Result<Option<PathBuf>, ApplicationError> {
+        Ok(self
+            .file_paths(key)?
+            .map(|(model_path, _)| self.files.absolute(&model_path)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn get_gcode(&self, key: FileKey) -> Result<Option<String>, ApplicationError> {
+        match self.file_paths(key)? {
+            Some((_, Some(gcode_path))) => {
+                let bytes = self.files.read(&gcode_path)?;
+                Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    pub(crate) fn save_slicing_error(
+        &self,
+        key: FileKey,
+        message: &str,
+    ) -> Result<(), ApplicationError> {
+        self.runtime.block_on(
+            sqlx::query(
+                "UPDATE print_files SET slicing_status = 'error', slicing_error = ? \
+                    WHERE print_request_id = ? AND file_number = ? AND gcode_origin = 'auto'",
+            )
+            .bind(message)
+            .bind(key.print_request_id)
+            .bind(key.file_number)
+            .execute(&self.pool),
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn pending_stl_keys(&self) -> Result<Vec<FileKey>, ApplicationError> {
+        let rows: Vec<(i64, i64)> = self.runtime.block_on(
+            sqlx::query_as(
+                "SELECT print_request_id, file_number FROM print_files \
+                 WHERE slicing_status = 'pending' ORDER BY print_request_id, file_number",
+            )
+            .fetch_all(&self.pool),
+        )?;
+        Ok(rows
+            .into_iter()
+            .map(|(print_request_id, file_number)| FileKey {
+                print_request_id,
+                file_number,
+            })
+            .collect())
+    }
+
+    /// Crea la fila en `print_files`, el archivo vacío en disco con su tamaño final y las
+    /// `copies` piezas, en una transacción. Los chunks después se escriben en su lugar.
+    pub(crate) fn create_empty_stl_file(
+        &self,
+        print_request_id: i64,
+        file_name: &str,
+        total_size: u32,
+        copies: u32,
+    ) -> Result<(i64, FileKey), ApplicationError> {
+        self.runtime.block_on(async {
+            let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+
+            let next: Option<(i64,)> = sqlx::query_as(
+                "SELECT COALESCE((SELECT MAX(file_number) FROM print_files WHERE print_request_id = ?1), 0) + 1 \
+                 FROM print_requests WHERE id = ?1",
+            )
+                .bind(print_request_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+            let (file_number,) = next.ok_or_else(|| {
+                ApplicationError::NotFound(format!("la solicitud {}", print_request_id))
+            })?;
+            let key = FileKey {
+                print_request_id,
+                file_number,
+            };
+            let model_path = FileStore::model_path(key, file_name);
+
+            let (rowid,): (i64,) = sqlx::query_as(
+                "INSERT INTO print_files (print_request_id, file_number, file_name, model_path, size_bytes) \
+                 VALUES (?, ?, ?, ?, ?) RETURNING rowid",
+            )
+                .bind(print_request_id)
+                .bind(file_number)
+                .bind(file_name)
+                .bind(&model_path)
+                .bind(i64::from(total_size))
+                .fetch_one(&mut *tx)
+                .await?;
+
+            for _ in 0..copies.max(1) {
+                sqlx::query(
+                    "INSERT INTO pieces (print_request_id, piece_number, file_number) \
+                     VALUES (?1, (SELECT COALESCE(MAX(piece_number), 0) + 1 FROM pieces \
+                                  WHERE print_request_id = ?1), ?2)",
+                )
+                    .bind(print_request_id)
+                    .bind(file_number)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+
+            self.files.create(&model_path, u64::from(total_size))?;
+            tx.commit().await?;
+            Ok((rowid, key))
+        })
+    }
+
+    fn paths_by_rowid(&self, rowid: i64) -> Result<(String, Option<String>), ApplicationError> {
+        let row: Option<(String, Option<String>)> = self.runtime.block_on(
+            sqlx::query_as("SELECT model_path, gcode_path FROM print_files WHERE rowid = ?")
+                .bind(rowid)
+                .fetch_optional(&self.pool),
+        )?;
+        row.ok_or_else(|| ApplicationError::NotFound(format!("el archivo {}", rowid)))
+    }
+
+    /// Escribe `chunk` en `offset` del archivo en disco, sin tocar el resto. No deja
+    /// escribir más allá del tamaño que se declaró al crear el archivo.
+    pub(crate) fn append_stl_chunk(
+        &self,
+        rowid: i64,
+        offset: u64,
+        chunk: &[u8],
+    ) -> Result<(), ApplicationError> {
+        let row: Option<(String, i64)> = self.runtime.block_on(
+            sqlx::query_as("SELECT model_path, size_bytes FROM print_files WHERE rowid = ?")
+                .bind(rowid)
+                .fetch_optional(&self.pool),
+        )?;
+        let (model_path, size_bytes) =
+            row.ok_or_else(|| ApplicationError::NotFound(format!("el archivo {}", rowid)))?;
+        if offset + chunk.len() as u64 > size_bytes as u64 {
+            return Err(ApplicationError::BadRequest(format!(
+                "el chunk en {} se pasa del tamaño del archivo {}",
+                offset, rowid
+            )));
+        }
+        Ok(self.files.write_at(&model_path, offset, chunk)?)
+    }
+
+    pub(crate) fn get_transfer_download_info(
+        &self,
+        key: FileKey,
+        is_gcode: bool,
+    ) -> Result<Option<(i64, String, i64)>, ApplicationError> {
+        let row: Option<(i64, String, i64, Option<String>)> = self.runtime.block_on(
+            sqlx::query_as(
+                "SELECT rowid, file_name, size_bytes, gcode_path FROM print_files \
+                 WHERE print_request_id = ? AND file_number = ?",
+            )
+            .bind(key.print_request_id)
+            .bind(key.file_number)
+            .fetch_optional(&self.pool),
+        )?;
+        let Some((rowid, file_name, size_bytes, gcode_path)) = row else {
+            return Ok(None);
+        };
+        if !is_gcode {
+            return Ok(Some((rowid, file_name, size_bytes)));
+        }
+        match gcode_path {
+            Some(gcode_path) => {
+                let size = i64::try_from(self.files.len(&gcode_path)?).map_err(|_| {
+                    ApplicationError::InternalServerError(format!(
+                        "el G-code {} es demasiado grande",
+                        key
+                    ))
+                })?;
+                Ok(Some((rowid, file_name, size)))
+            }
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) fn get_transfer_chunk(
+        &self,
+        rowid: i64,
+        is_gcode: bool,
+        offset: u64,
+        len: usize,
+    ) -> Result<Vec<u8>, ApplicationError> {
+        let (model_path, gcode_path) = self.paths_by_rowid(rowid)?;
+        let path = if is_gcode {
+            gcode_path.ok_or_else(|| {
+                ApplicationError::NotFound(format!("el G-code del archivo {}", rowid))
+            })?
+        } else {
+            model_path
+        };
+        Ok(self.files.read_at(&path, offset, len)?)
+    }
+    ///Indicates the state of the file for the slicer
+    pub(crate) fn mark_stl_ready(&self, rowid: i64) -> Result<Option<FileKey>, ApplicationError> {
+        let row: Option<(i64, i64)> = self.runtime.block_on(
+            sqlx::query_as(
+                "UPDATE print_files \
+                 SET slicing_status = 'pending', slicing_error = NULL \
+                 WHERE rowid = ? \
+                 RETURNING print_request_id, file_number",
+            )
+            .bind(rowid)
+            .fetch_optional(&self.pool),
+        )?;
+        Ok(row.map(|(print_request_id, file_number)| FileKey {
+            print_request_id,
+            file_number,
+        }))
+    }
+    #[cfg(test)]
+    pub(crate) fn create_print_request(
         &self,
         new_request: &NewPrintRequest,
     ) -> Result<PrintRequest, ApplicationError> {
@@ -173,21 +546,19 @@ impl Database {
              RETURNING {REQUEST_COLUMNS}"
         );
         let row: PrintRequestRow = self.runtime.block_on(
-            bind_new_request(sqlx::query_as(AssertSqlSafe(query)), new_request).fetch_one(&self.pool),
+            bind_new_request(sqlx::query_as(AssertSqlSafe(query)), new_request)
+                .fetch_one(&self.pool),
         )?;
-        Ok(row_to_print_request(row))
+        row_to_print_request(row)
     }
-
-    /// Guarda la solicitud, sus archivos y una pieza por cada copia pedida, todo en una
-    /// transacción: si algo falla no queda nada guardado. Los archivos se numeran 1, 2, …
-    /// en el orden en que llegaron, y las piezas también, siguiendo ese mismo orden.
-    pub fn create_print_request_with_files(
+    #[cfg(test)]
+    pub(crate) fn create_print_request_with_files(
         &self,
         new_request: &NewPrintRequest,
         files: &[NewPrintFile],
     ) -> Result<PrintRequestDetail, ApplicationError> {
         let (request_row, file_rows, piece_rows) = self.runtime.block_on(async {
-            let mut transaction = self.pool.begin().await?;
+            let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
 
             let insert_request = format!(
                 "INSERT INTO print_requests ({INSERT_COLUMNS}) VALUES ({INSERT_PLACEHOLDERS}) \
@@ -199,10 +570,6 @@ impl Database {
                     .await?;
             let request_id = request_row.id;
 
-            let insert_file = format!(
-                "INSERT INTO print_files (print_request_id, file_number, file_name, stl) \
-                 VALUES (?, ?, ?, ?) RETURNING {FILE_COLUMNS}"
-            );
             let insert_piece = format!(
                 "INSERT INTO pieces (print_request_id, piece_number, file_number) \
                  VALUES (?, ?, ?) RETURNING {PIECE_COLUMNS}"
@@ -211,13 +578,12 @@ impl Database {
             let mut piece_rows: Vec<PieceRow> = Vec::new();
             for (index, file) in files.iter().enumerate() {
                 let file_number = index as i64 + 1;
+                let key = FileKey {
+                    print_request_id: request_id,
+                    file_number,
+                };
                 file_rows.push(
-                    sqlx::query_as(AssertSqlSafe(insert_file.as_str()))
-                        .bind(request_id)
-                        .bind(file_number)
-                        .bind(&file.file_name)
-                        .bind(&file.bytes)
-                        .fetch_one(&mut *transaction)
+                    self.insert_test_file(&mut transaction, key, &file.file_name, &file.bytes)
                         .await?,
                 );
                 for _ in 0..file.copies {
@@ -252,88 +618,118 @@ impl Database {
                 &subject,
                 &body,
             )
-            .await?;
+                .await?;
 
             transaction.commit().await?;
-            Ok::<_, sqlx::Error>((request_row, file_rows, piece_rows))
+            Ok::<_, ApplicationError>((request_row, file_rows, piece_rows))
         })?;
         Ok((
-            row_to_print_request(request_row),
-            file_rows.into_iter().map(row_to_stl_file).collect(),
-            piece_rows.into_iter().map(row_to_piece).collect(),
+            row_to_print_request(request_row)?,
+            file_rows
+                .into_iter()
+                .map(row_to_stl_file)
+                .collect::<Result<Vec<StlFile>, ApplicationError>>()?,
+            piece_rows
+                .into_iter()
+                .map(row_to_piece)
+                .collect::<Result<Vec<Piece>, ApplicationError>>()?,
         ))
     }
-
-    pub fn list_print_requests(&self) -> Result<Vec<PrintRequest>, ApplicationError> {
-        let list_query =
-            format!("SELECT {REQUEST_COLUMNS} FROM print_requests ORDER BY id DESC");
-        let rows: Vec<PrintRequestRow> = self.runtime.block_on(
-            sqlx::query_as(AssertSqlSafe(list_query))
-            .fetch_all(&self.pool),
+    pub(crate) fn count_files(&self, print_request_id: i64) -> Result<i64, ApplicationError> {
+        let (count,): (i64,) = self.runtime.block_on(
+            sqlx::query_as("SELECT COUNT(*) FROM print_files WHERE print_request_id = ?")
+                .bind(print_request_id)
+                .fetch_one(&self.pool),
         )?;
-        Ok(rows.into_iter().map(row_to_print_request).collect())
+        Ok(count)
     }
 
-    /// Todas las solicitudes con sus archivos y piezas. Son tres consultas en total
-    /// (no tres por solicitud): se traen todos los archivos y piezas y se reparten acá.
-    pub fn list_print_requests_with_files(&self) -> Result<Vec<PrintRequestDetail>, ApplicationError> {
-        let requests = self.list_print_requests()?;
+    pub(crate) fn delete_pieces_for_file(&self, key: FileKey) -> Result<(), ApplicationError> {
+        self.runtime.block_on(
+            sqlx::query("DELETE FROM pieces WHERE print_request_id = ? AND file_number = ?")
+                .bind(key.print_request_id)
+                .bind(key.file_number)
+                .execute(&self.pool),
+        )?;
+        Ok(())
+    }
+}
 
-        let files_query = format!("SELECT {FILE_COLUMNS} FROM print_files ORDER BY print_request_id, file_number");
-        let pieces_query = format!("SELECT {PIECE_COLUMNS} FROM pieces ORDER BY print_request_id, piece_number");
-        let (file_rows, piece_rows): (Vec<StlFileRow>, Vec<PieceRow>) = self.runtime.block_on(async {
-            let files = sqlx::query_as(AssertSqlSafe(files_query)).fetch_all(&self.pool).await?;
-            let pieces = sqlx::query_as(AssertSqlSafe(pieces_query)).fetch_all(&self.pool).await?;
-            Ok::<_, sqlx::Error>((files, pieces))
-        })?;
-
-        let mut files_by_request: HashMap<i64, Vec<StlFile>> = HashMap::new();
-        for row in file_rows {
-            files_by_request.entry(row.0).or_default().push(row_to_stl_file(row));
-        }
-        let mut pieces_by_request: HashMap<i64, Vec<Piece>> = HashMap::new();
-        for row in piece_rows {
-            pieces_by_request.entry(row.0).or_default().push(row_to_piece(row));
-        }
-
-        Ok(requests
-            .into_iter()
-            .map(|request| {
-                let files = files_by_request.remove(&request.id).unwrap_or_default();
-                let pieces = pieces_by_request.remove(&request.id).unwrap_or_default();
-                (request, files, pieces)
-            })
-            .collect())
+/// Los parámetros vigentes para el slicer: el ajuste del operador o, si no hay, el del solicitante.
+impl Transaction<'_> {
+    pub fn insert_request(
+        &mut self,
+        new_request: &NewPrintRequest,
+    ) -> Result<PrintRequest, ApplicationError> {
+        let query = format!(
+            "INSERT INTO print_requests ({INSERT_COLUMNS}) VALUES ({INSERT_PLACEHOLDERS}) \
+             RETURNING {REQUEST_COLUMNS}"
+        );
+        let row: PrintRequestRow = self.runtime.block_on(
+            bind_new_request(sqlx::query_as(AssertSqlSafe(query)), new_request)
+                .fetch_one(&mut *self.connection),
+        )?;
+        row_to_print_request(row)
     }
 
-    /// Guarda los ajustes del laboratorio y pisa los anteriores (un campo en `None` queda
-    /// sin ajuste). Los del solicitante no se tocan. Se puede hasta que alguna pieza
-    /// empieza a imprimirse. Devuelve los archivos que hay que volver a laminar.
-    pub fn update_print_parameters(
-        &self,
+    /// Guarda el G-code del slicer solo si el archivo sigue con el automático: si mientras
+    /// tanto un operador subió el suyo, no se toca. Devuelve si lo guardó.
+    pub fn save_auto_gcode(
+        &mut self,
+        key: FileKey,
+        gcode: &Gcode,
+    ) -> Result<bool, ApplicationError> {
+        let gcode_path = FileStore::gcode_path(key);
+        let updated = self.runtime.block_on(
+            sqlx::query(
+                "UPDATE print_files \
+                    SET gcode_path = ?, estimated_minutes = ?, filament_mm = ?, slicing_status = 'done', slicing_error = NULL \
+                    WHERE print_request_id = ? AND file_number = ? AND gcode_origin = 'auto'",
+            )
+            .bind(&gcode_path)
+            .bind(gcode.estimated_minutes)
+            .bind(gcode.filament_mm)
+            .bind(key.print_request_id)
+            .bind(key.file_number)
+            .execute(&mut *self.connection),
+        )?;
+        let saved = updated.rows_affected() > 0;
+        if saved {
+            self.files.write(&gcode_path, gcode.text.as_bytes())?;
+        }
+        Ok(saved)
+    }
+
+    pub fn slicing_parameters(
+        &mut self,
         print_request_id: i64,
-        updated: &UpdatedParameters,
-    ) -> Result<Vec<FileKey>, ApplicationError> {
-        self.runtime.block_on(async {
-            let mut transaction = self.pool.begin().await?;
+    ) -> Result<Option<SlicingParameters>, ApplicationError> {
+        Ok(self
+            .runtime
+            .block_on(slicing_parameters(&mut self.connection, print_request_id))?)
+    }
 
-            let before = slicing_parameters(&mut transaction, print_request_id)
-                .await?
-                .ok_or_else(|| ApplicationError::NotFound(format!("la solicitud {}", print_request_id)))?;
-
-            let (started,): (i64,) = sqlx::query_as(
+    pub(crate) fn started_pieces(
+        &mut self,
+        print_request_id: i64,
+    ) -> Result<i64, ApplicationError> {
+        let (started,): (i64,) = self.runtime.block_on(
+            sqlx::query_as(
                 "SELECT COUNT(*) FROM pieces \
                  WHERE print_request_id = ? AND status IN ('en_ejecucion', 'finalizada')",
             )
             .bind(print_request_id)
-            .fetch_one(&mut *transaction)
-            .await?;
-            if started > 0 {
-                return Err(ApplicationError::Conflict(
-                    "no se pueden cambiar los parámetros: una pieza ya empezó a imprimirse".to_string(),
-                ));
-            }
+            .fetch_one(&mut *self.connection),
+        )?;
+        Ok(started)
+    }
 
+    pub fn set_updated_parameters(
+        &mut self,
+        print_request_id: i64,
+        updated: &UpdatedParameters,
+    ) -> Result<(), ApplicationError> {
+        self.runtime.block_on(
             sqlx::query(
                 "UPDATE print_requests SET material_updated = ?, layer_height_updated = ?, \
                     infill_percent_updated = ?, infill_pattern_updated = ?, supports_updated = ?, \
@@ -348,168 +744,28 @@ impl Database {
             .bind(updated.orientation.as_deref())
             .bind(updated.quality.as_deref())
             .bind(print_request_id)
-            .execute(&mut *transaction)
-            .await?;
-
-            // Si cambió algo que usa el slicer, los G-code automáticos quedan viejos: vuelven
-            // a 'pending' (si el servidor se reinicia, se retoman) y se devuelven para laminar.
-            let mut to_slice = Vec::new();
-            if slicing_parameters(&mut transaction, print_request_id).await?.as_ref() != Some(&before) {
-                let files: Vec<(i64,)> = sqlx::query_as(
-                    "UPDATE print_files SET slicing_status = 'pending', slicing_error = NULL \
-                     WHERE print_request_id = ? AND gcode_origin = 'auto' RETURNING file_number",
-                )
-                .bind(print_request_id)
-                .fetch_all(&mut *transaction)
-                .await?;
-                to_slice = files
-                    .into_iter()
-                    .map(|(file_number,)| FileKey { print_request_id, file_number })
-                    .collect();
-            }
-
-            transaction.commit().await?;
-            Ok(to_slice)
-        })
-    }
-
-    /// Los parámetros con los que se lamina la solicitud, o `None` si no existe.
-    pub fn get_slicing_parameters(
-        &self,
-        print_request_id: i64,
-    ) -> Result<Option<SlicingParameters>, ApplicationError> {
-        self.runtime.block_on(async {
-            let mut connection = self.pool.acquire().await?;
-            Ok(slicing_parameters(&mut connection, print_request_id).await?)
-        })
-    }
-
-    /// Solo para los tests: agrega un archivo, con el número siguiente, a una solicitud
-    /// ya creada. En la aplicación los archivos se guardan junto con la solicitud
-    /// (ver `create_print_request_with_files`).
-    #[cfg(test)]
-    pub fn save_stl(
-        &self,
-        print_request_id: i64,
-        file_name: &str,
-        bytes: &[u8],
-    ) -> Result<StlFile, ApplicationError> {
-        let query = format!(
-            "INSERT INTO print_files (print_request_id, file_number, file_name, stl) \
-             VALUES (?1, (SELECT COALESCE(MAX(file_number), 0) + 1 FROM print_files \
-                          WHERE print_request_id = ?1), ?2, ?3) \
-             RETURNING {FILE_COLUMNS}"
-        );
-        let row: StlFileRow = self.runtime.block_on(
-            sqlx::query_as(AssertSqlSafe(query))
-                .bind(print_request_id)
-                .bind(file_name)
-                .bind(bytes)
-                .fetch_one(&self.pool),
-        )?;
-        Ok(row_to_stl_file(row))
-    }
-
-    pub fn get_file(&self, key: FileKey) -> Result<Option<StlFile>, ApplicationError> {
-        let query = format!(
-            "SELECT {FILE_COLUMNS} FROM print_files WHERE print_request_id = ? AND file_number = ?"
-        );
-        let row: Option<StlFileRow> = self.runtime.block_on(
-            sqlx::query_as(AssertSqlSafe(query))
-                .bind(key.print_request_id)
-                .bind(key.file_number)
-                .fetch_optional(&self.pool),
-        )?;
-        Ok(row.map(row_to_stl_file))
-    }
-
-    pub fn get_stl(&self, key: FileKey) -> Result<Option<Vec<u8>>, ApplicationError> {
-        let row: Option<(Vec<u8>,)> = self.runtime.block_on(
-            sqlx::query_as(
-                "SELECT stl FROM print_files WHERE print_request_id = ? AND file_number = ?",
-            )
-            .bind(key.print_request_id)
-            .bind(key.file_number)
-            .fetch_optional(&self.pool),
-        )?;
-        Ok(row.map(|(stl,)| stl))
-    }
-
-    pub fn get_gcode(&self, key: FileKey) -> Result<Option<String>, ApplicationError> {
-        let row: Option<(Option<String>,)> = self.runtime.block_on(
-            sqlx::query_as(
-                "SELECT gcode FROM print_files WHERE print_request_id = ? AND file_number = ?",
-            )
-            .bind(key.print_request_id)
-            .bind(key.file_number)
-            .fetch_optional(&self.pool),
-        )?;
-        Ok(row.and_then(|(gcode,)| gcode))
-    }
-
-    /// Guarda el G-code que generó el slicer, con la duración que trae escrita. Si mientras
-    /// tanto un operador subió el suyo, no se toca: el del operador siempre gana.
-    ///
-    /// Las sugerencias sin confirmar de ese archivo se descartan, porque se calcularon sin
-    /// saber cuánto dura: la agenda las vuelve a proponer con la duración real.
-    pub fn save_gcode(&self, key: FileKey, gcode: &str) -> Result<(), ApplicationError> {
-        self.runtime.block_on(async {
-            let mut transaction = self.pool.begin().await?;
-            let updated = sqlx::query(
-                "UPDATE print_files \
-                    SET gcode = ?, estimated_minutes = ?, filament_mm = ?, slicing_status = 'done', slicing_error = NULL \
-                    WHERE print_request_id = ? AND file_number = ? AND gcode_origin = 'auto'",
-            )
-            .bind(gcode)
-            .bind(estimated_minutes(gcode))
-            .bind(filament_mm(gcode))
-            .bind(key.print_request_id)
-            .bind(key.file_number)
-            .execute(&mut *transaction)
-            .await?;
-            if updated.rows_affected() > 0 {
-                sqlx::query(
-                    "DELETE FROM agenda_entries \
-                     WHERE result IS NULL AND confirmed_at IS NULL AND print_request_id = ?1 \
-                       AND piece_number IN (SELECT piece_number FROM pieces \
-                                            WHERE print_request_id = ?1 AND file_number = ?2)",
-                )
-                .bind(key.print_request_id)
-                .bind(key.file_number)
-                .execute(&mut *transaction)
-                .await?;
-            }
-            transaction.commit().await?;
-            Ok::<_, sqlx::Error>(())
-        })?;
-        Ok(())
-    }
-
-    pub fn save_slicing_error(&self, key: FileKey, message: &str) -> Result<(), ApplicationError> {
-        self.runtime.block_on(
-            sqlx::query(
-                "UPDATE print_files SET slicing_status = 'error', slicing_error = ? \
-                    WHERE print_request_id = ? AND file_number = ? AND gcode_origin = 'auto'",
-            )
-            .bind(message)
-            .bind(key.print_request_id)
-            .bind(key.file_number)
-            .execute(&self.pool),
+            .execute(&mut *self.connection),
         )?;
         Ok(())
     }
 
-    pub fn pending_stl_keys(&self) -> Result<Vec<FileKey>, ApplicationError> {
-        let rows: Vec<(i64, i64)> = self.runtime.block_on(
+    /// Los G-code automáticos de la solicitud vuelven a 'pending' (si el servidor se
+    /// reinicia, se retoman). Devuelve esos archivos.
+    pub fn mark_auto_gcode_pending(
+        &mut self,
+        print_request_id: i64,
+    ) -> Result<Vec<FileKey>, ApplicationError> {
+        let files: Vec<(i64,)> = self.runtime.block_on(
             sqlx::query_as(
-                "SELECT print_request_id, file_number FROM print_files \
-                 WHERE slicing_status = 'pending' ORDER BY print_request_id, file_number",
+                "UPDATE print_files SET slicing_status = 'pending', slicing_error = NULL \
+                 WHERE print_request_id = ? AND gcode_origin = 'auto' RETURNING file_number",
             )
-            .fetch_all(&self.pool),
+            .bind(print_request_id)
+            .fetch_all(&mut *self.connection),
         )?;
-        Ok(rows
+        Ok(files
             .into_iter()
-            .map(|(print_request_id, file_number)| FileKey {
+            .map(|(file_number,)| FileKey {
                 print_request_id,
                 file_number,
             })
@@ -517,7 +773,6 @@ impl Database {
     }
 }
 
-/// Los parámetros vigentes para el slicer: el ajuste del operador o, si no hay, el del solicitante.
 async fn slicing_parameters(
     connection: &mut SqliteConnection,
     print_request_id: i64,
@@ -532,18 +787,24 @@ async fn slicing_parameters(
     .bind(print_request_id)
     .fetch_optional(connection)
     .await?;
-    Ok(row.map(|(layer_height, infill_percent, infill_pattern, supports)| SlicingParameters {
-        layer_height,
-        infill_percent,
-        infill_pattern,
-        supports,
-    }))
+    Ok(row.map(
+        |(layer_height, infill_percent, infill_pattern, supports)| SlicingParameters {
+            layer_height,
+            infill_percent,
+            infill_pattern,
+            supports,
+        },
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::db::test_support::{create_test_request, test_database, unknown_parameters};
+    use crate::models::status::{PieceStatus, PrintRequestStatus};
+    use crate::service::email_service::EmailNotifier;
+    use crate::service::{agenda_operations, print_requests_service};
+    use crate::slicer::gcode_info::read_gcode;
 
     #[test]
     fn test_create_and_list_print_requests() {
@@ -599,7 +860,7 @@ mod tests {
         let (request, saved_files, pieces) = database
             .create_print_request_with_files(&new_request(), &files)
             .unwrap();
-        assert_eq!(request.status, "pendiente");
+        assert_eq!(request.status, PrintRequestStatus::Pendiente);
 
         let numbered: Vec<(i64, &str, i64)> = saved_files
             .iter()
@@ -607,9 +868,17 @@ mod tests {
             .collect();
         assert_eq!(
             numbered,
-            vec![(1, "fuselaje.stl", 7), (2, "ala.stl", 9), (3, "timon.stl", 7)]
+            vec![
+                (1, "fuselaje.stl", 7),
+                (2, "ala.stl", 9),
+                (3, "timon.stl", 7)
+            ]
         );
-        assert!(saved_files.iter().all(|file| file.slicing_status == "pending"));
+        assert!(
+            saved_files
+                .iter()
+                .all(|file| file.slicing_status == SlicingStatus::Pending)
+        );
 
         // Las dos alas son dos piezas (2 y 3) que apuntan al mismo archivo.
         let piece_files: Vec<(i64, i64)> = pieces
@@ -617,7 +886,11 @@ mod tests {
             .map(|piece| (piece.piece_number, piece.file_number))
             .collect();
         assert_eq!(piece_files, vec![(1, 1), (2, 2), (3, 2), (4, 3)]);
-        assert!(pieces.iter().all(|piece| piece.status == "pendiente"));
+        assert!(
+            pieces
+                .iter()
+                .all(|piece| piece.status == PieceStatus::Pendiente)
+        );
 
         // El STL se guardó una sola vez por archivo, no una vez por pieza.
         let stored: (i64,) = database
@@ -644,7 +917,7 @@ mod tests {
             layer_height: Some(0.16),
             ..UpdatedParameters::default()
         };
-        database.update_print_parameters(request.id, &first).unwrap();
+        print_requests_service::save_parameters(&database, request.id, &first).unwrap();
 
         // Un ajuste nuevo pisa al anterior; lo que queda en blanco se borra.
         let second = UpdatedParameters {
@@ -652,14 +925,14 @@ mod tests {
             supports: Some(false),
             ..UpdatedParameters::default()
         };
-        database.update_print_parameters(request.id, &second).unwrap();
+        print_requests_service::save_parameters(&database, request.id, &second).unwrap();
 
         let saved = &database.list_print_requests().unwrap()[0];
         assert_eq!(saved.updated_parameters, second);
         assert_eq!(saved.parameters, request.parameters);
 
         assert!(matches!(
-            database.update_print_parameters(999, &second),
+            print_requests_service::save_parameters(&database, 999, &second),
             Err(ApplicationError::NotFound(_))
         ));
     }
@@ -679,7 +952,11 @@ mod tests {
             .unwrap();
 
         assert!(matches!(
-            database.update_print_parameters(request.id, &UpdatedParameters::default()),
+            print_requests_service::save_parameters(
+                &database,
+                request.id,
+                &UpdatedParameters::default()
+            ),
             Err(ApplicationError::Conflict(_))
         ));
     }
@@ -693,11 +970,14 @@ mod tests {
         let (request, files, _) = database
             .create_print_request_with_files(
                 &requested,
-                &[new_file("a.stl", b"solid a", 1), new_file("b.stl", b"solid b", 1)],
+                &[
+                    new_file("a.stl", b"solid a", 1),
+                    new_file("b.stl", b"solid b", 1),
+                ],
             )
             .unwrap();
         let (auto, operator) = (files[0].key(), files[1].key());
-        database.save_gcode(auto, "G1 slicer").unwrap();
+        agenda_operations::save_sliced_gcode(&database, auto, &read_gcode("G1 slicer")).unwrap();
         database
             .runtime
             .block_on(
@@ -712,8 +992,14 @@ mod tests {
             .unwrap();
 
         // Sin ajuste, se lamina con lo que pidió el solicitante.
-        let parameters = database.get_slicing_parameters(request.id).unwrap().unwrap();
-        assert_eq!((parameters.infill_percent, parameters.supports), (Some(20), Some(true)));
+        let parameters = database
+            .get_slicing_parameters(request.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (parameters.infill_percent, parameters.supports),
+            (Some(20), Some(true))
+        );
         assert_eq!(database.get_slicing_parameters(999).unwrap(), None);
 
         // El slicer no usa la orientación ni el material: no hay nada que volver a laminar.
@@ -724,17 +1010,33 @@ mod tests {
             infill_percent: Some(20),
             ..UpdatedParameters::default()
         };
-        assert!(database.update_print_parameters(request.id, &not_for_slicer).unwrap().is_empty());
+        assert!(
+            print_requests_service::save_parameters(&database, request.id, &not_for_slicer)
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(slicing_status(&database, auto).0, "done");
 
         // Cambia el relleno: solo el G-code automático se vuelve a generar, con el ajuste.
-        let more_infill = UpdatedParameters { infill_percent: Some(40), ..UpdatedParameters::default() };
-        assert_eq!(database.update_print_parameters(request.id, &more_infill).unwrap(), vec![auto]);
+        let more_infill = UpdatedParameters {
+            infill_percent: Some(40),
+            ..UpdatedParameters::default()
+        };
+        assert_eq!(
+            print_requests_service::save_parameters(&database, request.id, &more_infill).unwrap(),
+            vec![auto]
+        );
         assert_eq!(slicing_status(&database, auto).0, "pending");
         assert_eq!(slicing_status(&database, operator).0, "done");
         assert_eq!(database.pending_stl_keys().unwrap(), vec![auto]);
-        let parameters = database.get_slicing_parameters(request.id).unwrap().unwrap();
-        assert_eq!((parameters.infill_percent, parameters.supports), (Some(40), Some(true)));
+        let parameters = database
+            .get_slicing_parameters(request.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (parameters.infill_percent, parameters.supports),
+            (Some(40), Some(true))
+        );
     }
 
     #[test]
@@ -752,7 +1054,10 @@ mod tests {
             )
             .unwrap();
 
-        let files = [new_file("a.stl", b"solid a", 1), new_file("b.stl", b"solid b", 1)];
+        let files = [
+            new_file("a.stl", b"solid a", 1),
+            new_file("b.stl", b"solid b", 1),
+        ];
         assert!(
             database
                 .create_print_request_with_files(&new_request(), &files)
@@ -780,7 +1085,11 @@ mod tests {
             .collect();
         assert_eq!(
             summary,
-            vec![(without_files.id, 0, 0), (second.id, 1, 1), (first.id, 1, 2)]
+            vec![
+                (without_files.id, 0, 0),
+                (second.id, 1, 1),
+                (first.id, 1, 2)
+            ]
         );
     }
 
@@ -790,10 +1099,19 @@ mod tests {
         let first = create_test_request(&database);
         let second = create_test_request(&database);
 
-        let one = database.save_stl(first.id, "uno.stl", b"solid uno").unwrap();
-        let two = database.save_stl(first.id, "dos.stl", b"solid dos").unwrap();
-        let other = database.save_stl(second.id, "otro.stl", b"solid x").unwrap();
-        assert_eq!((one.file_number, two.file_number, other.file_number), (1, 2, 1));
+        let one = database
+            .save_stl(first.id, "uno.stl", b"solid uno")
+            .unwrap();
+        let two = database
+            .save_stl(first.id, "dos.stl", b"solid dos")
+            .unwrap();
+        let other = database
+            .save_stl(second.id, "otro.stl", b"solid x")
+            .unwrap();
+        assert_eq!(
+            (one.file_number, two.file_number, other.file_number),
+            (1, 2, 1)
+        );
         assert_eq!(two.print_request_id, first.id);
         assert_eq!(two.size_bytes, 9);
     }
@@ -817,15 +1135,26 @@ mod tests {
     fn test_slicing_flow() {
         let database = test_database();
         let request = create_test_request(&database);
-        let first = database.save_stl(request.id, "uno.stl", b"solid uno").unwrap().key();
-        let second = database.save_stl(request.id, "dos.stl", b"solid dos").unwrap().key();
+        let first = database
+            .save_stl(request.id, "uno.stl", b"solid uno")
+            .unwrap()
+            .key();
+        let second = database
+            .save_stl(request.id, "dos.stl", b"solid dos")
+            .unwrap()
+            .key();
 
         assert_eq!(database.pending_stl_keys().unwrap(), vec![first, second]);
-        assert_eq!(database.get_stl(first).unwrap(), Some(b"solid uno".to_vec()));
+        assert_eq!(
+            database.get_stl(first).unwrap(),
+            Some(b"solid uno".to_vec())
+        );
         assert_eq!(database.get_stl(key(request.id, 99)).unwrap(), None);
 
-        database.save_gcode(first, "G1 X10").unwrap();
-        database.save_slicing_error(second, "el slicer falló").unwrap();
+        agenda_operations::save_sliced_gcode(&database, first, &read_gcode("G1 X10")).unwrap();
+        database
+            .save_slicing_error(second, "el slicer falló")
+            .unwrap();
 
         assert!(database.pending_stl_keys().unwrap().is_empty());
         assert_eq!(slicing_status(&database, first), ("done".to_string(), None));
@@ -839,23 +1168,26 @@ mod tests {
     fn test_slicer_does_not_overwrite_operator_gcode() {
         let database = test_database();
         let request = create_test_request(&database);
-        let file = database.save_stl(request.id, "pieza.stl", b"solid a").unwrap().key();
-        database
-            .runtime
-            .block_on(
-                sqlx::query(
-                    "UPDATE print_files SET gcode = 'G1 operador', gcode_origin = 'operador' \
-                     WHERE print_request_id = ? AND file_number = ?",
-                )
-                .bind(file.print_request_id)
-                .bind(file.file_number)
-                .execute(&database.pool),
-            )
-            .unwrap();
+        let file = database
+            .save_stl(request.id, "pieza.stl", b"solid a")
+            .unwrap()
+            .key();
+        agenda_operations::replace_gcode(
+            &database,
+            file,
+            &Gcode {
+                estimated_minutes: None,
+                ..read_gcode("G1 operador")
+            },
+        )
+        .unwrap();
 
-        database.save_gcode(file, "G1 slicer").unwrap();
+        agenda_operations::save_sliced_gcode(&database, file, &read_gcode("G1 slicer")).unwrap();
         database.save_slicing_error(file, "falló").unwrap();
-        assert_eq!(database.get_gcode(file).unwrap(), Some("G1 operador".to_string()));
+        assert_eq!(
+            database.get_gcode(file).unwrap(),
+            Some("G1 operador".to_string())
+        );
     }
 
     #[test]
@@ -865,16 +1197,155 @@ mod tests {
 
         assert_eq!(database.get_file(key(request.id, 1)).unwrap(), None);
 
-        let saved = database.save_stl(request.id, "pieza.stl", b"solid a").unwrap();
+        let saved = database
+            .save_stl(request.id, "pieza.stl", b"solid a")
+            .unwrap();
         let file = database.get_file(saved.key()).unwrap().unwrap();
         assert_eq!(file, saved);
-        assert_eq!(file.slicing_status, "pending");
+        assert_eq!(file.slicing_status, SlicingStatus::Pending);
         assert_eq!(database.get_gcode(saved.key()).unwrap(), None);
 
-        database.save_gcode(saved.key(), "G1 X10").unwrap();
+        agenda_operations::save_sliced_gcode(&database, saved.key(), &read_gcode("G1 X10"))
+            .unwrap();
         assert_eq!(
             database.get_gcode(saved.key()).unwrap(),
             Some("G1 X10".to_string())
+        );
+    }
+    #[test]
+    fn test_recibida_is_queued_only_after_the_upload_is_confirmed() {
+        let database = test_database();
+        let created = print_requests_service::create_request(&database, &new_request()).unwrap();
+
+        assert_eq!(created.status, PrintRequestStatus::Pendiente);
+        assert!(database.notification_kinds(created.id).unwrap().is_empty());
+        let notifier = EmailNotifier::noop();
+        print_requests_service::confirm_received(&database, &notifier, created.id).unwrap();
+        print_requests_service::confirm_received(&database, &notifier, created.id).unwrap();
+        assert_eq!(
+            database.notification_kinds(created.id).unwrap(),
+            vec!["recibida"]
+        );
+        let body = &database.list_notifications().unwrap()[0].body;
+        assert!(body.contains(&format!("el número de ticket {}", created.ticket())));
+        assert!(body.ends_with(":\nhttp://localhost:8080/#estado"), "{body}");
+        assert!(matches!(
+            print_requests_service::confirm_received(&database, &notifier, 999),
+            Err(ApplicationError::NotFound(_))
+        ));
+        assert_eq!(
+            database.list_print_requests_with_files().unwrap(),
+            vec![(created, vec![], vec![])]
+        );
+    }
+
+    #[test]
+    fn test_incremental_blob_write_and_chunk_reads() {
+        let database = test_database();
+        let request = print_requests_service::create_request(&database, &new_request()).unwrap();
+
+        let mut original = vec![0x00; 80];
+        original.extend((0..140_000u32).map(|i| (i % 251) as u8));
+        let total_size = original.len() as u32;
+
+        let (rowid, file_key) = database
+            .create_empty_stl_file(request.id, "pieza.stl", total_size, 2)
+            .unwrap();
+        assert_eq!(file_key, key(request.id, 1));
+
+        let c0 = &original[..65_536];
+        let c1 = &original[65_536..131_072];
+        let c2 = &original[131_072..];
+        database.append_stl_chunk(rowid, 0, c0).unwrap();
+        database.append_stl_chunk(rowid, 65_536, c1).unwrap();
+        database.append_stl_chunk(rowid, 131_072, c2).unwrap();
+
+        assert!(
+            database
+                .append_stl_chunk(rowid, total_size as u64, b"x")
+                .is_err()
+        );
+        assert!(database.append_stl_chunk(999_999, 0, b"x").is_err());
+
+        assert_eq!(database.mark_stl_ready(rowid).unwrap(), Some(file_key));
+        assert_eq!(database.get_stl(file_key).unwrap().unwrap(), original);
+
+        let (_, files, pieces) = &database.list_print_requests_with_files().unwrap()[0];
+        assert_eq!(files.len(), 1);
+        assert_eq!(pieces.len(), 2);
+
+        let (dl_rowid, dl_name, dl_size) = database
+            .get_transfer_download_info(file_key, false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (dl_rowid, dl_name.as_str(), dl_size),
+            (rowid, "pieza.stl", total_size as i64)
+        );
+        assert_eq!(
+            database
+                .get_transfer_chunk(dl_rowid, false, 65_536, c1.len())
+                .unwrap(),
+            c1
+        );
+
+        agenda_operations::save_sliced_gcode(&database, file_key, &read_gcode("G28\nG1 X10\n"))
+            .unwrap();
+        let (g_rowid, _, g_size) = database
+            .get_transfer_download_info(file_key, true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            database
+                .get_transfer_chunk(g_rowid, true, 0, g_size as usize)
+                .unwrap(),
+            b"G28\nG1 X10\n"
+        );
+    }
+    #[test]
+    fn test_models_and_gcode_live_on_disk_and_the_database_keeps_their_paths() {
+        let database = test_database();
+        let request = print_requests_service::create_request(&database, &new_request()).unwrap();
+        let (rowid, file_key) = database
+            .create_empty_stl_file(request.id, "Avión.STL", 7, 1)
+            .unwrap();
+        database.append_stl_chunk(rowid, 0, b"solid a").unwrap();
+        agenda_operations::save_sliced_gcode(&database, file_key, &read_gcode("G28\n")).unwrap();
+
+        let (model_path, gcode_path): (String, Option<String>) = database
+            .runtime
+            .block_on(
+                sqlx::query_as("SELECT model_path, gcode_path FROM print_files WHERE rowid = ?")
+                    .bind(rowid)
+                    .fetch_one(&database.pool),
+            )
+            .unwrap();
+        assert_eq!(model_path, format!("{}/1.stl", request.id));
+        assert_eq!(gcode_path, Some(format!("{}/1.gcode", request.id)));
+        assert_eq!(
+            std::fs::read(database.files.absolute(&model_path)).unwrap(),
+            b"solid a"
+        );
+        assert_eq!(
+            database.model_location(file_key).unwrap(),
+            Some(database.files.absolute(&model_path))
+        );
+        assert_eq!(
+            std::fs::read(database.files.absolute(&gcode_path.unwrap())).unwrap(),
+            b"G28\n"
+        );
+
+        let columns: Vec<(String,)> = database
+            .runtime
+            .block_on(
+                sqlx::query_as("SELECT name FROM pragma_table_info('print_files')")
+                    .fetch_all(&database.pool),
+            )
+            .unwrap();
+        let columns: Vec<&str> = columns.iter().map(|(name,)| name.as_str()).collect();
+        assert!(
+            !columns.contains(&"stl") && !columns.contains(&"gcode"),
+            "{columns:?}"
         );
     }
 }

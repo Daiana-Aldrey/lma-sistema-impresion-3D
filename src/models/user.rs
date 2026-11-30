@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 
 use crate::models::print_request::{is_valid_email, required_field};
-use crate::server::http::json_escape;
 use crate::utils::error::ApplicationError;
 
 const MAX_USERNAME: usize = 50;
@@ -11,14 +10,14 @@ const MIN_PASSWORD: usize = 8;
 const MAX_PASSWORD: usize = 128;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Role {
+pub(crate) enum Role {
     Solicitante,
     Operador,
     Superadmin,
 }
 
 impl Role {
-    pub fn as_str(&self) -> &'static str {
+    pub(crate) fn as_str(&self) -> &'static str {
         match self {
             Role::Solicitante => "solicitante",
             Role::Operador => "operador",
@@ -26,7 +25,7 @@ impl Role {
         }
     }
 
-    pub fn parse(text: &str) -> Option<Role> {
+    pub(crate) fn parse(text: &str) -> Option<Role> {
         match text {
             "solicitante" => Some(Role::Solicitante),
             "operador" => Some(Role::Operador),
@@ -37,48 +36,28 @@ impl Role {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct User {
-    pub id: i64,
-    pub username: Option<String>,
-    pub email: String,
-    pub first_name: String,
-    pub last_name: String,
-    pub role: Role,
-    pub active: bool,
-    pub created_at: String,
-}
-
-impl User {
-    pub fn to_json(&self) -> String {
-        let username = match &self.username {
-            Some(username) => format!("\"{}\"", json_escape(username)),
-            None => "null".to_string(),
-        };
-        format!(
-            "{{\"id\":{},\"username\":{},\"email\":\"{}\",\"first_name\":\"{}\",\"last_name\":\"{}\",\"role\":\"{}\",\"active\":{},\"created_at\":\"{}\"}}",
-            self.id,
-            username,
-            json_escape(&self.email),
-            json_escape(&self.first_name),
-            json_escape(&self.last_name),
-            self.role.as_str(),
-            self.active,
-            json_escape(&self.created_at),
-        )
-    }
+pub(crate) struct User {
+    pub(crate) id: i64,
+    pub(crate) username: Option<String>,
+    pub(crate) email: String,
+    pub(crate) first_name: String,
+    pub(crate) last_name: String,
+    pub(crate) role: Role,
+    pub(crate) active: bool,
+    pub(crate) created_at: String,
 }
 
 #[derive(Debug, PartialEq)]
-pub struct NewOperator {
-    pub username: String,
-    pub email: String,
-    pub first_name: String,
-    pub last_name: String,
-    pub password: String,
+pub(crate) struct NewOperator {
+    pub(crate) username: String,
+    pub(crate) email: String,
+    pub(crate) first_name: String,
+    pub(crate) last_name: String,
+    pub(crate) password: String,
 }
 
 impl NewOperator {
-    pub fn from_form(form: &HashMap<String, String>) -> Result<Self, ApplicationError> {
+    pub(crate) fn from_form(form: &HashMap<String, String>) -> Result<Self, ApplicationError> {
         Ok(Self {
             username: validate_username(form)?,
             email: validate_email(form)?,
@@ -90,16 +69,16 @@ impl NewOperator {
 }
 
 #[derive(Debug, PartialEq)]
-pub struct OperatorChanges {
-    pub username: Option<String>,
-    pub email: Option<String>,
-    pub first_name: Option<String>,
-    pub last_name: Option<String>,
-    pub password: Option<String>,
+pub(crate) struct OperatorChanges {
+    pub(crate) username: Option<String>,
+    pub(crate) email: Option<String>,
+    pub(crate) first_name: Option<String>,
+    pub(crate) last_name: Option<String>,
+    pub(crate) password: Option<String>,
 }
 
 impl OperatorChanges {
-    pub fn from_form(form: &HashMap<String, String>) -> Result<Self, ApplicationError> {
+    pub(crate) fn from_form(form: &HashMap<String, String>) -> Result<Self, ApplicationError> {
         let changes = Self {
             username: optional(form, "username", validate_username)?,
             email: optional(form, "email", validate_email)?,
@@ -166,7 +145,7 @@ fn validate_password(form: &HashMap<String, String>) -> Result<String, Applicati
     Ok(password)
 }
 
-pub fn check_password(password: &str) -> Result<(), ApplicationError> {
+pub(crate) fn check_password(password: &str) -> Result<(), ApplicationError> {
     let length = password.chars().count();
     if !(MIN_PASSWORD..=MAX_PASSWORD).contains(&length) {
         return Err(ApplicationError::BadRequest(format!(
@@ -204,24 +183,6 @@ mod tests {
             assert_eq!(Role::parse(role.as_str()), Some(role));
         }
         assert_eq!(Role::parse("admin"), None);
-    }
-
-    #[test]
-    fn test_to_json() {
-        let user = User {
-            id: 2,
-            username: None,
-            email: "ana@fi.uba.ar".to_string(),
-            first_name: "Ana \"la\"".to_string(),
-            last_name: "Gómez".to_string(),
-            role: Role::Solicitante,
-            active: true,
-            created_at: "2026-10-31 12:00:00".to_string(),
-        };
-        assert_eq!(
-            user.to_json(),
-            "{\"id\":2,\"username\":null,\"email\":\"ana@fi.uba.ar\",\"first_name\":\"Ana \\\"la\\\"\",\"last_name\":\"Gómez\",\"role\":\"solicitante\",\"active\":true,\"created_at\":\"2026-10-31 12:00:00\"}"
-        );
     }
 
     #[test]

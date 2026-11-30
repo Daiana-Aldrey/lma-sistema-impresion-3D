@@ -1,4 +1,5 @@
-use crate::calendar::{CalendarDate, format_duration, format_time};
+use crate::calendar::{CalendarDate, format_time};
+use crate::format;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Printer {
@@ -40,7 +41,9 @@ impl EntryState {
 
     pub fn card_classes(self) -> &'static str {
         match self {
-            EntryState::Suggested => "entry-suggested border-dashed border-2 border-fiuba-blue text-slate-800",
+            EntryState::Suggested => {
+                "entry-suggested border-dashed border-2 border-fiuba-blue text-slate-800"
+            }
             EntryState::Confirmed => "bg-sky-100 border-sky-400 text-sky-900",
             EntryState::Printing => "bg-fiuba-blue border-fiuba-blue-dark text-white",
             EntryState::Finished => "bg-emerald-100 border-emerald-500 text-emerald-900",
@@ -103,7 +106,7 @@ impl AgendaEntry {
     }
 
     pub fn duration_str(&self) -> String {
-        format_duration(self.duration_minutes)
+        format::duration(self.duration_minutes as f64)
     }
 
     /// Se puede confirmar con cualquier G-code: el del operador o el automático.
@@ -137,7 +140,6 @@ pub enum ViewMode {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ToastKind {
     Success,
-    Info,
     Error,
 }
 
@@ -146,14 +148,6 @@ pub struct ToastNotification {
     pub id: u64,
     pub message: String,
     pub kind: ToastKind,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct ApiLogEntry {
-    pub time: String,
-    pub endpoint: String,
-    pub status: u16,
-    pub message: String,
 }
 
 #[cfg(test)]
@@ -181,12 +175,27 @@ mod tests {
 
     #[test]
     fn test_entry_state() {
-        assert_eq!(entry(false, None, "pendiente").state(), EntryState::Suggested);
-        assert_eq!(entry(true, None, "programada").state(), EntryState::Confirmed);
-        assert_eq!(entry(true, None, "en_ejecucion").state(), EntryState::Printing);
+        assert_eq!(
+            entry(false, None, "pendiente").state(),
+            EntryState::Suggested
+        );
+        assert_eq!(
+            entry(true, None, "programada").state(),
+            EntryState::Confirmed
+        );
+        assert_eq!(
+            entry(true, None, "en_ejecucion").state(),
+            EntryState::Printing
+        );
         // Un intento fallido sigue mostrándose como fallido aunque la pieza ya tenga otro.
-        assert_eq!(entry(true, Some("fallida"), "pendiente").state(), EntryState::Failed);
-        assert_eq!(entry(true, Some("finalizada"), "finalizada").state(), EntryState::Finished);
+        assert_eq!(
+            entry(true, Some("fallida"), "pendiente").state(),
+            EntryState::Failed
+        );
+        assert_eq!(
+            entry(true, Some("finalizada"), "finalizada").state(),
+            EntryState::Finished
+        );
     }
 
     #[test]
@@ -194,7 +203,7 @@ mod tests {
         let entry = entry(false, None, "pendiente");
         assert_eq!(entry.start_time_str(), "13:30");
         assert_eq!(entry.end_time_str(), "16:00");
-        assert_eq!(entry.duration_str(), "2h 30m");
+        assert_eq!(entry.duration_str(), "2 h 30 min");
         assert_eq!(entry.start_hour(), 13.5);
     }
 

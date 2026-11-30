@@ -4,27 +4,32 @@ use std::sync::mpsc::Sender;
 use super::agenda::{handle_agenda_request, is_agenda_path};
 use super::notifications;
 use super::print_requests::{self, PRINT_REQUEST_PREFIX};
+use super::session::authorize;
 use super::stats::{self, STATS_PATH};
+use super::transfers::{self, TRANSFERS_PREFIX};
 use super::users::{self, OPERATORS_PREFIX};
 use crate::config::AuthConfig;
 use crate::db::Database;
+use crate::models::print_file::FileKey;
 use crate::models::user::Role;
+use crate::protocol::TransferRegistry;
 use crate::server::handle_health_check_request;
 use crate::server::http::{Request, json_error};
 use crate::server::static_files::serve_static;
-use crate::service::auth_service::{STAFF, SUPERADMIN, authorize};
+use crate::service::auth_service::{STAFF, SUPERADMIN};
 use crate::service::email_service::EmailNotifier;
-use crate::slicer::stl_file::FileKey;
+use crate::service::health_service;
 use crate::utils::error::ApplicationError;
 use crate::utils::logger::log_error;
 
-pub fn handle_request(
+pub(crate) fn handle_request(
     raw_request: &[u8],
     database: &Database,
     slicer_queue: &Sender<FileKey>,
     email_notifier: &EmailNotifier,
     auth_config: &AuthConfig,
     static_dir: &Path,
+    transfers: &TransferRegistry,
 ) -> Vec<u8> {
     let request = match Request::parse(raw_request) {
         Ok(request) => request,
@@ -34,21 +39,20 @@ pub fn handle_request(
     let result = match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/api/v1/health") => {
             let raw_str = std::str::from_utf8(raw_request).unwrap_or("");
-            return handle_health_check_request(raw_str, || database.is_healthy()).into_bytes();
+            return handle_health_check_request(raw_str, || {
+                health_service::database_is_healthy(database)
+            })
+            .into_bytes();
         }
         ("POST", "/api/v1/print-requests") => {
-            print_requests::create_print_request(&request, database, slicer_queue, email_notifier)
-                .map(String::into_bytes)
+            print_requests::create_print_requests(&request, database).map(String::into_bytes)
+        }
+        ("POST", "/api/v1/print-requests/status") => {
+            print_requests::get_request_progress(&request, database).map(String::into_bytes)
         }
         ("GET", "/api/v1/print-requests") => authorize(&request, database, STAFF)
             .and_then(|_| print_requests::list_print_requests(database))
             .map(String::into_bytes),
-        ("GET", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/stl") => {
-            authorize(&request, database, STAFF).and_then(|_| print_requests::download_stl(&request, database))
-        }
-        ("GET", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/gcode") => {
-            authorize(&request, database, STAFF).and_then(|_| print_requests::download_gcode(&request, database))
-        }
         ("POST", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/gcode") => {
             authorize(&request, database, STAFF)
                 .and_then(|_| print_requests::upload_gcode(&request, database))
@@ -56,12 +60,48 @@ pub fn handle_request(
         }
         ("POST", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/approve") => {
             authorize(&request, database, STAFF)
-                .and_then(|user| print_requests::approve_print_request(&request, database, user.id))
+                .and_then(|user| {
+                    print_requests::approve_print_request(
+                        &request,
+                        database,
+                        user.id,
+                        email_notifier,
+                    )
+                })
                 .map(String::into_bytes)
         }
-        ("PATCH", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/parameters") => {
+        ("POST", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/reject") => {
             authorize(&request, database, STAFF)
-                .and_then(|_| print_requests::update_print_parameters(&request, database, slicer_queue))
+                .and_then(|user| {
+                    print_requests::reject_print_request(
+                        &request,
+                        database,
+                        user.id,
+                        email_notifier,
+                    )
+                })
+                .map(String::into_bytes)
+        }
+        ("POST", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/cancel") => {
+            authorize(&request, database, STAFF)
+                .and_then(|_| {
+                    print_requests::cancel_print_request(&request, database, email_notifier)
+                })
+                .map(String::into_bytes)
+        }
+        ("POST", path)
+            if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/submitted") =>
+        {
+            print_requests::confirm_print_request_received(&request, database, email_notifier)
+                .map(String::into_bytes)
+        }
+        ("PATCH", path)
+            if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/parameters") =>
+        {
+            authorize(&request, database, STAFF)
+                .and_then(|_| {
+                    print_requests::update_print_parameters(&request, database, slicer_queue)
+                })
                 .map(String::into_bytes)
         }
         ("GET", STATS_PATH) => authorize(&request, database, STAFF)
@@ -103,23 +143,32 @@ pub fn handle_request(
         }
 
         // Las atiende agenda.rs; acá solo se controla quién puede usarlas.
+        ("POST", path) if path.starts_with(TRANSFERS_PREFIX) && path.ends_with("/upload") => {
+            transfers::start_upload(&request, database, transfers)
+        }
+        ("POST", path) if path.starts_with(TRANSFERS_PREFIX) && path.ends_with("/upload/chunk") => {
+            transfers::upload_chunk(&request, database, slicer_queue, transfers)
+        }
+        ("POST", path) if path.starts_with(TRANSFERS_PREFIX) && path.ends_with("/download") => {
+            authorize(&request, database, STAFF)
+                .and_then(|_| transfers::start_download(&request, database, transfers))
+        }
+        ("GET", path) if path.starts_with(TRANSFERS_PREFIX) && path.ends_with("/next") => {
+            authorize(&request, database, STAFF)
+                .and_then(|_| transfers::download_next(&request, database, transfers))
+        }
         (method, path) if is_agenda_path(path) => {
             authorize(&request, database, agenda_roles(method, path))
                 .and_then(|_| handle_agenda_request(&request, database, email_notifier))
                 .map(String::into_bytes)
         }
-
-        // Todo lo que no es de la API es la página: index.html, el .wasm, el CSS, el logo.
         ("GET", path) if !path.starts_with("/api/") => {
             return serve_static(static_dir, path);
         }
         _ => Err(ApplicationError::NotFound(request.path.clone())),
     };
 
-    match result {
-        Ok(response) => response,
-        Err(err) => error_response(&err).into_bytes(),
-    }
+    result.unwrap_or_else(|err| error_response(&err).into_bytes())
 }
 
 fn error_response(error: &ApplicationError) -> String {
@@ -136,8 +185,6 @@ fn error_response(error: &ApplicationError) -> String {
     }
 }
 
-/// Quién puede usar cada ruta de la agenda: dar de alta o eliminar impresoras es del
-/// superadmin; ver la agenda y manejar los trabajos, de todo el personal.
 fn agenda_roles(method: &str, path: &str) -> &'static [Role] {
     let is_printer = path == "/api/v1/printers" || path.starts_with("/api/v1/printers/");
     let changes_printer_list = matches!(method, "POST" | "DELETE") && !path.ends_with("/status");
@@ -148,20 +195,19 @@ fn agenda_roles(method: &str, path: &str) -> &'static [Role] {
     }
 }
 
-/// Ayudas para los tests de la API: arman el pedido HTTP completo, con token si hace falta.
 #[cfg(test)]
 pub(super) mod test_support {
-    use std::path::Path;
-    use std::sync::mpsc::channel;
-
     use super::handle_request;
     use crate::config::AuthConfig;
     use crate::db::Database;
     use crate::db::test_support::create_test_user;
     use crate::models::user::Role;
+    use crate::protocol::TransferRegistry;
     use crate::service::email_service::EmailNotifier;
+    use std::path::Path;
+    use std::sync::mpsc::channel;
 
-    pub fn auth_config() -> AuthConfig {
+    pub(crate) fn auth_config() -> AuthConfig {
         AuthConfig {
             admin_username: "LMAFIUBA".to_string(),
             admin_email: "lma@fi.uba.ar".to_string(),
@@ -170,7 +216,7 @@ pub(super) mod test_support {
         }
     }
 
-    pub fn send(
+    pub(crate) fn send(
         database: &Database,
         method: &str,
         path: &str,
@@ -180,8 +226,7 @@ pub(super) mod test_support {
         send_bytes(database, method, path, token, None, body.as_bytes())
     }
 
-    /// Como `send`, pero con un Content-Type y un cuerpo binario (para los multipart).
-    pub fn send_bytes(
+    pub(crate) fn send_bytes(
         database: &Database,
         method: &str,
         path: &str,
@@ -190,6 +235,29 @@ pub(super) mod test_support {
         body: &[u8],
     ) -> Vec<u8> {
         let (slicer_queue, _receiver) = channel();
+        let transfers = TransferRegistry::new();
+        send_bytes_with_state(
+            database,
+            method,
+            path,
+            token,
+            content_type,
+            body,
+            &slicer_queue,
+            &transfers,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn send_bytes_with_state(
+        database: &Database,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+        content_type: Option<&str>,
+        body: &[u8],
+        slicer_queue: &std::sync::mpsc::Sender<crate::models::print_file::FileKey>,
+        transfers: &TransferRegistry,
+    ) -> Vec<u8> {
         let cookie = token
             .map(|token| format!("Cookie: lma_session={}\r\n", token))
             .unwrap_or_default();
@@ -209,28 +277,30 @@ pub(super) mod test_support {
         handle_request(
             &raw,
             database,
-            &slicer_queue,
+            slicer_queue,
             &EmailNotifier::noop(),
             &auth_config(),
             Path::new("/no/existe"),
+            transfers,
         )
     }
 
-    /// Crea un usuario con una sesión abierta sin pasar por el login (y sin el costo de argon2).
-    pub fn session_for(database: &Database, role: Role, username: &str) -> String {
+    pub(crate) fn session_for(database: &Database, role: Role, username: &str) -> String {
         let user = create_test_user(database, role, username);
         let token = format!("token-{}", username);
         database.create_session(&token, user.id, 8).unwrap();
         token
     }
 
-    pub fn status(response: &[u8]) -> u16 {
+    pub(crate) fn status(response: &[u8]) -> u16 {
         String::from_utf8_lossy(&response[9..12]).parse().unwrap()
     }
 
-    pub fn body_text(response: &[u8]) -> String {
+    pub(crate) fn body_text(response: &[u8]) -> String {
         let text = String::from_utf8_lossy(response);
-        text.split_once("\r\n\r\n").map(|(_, body)| body.to_string()).unwrap_or_default()
+        text.split_once("\r\n\r\n")
+            .map(|(_, body)| body.to_string())
+            .unwrap_or_default()
     }
 }
 
@@ -250,22 +320,35 @@ mod tests {
         let path = "/api/v1/print-requests";
 
         assert_eq!(status(&send(&database, "GET", path, None, "")), 401);
-        assert_eq!(status(&send(&database, "GET", path, Some("inventado"), "")), 401);
+        assert_eq!(
+            status(&send(&database, "GET", path, Some("inventado"), "")),
+            401
+        );
 
         let token = session_for(&database, Role::Operador, "jperez");
         assert_eq!(status(&get(&database, path, &token)), 200);
         assert_eq!(status(&get(&database, "/api/v1/agenda", &token)), 200);
+        for action in ["reject", "cancel"] {
+            assert_eq!(
+                status(&send(
+                    &database,
+                    "POST",
+                    &format!("/api/v1/print-requests/1/{action}"),
+                    None,
+                    "reason=x"
+                )),
+                401
+            );
+        }
     }
 
     #[test]
     fn test_non_api_paths_go_to_the_web_page() {
         let database = test_database();
-        // En los tests la carpeta de la página no existe: se recibe el aviso de compilarla.
         let page = send(&database, "GET", "/", None, "");
         assert_eq!(status(&page), 404);
         assert!(body_text(&page).contains("trunk build"));
 
-        // Una ruta de la API que no existe sigue siendo un 404 de la API, no la página.
         let api = send(&database, "GET", "/api/v1/nada", None, "");
         assert_eq!(status(&api), 404);
         assert!(body_text(&api).contains("no existe /api/v1/nada"));
@@ -279,11 +362,23 @@ mod tests {
 
         let body = "name=Prusa";
         assert_eq!(
-            status(&send(&database, "POST", "/api/v1/printers", Some(&operator), body)),
+            status(&send(
+                &database,
+                "POST",
+                "/api/v1/printers",
+                Some(&operator),
+                body
+            )),
             403
         );
         assert_eq!(
-            status(&send(&database, "POST", "/api/v1/printers", Some(&superadmin), body)),
+            status(&send(
+                &database,
+                "POST",
+                "/api/v1/printers",
+                Some(&superadmin),
+                body
+            )),
             201
         );
     }
@@ -304,11 +399,20 @@ mod tests {
         let database = test_database();
         let operator = session_for(&database, Role::Operador, "jperez");
 
-        assert_eq!(status(&send(&database, "GET", "/api/v1/printers", None, "")), 401);
+        assert_eq!(
+            status(&send(&database, "GET", "/api/v1/printers", None, "")),
+            401
+        );
         assert_eq!(status(&get(&database, "/api/v1/printers", &operator)), 200);
         assert_eq!(status(&get(&database, "/api/v1/agenda", &operator)), 200);
         assert_eq!(
-            status(&send(&database, "DELETE", "/api/v1/printers/1", Some(&operator), "")),
+            status(&send(
+                &database,
+                "DELETE",
+                "/api/v1/printers/1",
+                Some(&operator),
+                ""
+            )),
             403
         );
     }

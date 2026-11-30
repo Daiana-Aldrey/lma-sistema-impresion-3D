@@ -1,11 +1,11 @@
-pub mod agenda_json;
-pub mod calendar;
-pub mod queue;
+pub(crate) mod agenda_time;
+pub(crate) mod calendar;
+pub(crate) mod queue;
 #[allow(clippy::module_inception)]
-pub mod scheduler;
-pub mod time_range;
+pub(crate) mod scheduler;
+pub(crate) mod time_range;
 
-pub use calendar::LabHours;
-pub use queue::{JobRequest, JobStatus, Priority};
-pub use scheduler::{ScheduledJob, Scheduler, SchedulerError, slot_bounds};
-pub use time_range::TimeRange;
+pub(crate) use calendar::LabHours;
+pub(crate) use queue::{JobRequest, JobStatus, Priority};
+pub(crate) use scheduler::{ScheduledJob, Scheduler, SchedulerError, slot_bounds};
+pub(crate) use time_range::TimeRange;

@@ -8,43 +8,14 @@ use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, Salt
 
 use crate::config::AuthConfig;
 use crate::db::Database;
-use crate::models::user::{NewOperator, Role, User, check_password};
-use crate::server::http::Request;
+use crate::models::user::{NewOperator, OperatorChanges, Role, User, check_password};
 use crate::utils::error::ApplicationError;
 use crate::utils::{LogLevel, Logger, log_info};
 
 const TOKEN_BYTES: usize = 32;
 
-pub const STAFF: &[Role] = &[Role::Operador, Role::Superadmin];
-pub const SUPERADMIN: &[Role] = &[Role::Superadmin];
-
-const SESSION_COOKIE: &str = "lma_session";
-
-/// El header que le pide al navegador guardar el token. Desde ahí lo manda solo en cada
-/// pedido a este servidor (también en los enlaces de descarga). Cada atributo:
-/// - HttpOnly: el JavaScript de la página no puede leerla, así no se puede robar con un script.
-/// - SameSite=Strict: no viaja en pedidos que salen de otro sitio (evita CSRF).
-/// - Path=/: vale para todo el sitio.
-/// - Max-Age: el navegador la descarta cuando vence la sesión.
-pub fn session_cookie_header(token: &str, hours: i64) -> String {
-    format!(
-        "Set-Cookie: {}={}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}",
-        SESSION_COOKIE,
-        token,
-        hours * 3600
-    )
-}
-
-pub fn clear_session_cookie_header() -> String {
-    format!(
-        "Set-Cookie: {}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0",
-        SESSION_COOKIE
-    )
-}
-
-pub fn session_token(request: &Request) -> Option<&str> {
-    request.cookie(SESSION_COOKIE)
-}
+pub(crate) const STAFF: &[Role] = &[Role::Operador, Role::Superadmin];
+pub(crate) const SUPERADMIN: &[Role] = &[Role::Superadmin];
 
 fn random_bytes<const N: usize>() -> Result<[u8; N], ApplicationError> {
     let mut bytes = [0u8; N];
@@ -52,14 +23,14 @@ fn random_bytes<const N: usize>() -> Result<[u8; N], ApplicationError> {
     Ok(bytes)
 }
 
-pub fn generate_token() -> Result<String, ApplicationError> {
+pub(crate) fn generate_token() -> Result<String, ApplicationError> {
     let bytes = random_bytes::<TOKEN_BYTES>()?;
     Ok(bytes.iter().map(|byte| format!("{:02x}", byte)).collect())
 }
 
 /// La sal (un valor aleatorio que hace que dos contraseñas iguales den hashes distintos) la
 /// genera argon2 y queda guardada dentro del mismo texto del hash.
-pub fn hash_password(password: &str) -> Result<String, ApplicationError> {
+pub(crate) fn hash_password(password: &str) -> Result<String, ApplicationError> {
     let salt = SaltString::generate(&mut OsRng);
     let hash = Argon2::default()
         .hash_password(password.as_bytes(), &salt)
@@ -67,7 +38,7 @@ pub fn hash_password(password: &str) -> Result<String, ApplicationError> {
     Ok(hash.to_string())
 }
 
-pub fn verify_password(password: &str, stored_hash: &str) -> bool {
+pub(crate) fn verify_password(password: &str, stored_hash: &str) -> bool {
     match PasswordHash::new(stored_hash) {
         Ok(hash) => Argon2::default()
             .verify_password(password.as_bytes(), &hash)
@@ -76,7 +47,7 @@ pub fn verify_password(password: &str, stored_hash: &str) -> bool {
     }
 }
 
-pub fn login(
+pub(crate) fn login(
     database: &Database,
     login: &str,
     password: &str,
@@ -85,9 +56,9 @@ pub fn login(
     database.delete_expired_sessions()?;
 
     let login = login.trim().to_lowercase();
-    let (user, stored_hash) = database
-        .find_user_for_login(&login)?
-        .ok_or_else(|| ApplicationError::Unauthorized("usuario inexistente o desabilitado".to_string()))?;
+    let (user, stored_hash) = database.find_user_for_login(&login)?.ok_or_else(|| {
+        ApplicationError::Unauthorized("usuario inexistente o desabilitado".to_string())
+    })?;
 
     if !verify_password(password, &stored_hash) {
         return Err(ApplicationError::Unauthorized(
@@ -100,23 +71,26 @@ pub fn login(
     Ok((token, user))
 }
 
-pub fn logout(database: &Database, request: &Request) -> Result<(), ApplicationError> {
-    if let Some(token) = session_token(request) {
+pub(crate) fn logout(database: &Database, token: Option<&str>) -> Result<(), ApplicationError> {
+    if let Some(token) = token {
         database.delete_session(token)?;
     }
     Ok(())
 }
 
-pub fn authenticate(request: &Request, database: &Database) -> Result<User, ApplicationError> {
-    let token = session_token(request)
-        .ok_or_else(|| ApplicationError::Unauthorized("falta iniciar sesión".to_string()))?;
+pub(crate) fn authenticate(
+    database: &Database,
+    token: Option<&str>,
+) -> Result<User, ApplicationError> {
+    let token =
+        token.ok_or_else(|| ApplicationError::Unauthorized("falta iniciar sesión".to_string()))?;
 
     database.find_session_user(token)?.ok_or_else(|| {
         ApplicationError::Unauthorized("la sesión venció o no es válida".to_string())
     })
 }
 
-pub fn require_role(user: &User, allowed: &[Role]) -> Result<(), ApplicationError> {
+pub(crate) fn require_role(user: &User, allowed: &[Role]) -> Result<(), ApplicationError> {
     if allowed.contains(&user.role) {
         Ok(())
     } else {
@@ -126,17 +100,17 @@ pub fn require_role(user: &User, allowed: &[Role]) -> Result<(), ApplicationErro
     }
 }
 
-pub fn authorize(
-    request: &Request,
+pub(crate) fn authorize(
     database: &Database,
+    token: Option<&str>,
     allowed: &[Role],
 ) -> Result<User, ApplicationError> {
-    let user = authenticate(request, database)?;
+    let user = authenticate(database, token)?;
     require_role(&user, allowed)?;
     Ok(user)
 }
 
-pub fn change_password(
+pub(crate) fn change_password(
     database: &Database,
     user: &User,
     current_token: &str,
@@ -157,7 +131,10 @@ pub fn change_password(
     database.update_own_password(user.id, &hash_password(new)?, current_token)
 }
 
-pub fn ensure_superadmin(database: &Database, config: &AuthConfig) -> Result<(), ApplicationError> {
+pub(crate) fn ensure_superadmin(
+    database: &Database,
+    config: &AuthConfig,
+) -> Result<(), ApplicationError> {
     if database.superadmin_exists()? {
         return Ok(());
     }
@@ -189,15 +166,43 @@ pub fn ensure_superadmin(database: &Database, config: &AuthConfig) -> Result<(),
     Ok(())
 }
 
+pub(crate) fn list_operators(database: &Database) -> Result<Vec<User>, ApplicationError> {
+    database.list_operators()
+}
+
+pub(crate) fn create_operator(
+    database: &Database,
+    operator: &NewOperator,
+) -> Result<User, ApplicationError> {
+    let password_hash = hash_password(&operator.password)?;
+    database.create_user(operator, Role::Operador, &password_hash)
+}
+
+pub(crate) fn update_operator(
+    database: &Database,
+    id: i64,
+    changes: &OperatorChanges,
+) -> Result<User, ApplicationError> {
+    let password_hash = changes.password.as_deref().map(hash_password).transpose()?;
+    database
+        .update_operator(id, changes, password_hash.as_deref())?
+        .ok_or_else(|| ApplicationError::NotFound(format!("el operador {}", id)))
+}
+
+pub(crate) fn set_operator_active(
+    database: &Database,
+    id: i64,
+    active: bool,
+) -> Result<User, ApplicationError> {
+    database
+        .set_operator_active(id, active)?
+        .ok_or_else(|| ApplicationError::NotFound(format!("el operador {}", id)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::db::test_support::{create_test_user, test_database};
-
-    fn request_with_token(token: &str) -> Request {
-        let raw = format!("GET / HTTP/1.1\r\nCookie: lma_session={}\r\n\r\n", token);
-        Request::parse(raw.as_bytes()).unwrap()
-    }
 
     fn auth_config(email: &str) -> AuthConfig {
         AuthConfig {
@@ -219,24 +224,6 @@ mod tests {
             Err(ApplicationError::Unauthorized(reason)) => reason,
             other => panic!("se esperaba Unauthorized, llegó {:?}", other),
         }
-    }
-
-    #[test]
-    fn test_session_cookie_headers() {
-        assert_eq!(
-            session_cookie_header("abc", 8),
-            "Set-Cookie: lma_session=abc; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800"
-        );
-        assert!(clear_session_cookie_header().starts_with("Set-Cookie: lma_session=;"));
-        assert!(clear_session_cookie_header().ends_with("Max-Age=0"));
-    }
-
-    #[test]
-    fn test_session_token_comes_from_cookie() {
-        assert_eq!(session_token(&request_with_token("abc")), Some("abc"));
-        let with_header =
-            Request::parse(b"GET / HTTP/1.1\r\nAuthorization: Bearer abc\r\n\r\n").unwrap();
-        assert_eq!(session_token(&with_header), None);
     }
 
     #[test]
@@ -311,22 +298,20 @@ mod tests {
         let database = database_with_superadmin();
         let (token, user) = login(&database, "lmafiuba", "12345678", 8).unwrap();
 
-        let request = request_with_token(&token);
-        assert_eq!(authenticate(&request, &database).unwrap(), user);
+        assert_eq!(authenticate(&database, Some(&token)).unwrap(), user);
 
-        let without_token = Request::parse(b"GET / HTTP/1.1\r\n\r\n").unwrap();
         assert!(matches!(
-            authenticate(&without_token, &database),
+            authenticate(&database, None),
             Err(ApplicationError::Unauthorized(_))
         ));
         assert!(matches!(
-            authenticate(&request_with_token("inventado"), &database),
+            authenticate(&database, Some("inventado")),
             Err(ApplicationError::Unauthorized(_))
         ));
 
-        logout(&database, &request).unwrap();
+        logout(&database, Some(&token)).unwrap();
         assert!(matches!(
-            authenticate(&request, &database),
+            authenticate(&database, Some(&token)),
             Err(ApplicationError::Unauthorized(_))
         ));
     }

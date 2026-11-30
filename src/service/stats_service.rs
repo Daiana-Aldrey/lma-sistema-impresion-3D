@@ -5,14 +5,15 @@ use chrono::{DateTime, Duration, NaiveDate, Utc};
 
 use crate::db::Database;
 use crate::models::print_stats::{
-    Granularity, job_counts, jobs_by_material, jobs_by_user_type, jobs_per_period, printer_usage, summarize,
+    Granularity, job_counts, jobs_by_material, jobs_by_user_type, jobs_per_period, printer_usage,
+    summarize,
 };
-use crate::models::scheduler::agenda_json::format_agenda_date_time;
+use crate::models::scheduler::agenda_time::format_agenda_date_time;
 use crate::models::stats_report::StatsReport;
 use crate::utils::error::ApplicationError;
 
 /// El período más largo que se puede consultar, en días.
-pub const MAX_PERIOD_DAYS: i64 = 366;
+pub(crate) const MAX_PERIOD_DAYS: i64 = 366;
 
 fn midnight(day: NaiveDate) -> DateTime<Utc> {
     day.and_time(chrono::NaiveTime::MIN).and_utc()
@@ -20,7 +21,7 @@ fn midnight(day: NaiveDate) -> DateTime<Utc> {
 
 /// Las estadísticas entre `from` y `to` (los dos días incluidos). `now` es la hora del
 /// laboratorio: el tiempo disponible de las impresoras no cuenta el futuro.
-pub fn build_report(
+pub(crate) fn build_report(
     database: &Database,
     from: NaiveDate,
     to: NaiveDate,
@@ -28,7 +29,9 @@ pub fn build_report(
     now: DateTime<Utc>,
 ) -> Result<StatsReport, ApplicationError> {
     if from > to {
-        return Err(ApplicationError::BadRequest("'from' no puede ser posterior a 'to'".to_string()));
+        return Err(ApplicationError::BadRequest(
+            "'from' no puede ser posterior a 'to'".to_string(),
+        ));
     }
     if (to - from).num_days() >= MAX_PERIOD_DAYS {
         return Err(ApplicationError::BadRequest(format!(
@@ -63,10 +66,12 @@ pub fn build_report(
 mod tests {
     use super::*;
     use crate::db::test_support::{test_database, unknown_parameters};
+    use crate::models::print_file::FileKey;
     use crate::models::print_request::{NewPrintFile, NewPrintRequest};
     use crate::models::scheduler::LabHours;
-    use crate::models::scheduler::agenda_json::parse_agenda_date_time;
-    use crate::slicer::stl_file::FileKey;
+    use crate::models::scheduler::agenda_time::parse_agenda_date_time;
+    use crate::service::agenda_operations;
+    use crate::slicer::gcode_info::read_gcode;
 
     fn monday(hour: u32, minute: u32) -> DateTime<Utc> {
         parse_agenda_date_time(&format!("2030-01-07T{hour:02}:{minute:02}")).unwrap()
@@ -85,12 +90,27 @@ mod tests {
                     description: "Pieza".to_string(),
                     parameters: unknown_parameters(),
                 },
-                &[NewPrintFile { file_name: "pieza.stl".to_string(), bytes: b"solid pieza".to_vec(), copies: 1 }],
+                &[NewPrintFile {
+                    file_name: "pieza.stl".to_string(),
+                    bytes: b"solid pieza".to_vec(),
+                    copies: 1,
+                }],
             )
             .unwrap();
-        let gcode = format!(";TIME:{}\n; filament used [mm] = {filament_mm}\n", minutes * 60);
-        database.save_gcode(FileKey { print_request_id: request.id, file_number: 1 }, &gcode).unwrap();
-        database.approve_request(request.id, None).unwrap();
+        let gcode = format!(
+            ";TIME:{}\n; filament used [mm] = {filament_mm}\n",
+            minutes * 60
+        );
+        agenda_operations::save_sliced_gcode(
+            database,
+            FileKey {
+                print_request_id: request.id,
+                file_number: 1,
+            },
+            &read_gcode(&gcode),
+        )
+        .unwrap();
+        agenda_operations::approve(database, request.id, None).unwrap();
         request.id
     }
 
@@ -99,15 +119,20 @@ mod tests {
     fn scenario(database: &Database) {
         approved_request(database, "ana@fi.uba.ar", 60, 3000);
         approved_request(database, "beto@gmail.com", 60, 1000);
-        database.plan_suggestions(monday(13, 0), &LabHours::standard()).unwrap();
-        let entries = database.list_agenda("2000-01-01T00:00", "2100-01-01T00:00").unwrap();
+        agenda_operations::plan_suggestions(database, monday(13, 0), &LabHours::standard())
+            .unwrap();
+        let entries = database
+            .list_agenda("2000-01-01T00:00", "2100-01-01T00:00")
+            .unwrap();
         for entry in &entries {
-            database.confirm_entry(entry.id).unwrap();
+            agenda_operations::confirm_entry(database, entry.id).unwrap();
         }
-        database.start_due_entries(monday(13, 0)).unwrap();
+        agenda_operations::start_due_entries(database, monday(13, 0)).unwrap();
         // son dos impresoras: cada pieza arrancó en la suya
-        database.finish_entry(entries[0].id, true, None, monday(15, 0)).unwrap();
-        database.finish_entry(entries[1].id, false, None, monday(13, 30)).unwrap();
+        agenda_operations::finish_entry(database, entries[0].id, true, None, monday(15, 0))
+            .unwrap();
+        agenda_operations::finish_entry(database, entries[1].id, false, None, monday(13, 30))
+            .unwrap();
     }
 
     #[test]
@@ -115,7 +140,8 @@ mod tests {
         let database = test_database();
         scenario(&database);
 
-        let report = build_report(&database, day(7), day(7), Granularity::Day, monday(23, 59)).unwrap();
+        let report =
+            build_report(&database, day(7), day(7), Granularity::Day, monday(23, 59)).unwrap();
 
         assert_eq!(report.prints.total, 2);
         assert_eq!((report.prints.successes, report.prints.failures), (1, 1));
@@ -126,12 +152,25 @@ mod tests {
         assert_eq!(report.per_period, vec![("2030-01-07".to_string(), 1)]);
         assert_eq!(report.by_user_type.len(), 1); // solo cuenta el trabajo que salió bien
         assert_eq!(report.jobs.requests_received, 0); // las solicitudes se crearon hoy, no en 2030
-        let used: i64 = report.printers.iter().map(|printer| printer.used_minutes).sum();
+        let used: i64 = report
+            .printers
+            .iter()
+            .map(|printer| printer.used_minutes)
+            .sum();
         assert_eq!(used, 150);
-        let failed: i64 = report.printers.iter().map(|printer| printer.failed_minutes).sum();
+        let failed: i64 = report
+            .printers
+            .iter()
+            .map(|printer| printer.failed_minutes)
+            .sum();
         assert_eq!(failed, 30);
         // cada impresora tuvo todo el día disponible, menos el futuro: 2030-01-07 de 00:00 a 23:59
-        assert!(report.printers.iter().all(|printer| printer.available_minutes == 23 * 60 + 59));
+        assert!(
+            report
+                .printers
+                .iter()
+                .all(|printer| printer.available_minutes == 23 * 60 + 59)
+        );
     }
 
     #[test]
@@ -139,11 +178,23 @@ mod tests {
         let database = test_database();
         scenario(&database);
 
-        let report = build_report(&database, day(8), day(9), Granularity::Day, monday(23, 59) + Duration::days(5)).unwrap();
+        let report = build_report(
+            &database,
+            day(8),
+            day(9),
+            Granularity::Day,
+            monday(23, 59) + Duration::days(5),
+        )
+        .unwrap();
 
         assert_eq!(report.prints.total, 0);
         assert_eq!(report.printers.len(), 2);
-        assert!(report.printers.iter().all(|printer| printer.used_minutes == 0 && printer.occupancy == Some(0.0)));
+        assert!(
+            report
+                .printers
+                .iter()
+                .all(|printer| printer.used_minutes == 0 && printer.occupancy == Some(0.0))
+        );
         assert!(report.per_period.is_empty());
     }
 
@@ -153,8 +204,14 @@ mod tests {
         approved_request(&database, "ana@fi.uba.ar", 60, 1000);
         let today = Utc::now().date_naive();
 
-        let report = build_report(&database, today - Duration::days(1), today + Duration::days(1), Granularity::Day, Utc::now())
-            .unwrap();
+        let report = build_report(
+            &database,
+            today - Duration::days(1),
+            today + Duration::days(1),
+            Granularity::Day,
+            Utc::now(),
+        )
+        .unwrap();
 
         assert_eq!(report.jobs.requests_received, 1);
         assert_eq!((report.jobs.pieces, report.jobs.pending), (1, 1));

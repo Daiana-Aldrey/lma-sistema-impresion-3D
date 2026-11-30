@@ -6,56 +6,29 @@ use std::cmp::Ordering;
 use std::io::Cursor;
 use stl_io::IndexedMesh;
 
+use crate::models::print_file::ModelFormat;
+use crate::utils::ApplicationError;
+
 const MAX_FILENAME_LENGTH: usize = 255;
+const MAX_STL_BYTES: usize = 50 * 1024 * 1024;
 const HEADER_SIZE: usize = 80;
 const TRIANGLE_COUNT_SIZE: usize = 4;
 const BYTES_PER_TRIANGLE: u64 = 50;
 
-/// Formato de un modelo subido, determinado por la extensión del archivo.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ModelFormat {
-    Stl,
-    Obj,
-}
-
-impl ModelFormat {
-    /// Extensión del archivo sin el punto, tal como se usa en disco y en las descargas.
-    pub fn extension(self) -> &'static str {
-        match self {
-            ModelFormat::Stl => "stl",
-            ModelFormat::Obj => "obj",
-        }
-    }
-
-    pub fn content_type(self) -> &'static str {
-        match self {
-            ModelFormat::Stl => "model/stl",
-            ModelFormat::Obj => "model/obj",
-        }
-    }
-
-    pub fn from_file_name(file_name: &str) -> Option<Self> {
-        let (_, extension) = file_name.rsplit_once('.')?;
-        [ModelFormat::Stl, ModelFormat::Obj]
-            .into_iter()
-            .find(|format| extension.eq_ignore_ascii_case(format.extension()))
-    }
-}
-
 /// Metadatos sobre un archivo de modelo validado. Las medidas están en mm, redondeadas a 2 decimales.
 #[derive(Debug, Clone, PartialEq)]
-pub struct StlMetadata {
-    pub name: String,
-    pub format: ModelFormat,
-    pub file_size_bytes: usize,
-    pub width: f64,
-    pub depth: f64,
-    pub height: f64,
+pub(crate) struct StlMetadata {
+    pub(crate) name: String,
+    pub(crate) format: ModelFormat,
+    pub(crate) file_size_bytes: usize,
+    pub(crate) width: f64,
+    pub(crate) depth: f64,
+    pub(crate) height: f64,
 }
 
 /// Enum para los errores de validación del modelo.
 #[derive(Debug, PartialEq)]
-pub enum StlError {
+pub(crate) enum StlError {
     InvalidName,
     IncorrectExtension,
     EmptyFile,
@@ -117,7 +90,7 @@ impl Bounds {
 
 /// Validación profunda de un archivo STL u OBJ, devolviendo sus metadatos o el motivo por el que fue rechazado.
 /// El tamaño se verifica primero, antes de leer el contenido.
-pub fn validate_stl(
+pub(crate) fn validate_stl(
     file_name: &str,
     bytes: &[u8],
     max_size: usize,
@@ -303,15 +276,69 @@ fn obj_bounds(bytes: &[u8]) -> Result<Bounds, StlError> {
     Ok(bounds)
 }
 
+pub(crate) fn check_model(file_name: &str, bytes: &[u8]) -> Result<(), ApplicationError> {
+    validate_stl(file_name, bytes, MAX_STL_BYTES)
+        .map(|_| ())
+        .map_err(|error| ApplicationError::BadRequest(error.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_check_model() {
+        let valid_stl = b"solid tetrahedro\n\
+            facet normal 0 0 -1\n\
+            outer loop\n\
+                vertex 0 0 0\n\
+                vertex 1 0 0\n\
+                vertex 0 1 0\n\
+            endloop\n\
+            endfacet\n\
+            facet normal 0 -1 0\n\
+            outer loop\n\
+                vertex 0 0 0\n\
+                vertex 0 0 1\n\
+                vertex 1 0 0\n\
+            endloop\n\
+            endfacet\n\
+            facet normal -1 0 0\n\
+            outer loop\n\
+                vertex 0 0 0\n\
+                vertex 0 1 0\n\
+                vertex 0 0 1\n\
+            endloop\n\
+            endfacet\n\
+            facet normal 1 1 1\n\
+            outer loop\n\
+                vertex 1 0 0\n\
+                vertex 0 1 0\n\
+                vertex 0 0 1\n\
+            endloop\n\
+            endfacet\n\
+            endsolid tetrahedro\n";
+
+        assert!(check_model("pieza.stl", valid_stl).is_ok());
+        assert!(check_model("PIEZA.STL", valid_stl).is_ok());
+        assert!(
+            check_model(
+                "pieza.obj",
+                b"v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nf 1 2 3\nf 1 2 4\n"
+            )
+            .is_ok()
+        );
+        assert!(check_model("pieza.obj", valid_stl).is_err());
+        assert!(check_model("pieza.txt", valid_stl).is_err());
+        assert!(check_model("pieza.stl", b"").is_err());
+        assert!(check_model("", valid_stl).is_err());
+    }
 
     const LIMIT: usize = 1_000_000;
 
     type Triangle = [[f32; 3]; 3];
 
-/// Los 12 triángulos de una caja con una esquina en el origen.
+    /// Los 12 triángulos de una caja con una esquina en el origen.
     fn box_triangles(width: f32, depth: f32, height: f32) -> Vec<Triangle> {
         let v = [
             [0.0, 0.0, 0.0],
@@ -511,7 +538,10 @@ mod tests {
         let metadata = validate_stl("piece.stl", &bytes, LIMIT).unwrap();
 
         assert_eq!(metadata.file_size_bytes, bytes.len());
-        assert_eq!((metadata.width, metadata.depth, metadata.height), (10.0, 20.0, 5.0));
+        assert_eq!(
+            (metadata.width, metadata.depth, metadata.height),
+            (10.0, 20.0, 5.0)
+        );
     }
 
     #[test]
@@ -580,7 +610,10 @@ mod tests {
         let metadata = validate_stl("piece.obj", &obj_box(10.5, 20.0, 5.0), LIMIT).unwrap();
 
         assert_eq!(metadata.format, ModelFormat::Obj);
-        assert_eq!((metadata.width, metadata.depth, metadata.height), (10.5, 20.0, 5.0));
+        assert_eq!(
+            (metadata.width, metadata.depth, metadata.height),
+            (10.5, 20.0, 5.0)
+        );
     }
 
     #[test]
@@ -590,7 +623,10 @@ mod tests {
 
         let metadata = validate_stl("piece.obj", bytes, LIMIT).unwrap();
 
-        assert_eq!((metadata.width, metadata.depth, metadata.height), (10.0, 10.0, 10.0));
+        assert_eq!(
+            (metadata.width, metadata.depth, metadata.height),
+            (10.0, 10.0, 10.0)
+        );
     }
 
     #[test]
@@ -644,7 +680,11 @@ mod tests {
     #[test]
     fn obj_rejects_invalid_coordinates_and_flat_pieces() {
         assert_eq!(
-            validate_stl("piece.obj", b"v 0 0 0\nv 1 0 0\nv 0 nan 0\nf 1 2 3\n", LIMIT),
+            validate_stl(
+                "piece.obj",
+                b"v 0 0 0\nv 1 0 0\nv 0 nan 0\nf 1 2 3\n",
+                LIMIT
+            ),
             Err(StlError::InvalidCoordinates)
         );
         assert_eq!(

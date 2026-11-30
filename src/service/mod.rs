@@ -1,5 +1,9 @@
-pub mod agenda_service;
-pub mod auth_service;
-pub mod email_service;
-pub mod file_service;
-pub mod stats_service;
+pub(crate) mod agenda_operations;
+pub(crate) mod agenda_service;
+pub(crate) mod auth_service;
+pub(crate) mod email_service;
+pub(crate) mod health_service;
+pub(crate) mod print_requests_service;
+pub(crate) mod slicing_service;
+pub(crate) mod stats_service;
+pub(crate) mod transfer_service;

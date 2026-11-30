@@ -14,12 +14,10 @@ pub fn ToastContainer(toasts: Signal<Vec<ToastNotification>>) -> impl IntoView {
                         let bg_color = match toast.kind {
                             ToastKind::Success => "bg-emerald-600",
                             ToastKind::Error => "bg-rose-600",
-                            ToastKind::Info => "bg-slate-800",
                         };
                         let icon = match toast.kind {
                             ToastKind::Success => "fa-circle-check",
                             ToastKind::Error => "fa-circle-exclamation",
-                            ToastKind::Info => "fa-circle-info",
                         };
                         view! {
                             <div class=format!(

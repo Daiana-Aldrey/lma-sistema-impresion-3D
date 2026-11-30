@@ -1,10 +1,13 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use js_sys::{Array, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
+use web_sys::{Blob, HtmlAnchorElement, Url};
 use web_sys::{File, FormData, Request, RequestInit, Response};
 
 use crate::json::{self, JsonValue};
+const CHUNK_SIZE: usize = 64 * 1024; // 64 KB, igual que FILE_SEGMENT_BYTES en el back
 
 const API_BASE: &str = "/api/v1";
 /// Marca que deja una sesión vencida para avisarlo en el login después de recargar.
@@ -21,8 +24,9 @@ pub struct PrintRequest {
     pub email: String,
     pub description: String,
     pub created_at: String,
-    /// "pendiente" | "aprobada" | "en_ejecucion" | "finalizada"
+    /// "pendiente" | "aprobada" | "en_ejecucion" | "finalizada" | "rechazada" | "cancelada"
     pub status: String,
+    pub rejection_reason: Option<String>,
     pub files: Vec<PrintFile>,
     pub pieces: Vec<Piece>,
     /// Lo que pidió el solicitante.
@@ -45,7 +49,12 @@ pub struct PrintParams {
 
 impl PrintParams {
     fn from_json(value: &JsonValue) -> Self {
-        let text = |key: &str| value.get(key).and_then(JsonValue::as_str).map(str::to_string);
+        let text = |key: &str| {
+            value
+                .get(key)
+                .and_then(JsonValue::as_str)
+                .map(str::to_string)
+        };
         Self {
             material: text("material"),
             layer_height: value.get("layer_height").and_then(JsonValue::as_f64),
@@ -108,10 +117,17 @@ impl PrintRequest {
             description: text_field(value, "description")?,
             created_at: text_field(value, "created_at")?,
             status: text_field(value, "status").unwrap_or_else(|_| "pendiente".to_string()),
+            rejection_reason: value
+                .get("rejection_reason")
+                .and_then(JsonValue::as_str)
+                .map(str::to_string),
             files: list_field(value, "files", PrintFile::from_json)?,
             pieces: list_field(value, "pieces", Piece::from_json)?,
             parameters: PrintParams::from_json(value),
-            updated: value.get("updated").map(PrintParams::from_json).unwrap_or_default(),
+            updated: value
+                .get("updated")
+                .map(PrintParams::from_json)
+                .unwrap_or_default(),
         })
     }
 
@@ -119,6 +135,21 @@ impl PrintRequest {
         self.pieces
             .iter()
             .filter(move |piece| piece.file_number == file_number)
+    }
+
+    /// Suma lo que estima el G-code de cada pieza no cancelada. `None` mientras algún
+    /// archivo no tenga estimación (por ejemplo, con el G-code todavía generándose).
+    pub fn estimated_minutes(&self) -> Option<i64> {
+        self.pieces
+            .iter()
+            .filter(|piece| piece.status != "cancelada")
+            .map(|piece| {
+                self.files
+                    .iter()
+                    .find(|file| file.file_number == piece.file_number)
+                    .and_then(|file| file.estimated_minutes)
+            })
+            .sum()
     }
 }
 
@@ -146,7 +177,8 @@ impl PrintFile {
                 .ok_or("falta el campo 'size_bytes'")?,
             slicing_status: SlicingStatus::from_text(&text_field(value, "slicing_status")?)?,
             slicing_error,
-            operator_gcode: value.get("gcode_origin").and_then(JsonValue::as_str) == Some("operador"),
+            operator_gcode: value.get("gcode_origin").and_then(JsonValue::as_str)
+                == Some("operador"),
             estimated_minutes: value.get("estimated_minutes").and_then(JsonValue::as_i64),
         })
     }
@@ -288,13 +320,11 @@ fn text_field(value: &JsonValue, key: &str) -> Result<String, String> {
         .ok_or(format!("falta el campo '{}' en la respuesta", key))
 }
 
-/// Adónde apuntan los enlaces de descarga: la solicitud y el número de archivo.
 pub fn gcode_url(print_request_id: i64, file_number: i64) -> String {
-    format!("{}/print-requests/{}/files/{}/gcode", API_BASE, print_request_id, file_number)
-}
-
-pub fn stl_url(print_request_id: i64, file_number: i64) -> String {
-    format!("{}/print-requests/{}/files/{}/stl", API_BASE, print_request_id, file_number)
+    format!(
+        "{}/print-requests/{}/files/{}/gcode",
+        API_BASE, print_request_id, file_number
+    )
 }
 
 pub async fn list_print_requests() -> Result<Vec<PrintRequest>, String> {
@@ -338,41 +368,38 @@ impl PrintParamsForm {
 /// Manda los datos y los STL juntos, como `multipart/form-data`: cada archivo va como
 /// "stl_1", "stl_2", … con su cantidad de copias en "quantity_1", … El backend guarda
 /// todo o nada, así que nunca queda una solicitud a medias.
-pub async fn create_print_request(
+pub async fn init_print_request(
     name: &str,
     email: &str,
     description: &str,
     parameters: &PrintParamsForm,
-    files: &[(File, u32)],
 ) -> Result<PrintRequest, String> {
-    let form = FormData::new().map_err(js_error)?;
-    form.append_with_str("name", name).map_err(js_error)?;
-    form.append_with_str("email", email).map_err(js_error)?;
-    form.append_with_str("description", description)
-        .map_err(js_error)?;
+    let mut pairs = vec![
+        format!("name={}", url_encode(name)),
+        format!("email={}", url_encode(email)),
+        format!("description={}", url_encode(description)),
+        format!(
+            "params_unknown={}",
+            if parameters.params_unknown {
+                "true"
+            } else {
+                "false"
+            }
+        ),
+    ];
 
     for (field, value) in parameters.fields() {
         if !value.is_empty() {
-            form.append_with_str(field, value).map_err(js_error)?;
+            pairs.push(format!("{}={}", field, url_encode(value)));
         }
     }
-    form.append_with_str("params_unknown", if parameters.params_unknown { "true" } else { "false" })
-        .map_err(js_error)?;
 
-    for (index, (file, copies)) in files.iter().enumerate() {
-        let number = index + 1;
-        form.append_with_blob_and_filename(&format!("stl_{}", number), file, &file.name())
-            .map_err(js_error)?;
-        form.append_with_str(&format!("quantity_{}", number), &copies.to_string())
-            .map_err(js_error)?;
-    }
-
-    // Sin Content-Type: con un FormData lo pone el navegador, junto con el separador.
-    let body = Body {
-        content: form.into(),
-        content_type: None,
-    };
-    let (status, body) = send("POST", &format!("{}/print-requests", API_BASE), Some(body)).await?;
+    let (status, body) = send(
+        "POST",
+        &format!("{}/print-requests", API_BASE),
+        Some(form_body(pairs.join("&"))),
+    )
+    .await?;
     if status != 201 {
         return Err(error_message(status, &body));
     }
@@ -391,13 +418,18 @@ pub async fn update_parameters(
         .map(|(field, value)| format!("{}={}", field, url_encode(value)))
         .collect::<Vec<_>>()
         .join("&");
-    let url = format!("{}/print-requests/{}/parameters", API_BASE, print_request_id);
+    let url = format!(
+        "{}/print-requests/{}/parameters",
+        API_BASE, print_request_id
+    );
     let (status, body) = send("PATCH", &url, Some(form_body(form))).await?;
     if status != 200 {
         return Err(error_message(status, &body));
     }
     let value = json::parse(&body)?;
-    let updated = value.get("updated").ok_or("falta el campo 'updated' en la respuesta")?;
+    let updated = value
+        .get("updated")
+        .ok_or("falta el campo 'updated' en la respuesta")?;
     Ok(PrintParams::from_json(updated))
 }
 
@@ -411,8 +443,80 @@ pub async fn approve_request(print_request_id: i64) -> Result<(), String> {
     Ok(())
 }
 
+pub async fn close_request(
+    print_request_id: i64,
+    action: &str,
+    reason: &str,
+) -> Result<(), String> {
+    let url = format!(
+        "{}/print-requests/{}/{}",
+        API_BASE, print_request_id, action
+    );
+    let form = format!("reason={}", url_encode(reason));
+    let (status, body) = send("POST", &url, Some(form_body(form))).await?;
+    if status != 200 {
+        return Err(error_message(status, &body));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RequestProgress {
+    pub ticket: String,
+    pub created_at: String,
+    pub status: String,
+    pub rejection_reason: Option<String>,
+    pub printed: i64,
+    pub pieces: i64,
+    pub ready_date: Option<String>,
+    pub cancelled_text: String,
+}
+
+impl RequestProgress {
+    fn from_json(value: &JsonValue) -> Result<Self, String> {
+        Ok(Self {
+            ticket: text_field(value, "ticket")?,
+            created_at: text_field(value, "created_at")?,
+            status: text_field(value, "status")?,
+            rejection_reason: text_field(value, "rejection_reason").ok(),
+            printed: integer_field(value, "printed")?,
+            pieces: integer_field(value, "pieces")?,
+            ready_date: text_field(value, "ready_date").ok(),
+            cancelled_text: text_field(value, "cancelled_text")?,
+        })
+    }
+}
+
+pub async fn request_progress(ticket: &str, email: &str) -> Result<RequestProgress, String> {
+    let form = format!("ticket={}&email={}", url_encode(ticket), url_encode(email));
+    let url = format!("{}/print-requests/status", API_BASE);
+    let (status, body) = send("POST", &url, Some(form_body(form))).await?;
+    match status {
+        200 => RequestProgress::from_json(&json::parse(&body)?),
+        404 => Err(
+            "No existe una solicitud con ese ticket y ese email. Revisá que estén bien escritos."
+                .to_string(),
+        ),
+        _ => Err(error_message(status, &body)),
+    }
+}
+
+/// Avisa que terminaron de subirse todos los archivos: el backend manda el mail de recibida.
+pub async fn confirm_request_received(print_request_id: i64) -> Result<(), String> {
+    let url = format!("{}/print-requests/{}/submitted", API_BASE, print_request_id);
+    let (status, body) = send("POST", &url, None).await?;
+    if status != 200 {
+        return Err(error_message(status, &body));
+    }
+    Ok(())
+}
+
 /// Sube el G-code del operador para un archivo; reemplaza al automático.
-pub async fn upload_gcode(print_request_id: i64, file_number: i64, file: &File) -> Result<(), String> {
+pub async fn upload_gcode(
+    print_request_id: i64,
+    file_number: i64,
+    file: &File,
+) -> Result<(), String> {
     let form = FormData::new().map_err(js_error)?;
     form.append_with_blob_and_filename("gcode", file, &file.name())
         .map_err(js_error)?;
@@ -420,13 +524,17 @@ pub async fn upload_gcode(print_request_id: i64, file_number: i64, file: &File) 
         content: form.into(),
         content_type: None,
     };
-    let (status, body) = send("POST", &gcode_url(print_request_id, file_number), Some(body)).await?;
+    let (status, body) = send(
+        "POST",
+        &gcode_url(print_request_id, file_number),
+        Some(body),
+    )
+    .await?;
     if status != 200 {
         return Err(error_message(status, &body));
     }
     Ok(())
 }
-
 /// Entra con username o email. El token no pasa por acá: el backend lo pone en una cookie
 /// que el navegador guarda y manda solo en cada pedido (también en los enlaces de descarga).
 pub async fn login(login: &str, password: &str) -> Result<StaffUser, String> {
@@ -594,6 +702,9 @@ pub struct StatsReport {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RequestCounts {
     pub received: i64,
+    pub approved: i64,
+    pub rejected: i64,
+    pub requests_cancelled: i64,
     pub pieces: i64,
     pub finished: i64,
     pub cancelled: i64,
@@ -653,11 +764,7 @@ fn optional_number(value: &JsonValue, key: &str) -> Option<f64> {
     value.get(key).and_then(JsonValue::as_f64)
 }
 
-fn counts_field(
-    value: &JsonValue,
-    key: &str,
-    label: &str,
-) -> Result<Vec<(String, i64)>, String> {
+fn counts_field(value: &JsonValue, key: &str, label: &str) -> Result<Vec<(String, i64)>, String> {
     section(value, key)?
         .as_array()
         .ok_or(format!("el campo '{}' no es una lista", key))?
@@ -774,6 +881,9 @@ impl StatsReport {
             to: text_field(value, "to")?,
             requests: RequestCounts {
                 received: integer_field(requests, "received")?,
+                approved: integer_field(requests, "approved")?,
+                rejected: integer_field(requests, "rejected")?,
+                requests_cancelled: integer_field(requests, "requests_cancelled")?,
                 pieces: integer_field(requests, "pieces")?,
                 finished: integer_field(requests, "finished")?,
                 cancelled: integer_field(requests, "cancelled")?,
@@ -935,21 +1045,265 @@ pub fn url_encode(text: &str) -> String {
     encoded
 }
 
+/// Empaqueta `[sqn: u16][len_id: u16][transfer_id][bytes]` igual que `FileHandler::to_bytes`.
+fn pack_file_handler(sqn: u16, transfer_id: &str, chunk: &[u8]) -> Vec<u8> {
+    let id_bytes = transfer_id.as_bytes();
+    let id_len = id_bytes.len() as u16;
+    let mut out = Vec::with_capacity(4 + id_bytes.len() + chunk.len());
+    out.extend_from_slice(&sqn.to_be_bytes());
+    out.extend_from_slice(&id_len.to_be_bytes());
+    out.extend_from_slice(id_bytes);
+    out.extend_from_slice(chunk);
+    out
+}
+
+/// Desempaqueta la respuesta binaria del backend `FileHandler::from_bytes`.
+fn unpack_file_handler(data: &[u8]) -> Result<(u16, String, Vec<u8>), String> {
+    if data.len() < 4 {
+        return Err("segmento binario demasiado corto".to_string());
+    }
+    let sqn = u16::from_be_bytes([data[0], data[1]]);
+    let id_len = u16::from_be_bytes([data[2], data[3]]) as usize;
+    if data.len() < 4 + id_len {
+        return Err("transfer_id truncado en respuesta".to_string());
+    }
+    let transfer_id = std::str::from_utf8(&data[4..4 + id_len])
+        .map_err(|_| "transfer_id no es UTF-8".to_string())?
+        .to_string();
+    let file_bytes = data[4 + id_len..].to_vec();
+    Ok((sqn, transfer_id, file_bytes))
+}
+
+/// Variante binaria de `send()` que devuelve los bytes crudos (`ArrayBuffer` -> `Vec<u8>`).
+async fn send_bytes(
+    method: &str,
+    url: &str,
+    body: Option<&[u8]>,
+    content_type: Option<&str>,
+) -> Result<(u16, Vec<u8>), String> {
+    let window = web_sys::window().ok_or("no hay ventana del navegador")?;
+    let init = RequestInit::new();
+    init.set_method(method);
+
+    if let Some(bytes) = body {
+        let array = Uint8Array::from(bytes);
+        init.set_body(&array.into());
+    }
+
+    let request = Request::new_with_str_and_init(url, &init).map_err(js_error)?;
+    if let Some(ct) = content_type {
+        request
+            .headers()
+            .set("Content-Type", ct)
+            .map_err(js_error)?;
+    }
+
+    let response: Response = JsFuture::from(window.fetch_with_request(&request))
+        .await
+        .map_err(|_| "no se pudo conectar con el servidor".to_string())?
+        .dyn_into()
+        .map_err(js_error)?;
+
+    if response.status() == 401 && LOGGED_IN.load(Ordering::Relaxed) {
+        expire_session();
+        return Err("la sesión venció".to_string());
+    }
+
+    let buf = JsFuture::from(response.array_buffer().map_err(js_error)?)
+        .await
+        .map_err(js_error)?;
+    let bytes = Uint8Array::new(&buf).to_vec();
+    Ok((response.status(), bytes))
+}
+
+/// UPLOAD EN SEGUNDO PLANO:
+pub async fn upload_file_chunked<F>(
+    print_request_id: i64,
+    copies: u32,
+    file: &File,
+    mut on_progress: F,
+) -> Result<String, String>
+where
+    F: FnMut(u16, u16),
+{
+    let total_size = file.size() as u64;
+    let init_form = format!(
+        "print_request_id={}&name={}&total_size={}&copies={}",
+        print_request_id,
+        url_encode(&file.name()),
+        total_size,
+        copies
+    );
+
+    let (status, body) = send(
+        "POST",
+        &format!("{}/transfers/upload", API_BASE),
+        Some(form_body(init_form)),
+    )
+    .await?;
+    if status != 201 && status != 200 {
+        return Err(error_message(status, &body));
+    }
+
+    let parsed = json::parse(&body)?;
+    let transfer_id = text_field(&parsed, "transfer_id")?;
+    let total_segments = parsed
+        .get("total_segments")
+        .and_then(JsonValue::as_i64)
+        .ok_or("falta total_segments")? as u16;
+
+    for sqn in 0..total_segments {
+        let start = (sqn as u64) * (CHUNK_SIZE as u64);
+        let end = (start + CHUNK_SIZE as u64).min(total_size);
+
+        let blob = file
+            .slice_with_f64_and_f64(start as f64, end as f64)
+            .map_err(js_error)?;
+        let ab = JsFuture::from(blob.array_buffer())
+            .await
+            .map_err(js_error)?;
+        let chunk = Uint8Array::new(&ab).to_vec();
+
+        let packet = pack_file_handler(sqn, &transfer_id, &chunk);
+        let (seg_status, seg_body) = send_bytes(
+            "POST",
+            &format!("{}/transfers/upload/chunk", API_BASE),
+            Some(&packet),
+            Some("application/octet-stream"),
+        )
+        .await?;
+
+        if seg_status != 200 {
+            let text = String::from_utf8_lossy(&seg_body);
+            return Err(error_message(seg_status, &text));
+        }
+
+        on_progress(sqn + 1, total_segments);
+    }
+
+    Ok(transfer_id)
+}
+
+/// DOWNLOAD EN SEGUNDO PLANO:
+pub async fn download_file_chunked<F>(
+    print_request_id: i64,
+    file_number: i64,
+    kind: &str,
+    mut on_progress: F,
+) -> Result<String, String>
+where
+    F: FnMut(u16, u16),
+{
+    let init_form = format!(
+        "print_request_id={}&file_number={}&kind={}",
+        print_request_id,
+        file_number,
+        url_encode(kind)
+    );
+
+    let (status, body) = send(
+        "POST",
+        &format!("{}/transfers/download", API_BASE),
+        Some(form_body(init_form)),
+    )
+    .await?;
+    if status != 200 {
+        return Err(error_message(status, &body));
+    }
+
+    let parsed = json::parse(&body)?;
+    let transfer_id = text_field(&parsed, "transfer_id")?;
+    let file_name = text_field(&parsed, "file_name").or_else(|_| text_field(&parsed, "name"))?;
+    let total_segments = parsed
+        .get("total_segments")
+        .and_then(JsonValue::as_i64)
+        .ok_or("falta total_segments")? as u16;
+
+    let parts = Array::new();
+    for step in 0..total_segments {
+        let (seg_status, seg_bytes) = send_bytes(
+            "GET",
+            &format!(
+                "{}/transfers/download/next?transfer_id={}",
+                API_BASE,
+                url_encode(&transfer_id)
+            ),
+            None,
+            None,
+        )
+        .await?;
+
+        if seg_status != 200 {
+            let text = String::from_utf8_lossy(&seg_bytes);
+            return Err(error_message(seg_status, &text));
+        }
+
+        let (sqn, _id, chunk) = unpack_file_handler(&seg_bytes)?;
+        if sqn != step {
+            return Err(format!(
+                "segmento desordenado: esperado {}, recibido {}",
+                step, sqn
+            ));
+        }
+
+        let uint8 = Uint8Array::from(chunk.as_slice());
+        parts.push(&uint8);
+        on_progress(step + 1, total_segments);
+    }
+
+    let blob = Blob::new_with_u8_array_sequence(&parts).map_err(js_error)?;
+    let object_url = Url::create_object_url_with_blob(&blob).map_err(js_error)?;
+
+    let document = web_sys::window()
+        .and_then(|w| w.document())
+        .ok_or("no hay document")?;
+    let anchor: HtmlAnchorElement = document
+        .create_element("a")
+        .map_err(js_error)?
+        .dyn_into()
+        .map_err(|_| "no se pudo crear el enlace de descarga".to_string())?;
+    anchor.set_href(&object_url);
+    anchor.set_download(&file_name);
+    anchor.click();
+    let _ = Url::revoke_object_url(&object_url);
+
+    Ok(file_name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn test_request_progress_from_json() {
+        let value = json::parse(
+            r#"{"ticket":"LMA-2026-11-00042","created_at":"2026-11-24 15:00:00","status":"en_ejecucion","rejection_reason":null,"printed":2,"pieces":4,"ready_date":"04/12","cancelled_text":"La pieza fue cancelada."}"#,
+        )
+        .unwrap();
+
+        let progress = RequestProgress::from_json(&value).unwrap();
+
+        assert_eq!((progress.printed, progress.pieces), (2, 4));
+        assert_eq!(progress.ready_date.as_deref(), Some("04/12"));
+        assert_eq!(progress.rejection_reason, None);
+        assert_eq!(progress.cancelled_text, "La pieza fue cancelada.");
+    }
+
+    #[test]
     fn test_stats_report_from_json() {
         let value = json::parse(
-            r#"{"from":"2026-11-01","to":"2026-11-30","group":"week","requests":{"received":5,"pieces":7,"finished":4,"cancelled":1,"pending":2},"prints":{"total":3,"successes":2,"failures":1,"success_rate":0.6666666666666666,"reprints":1,"total_hours":2.5,"failed_hours":0.5,"average_minutes":60,"average_wait_minutes":null,"average_deviation_minutes":-5,"overruns":0},"material":{"filament_mm":335000,"filament_grams":999.2,"produced_grams":800,"wasted_grams":199.2,"prints_without_data":1},"printers":[{"id":1,"name":"Impresora 1","prints":3,"successes":2,"failures":1,"used_hours":2.5,"available_hours":10,"occupancy":0.25,"filament_mm":335000,"filament_grams":999.2,"produced_grams":800,"prints_without_data":1}],"by_user_type":[{"type":"fiuba","jobs":2}],"by_material":[{"material":"PLA","jobs":2}],"per_period":[{"label":"2026-W47","jobs":2}]}"#,
+            r#"{"from":"2026-11-01","to":"2026-11-30","group":"week","requests":{"received":5,"approved":3,"rejected":1,"requests_cancelled":1,"pieces":7,"finished":4,"cancelled":1,"pending":2},"prints":{"total":3,"successes":2,"failures":1,"success_rate":0.6666666666666666,"reprints":1,"total_hours":2.5,"failed_hours":0.5,"average_minutes":60,"average_wait_minutes":null,"average_deviation_minutes":-5,"overruns":0},"material":{"filament_mm":335000,"filament_grams":999.2,"produced_grams":800,"wasted_grams":199.2,"prints_without_data":1},"printers":[{"id":1,"name":"Impresora 1","prints":3,"successes":2,"failures":1,"used_hours":2.5,"available_hours":10,"occupancy":0.25,"filament_mm":335000,"filament_grams":999.2,"produced_grams":800,"prints_without_data":1}],"by_user_type":[{"type":"fiuba","jobs":2}],"by_material":[{"material":"PLA","jobs":2}],"per_period":[{"label":"2026-W47","jobs":2}]}"#,
         )
         .unwrap();
 
         let report = StatsReport::from_json(&value).unwrap();
 
-        assert_eq!((report.from.as_str(), report.to.as_str()), ("2026-11-01", "2026-11-30"));
+        assert_eq!(
+            (report.from.as_str(), report.to.as_str()),
+            ("2026-11-01", "2026-11-30")
+        );
         assert_eq!(report.requests.pending, 2);
+        assert_eq!(report.requests.requests_cancelled, 1);
         assert_eq!((report.prints.total, report.prints.failures), (3, 1));
         assert_eq!(report.prints.average_wait_minutes, None);
         assert_eq!(report.prints.average_deviation_minutes, Some(-5.0));
@@ -1023,6 +1377,37 @@ mod tests {
         assert_eq!(request.ticket, "LMA-2026-10-00007");
         assert!(request.files.is_empty());
         assert!(request.pieces.is_empty());
+        assert_eq!(request.rejection_reason, None);
+
+        let rejected = json::parse(
+            r#"{"id":8,"ticket":"LMA-2026-10-00008","name":"Ana","email":"ana@fi.uba.ar","description":"X","created_at":"x","status":"rechazada","rejection_reason":"No entra en la cama"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            PrintRequest::from_json(&rejected)
+                .unwrap()
+                .rejection_reason
+                .as_deref(),
+            Some("No entra en la cama")
+        );
+    }
+
+    #[test]
+    fn test_estimated_minutes_sums_every_piece_but_cancelled() {
+        let value = json::parse(
+            r#"{"id":42,"ticket":"LMA-2026-11-00042","name":"Ana","email":"ana@fi.uba.ar","description":"Avión","created_at":"x","status":"aprobada",
+                "files":[{"file_number":1,"file_name":"fuselaje.stl","size_bytes":10,"created_at":"x","slicing_status":"done","slicing_error":null,"estimated_minutes":90},
+                         {"file_number":2,"file_name":"ala.stl","size_bytes":20,"created_at":"x","slicing_status":"done","slicing_error":null,"estimated_minutes":30}],
+                "pieces":[{"piece_number":1,"code":"a","file_number":1,"status":"pendiente"},
+                          {"piece_number":2,"code":"b","file_number":2,"status":"finalizada"},
+                          {"piece_number":3,"code":"c","file_number":2,"status":"programada"},
+                          {"piece_number":4,"code":"d","file_number":2,"status":"cancelada"}]}"#,
+        )
+        .unwrap();
+        let mut request = PrintRequest::from_json(&value).unwrap();
+        assert_eq!(request.estimated_minutes(), Some(150));
+        request.files[1].estimated_minutes = None;
+        assert_eq!(request.estimated_minutes(), None);
     }
 
     #[test]
@@ -1052,8 +1437,14 @@ mod tests {
         assert_eq!(request.status, "pendiente");
         assert!(request.files[0].operator_gcode);
         assert_eq!(request.files[0].estimated_minutes, Some(90));
-        let wing_codes: Vec<&str> = request.pieces_of(2).map(|piece| piece.code.as_str()).collect();
-        assert_eq!(wing_codes, vec!["LMA-2026-11-00042-02", "LMA-2026-11-00042-03"]);
+        let wing_codes: Vec<&str> = request
+            .pieces_of(2)
+            .map(|piece| piece.code.as_str())
+            .collect();
+        assert_eq!(
+            wing_codes,
+            vec!["LMA-2026-11-00042-02", "LMA-2026-11-00042-03"]
+        );
     }
 
     #[test]
@@ -1114,12 +1505,6 @@ mod tests {
     }
 
     #[test]
-    fn test_download_urls_use_request_and_file_number() {
-        assert_eq!(gcode_url(2, 3), "/api/v1/print-requests/2/files/3/gcode");
-        assert_eq!(stl_url(2, 3), "/api/v1/print-requests/2/files/3/stl");
-    }
-
-    #[test]
     fn test_error_message() {
         assert_eq!(
             error_message(400, r#"{"error":"el email no es válido"}"#),
@@ -1154,10 +1539,7 @@ mod tests {
         assert_eq!(notification.id, 3);
         assert_eq!(notification.ticket, "LMA-2026-11-00012");
         assert!(notification.is_operator_sender);
-        assert_eq!(
-            notification.sent_at.as_deref(),
-            Some("2026-11-18 10:00:02")
-        );
+        assert_eq!(notification.sent_at.as_deref(), Some("2026-11-18 10:00:02"));
 
         let pending = json::parse(
             r#"{"id":4,"print_request_id":12,"ticket":"LMA-2026-11-00012","requester":"Ana","kind":"listo","from":"lma@fi.uba.ar","is_operator_sender":false,"to":"ana@fi.uba.ar","subject":"Lista","body":"Retirala","created_at":"2026-11-18 10:05:00","sent_at":null}"#,

@@ -1,7 +1,5 @@
-#[allow(clippy::module_inception)]
-pub mod lma;
-pub mod printer;
-pub mod ticket;
+pub(crate) mod printer;
+pub(crate) mod ticket;
 
-pub use printer::{Printer, PrinterStatus};
-pub use ticket::Ticket;
+pub(crate) use printer::{Printer, PrinterStatus};
+pub(crate) use ticket::Ticket;

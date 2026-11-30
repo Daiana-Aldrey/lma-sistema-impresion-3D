@@ -2,8 +2,6 @@
 //! gregoriano, así que se puede testear con `cargo test`. Solo `today` y
 //! `now_minutes` consultan el reloj del navegador.
 
-#![allow(dead_code)]
-
 pub mod js_sys {
     use wasm_bindgen::prelude::*;
 
@@ -105,6 +103,20 @@ impl CalendarDate {
         Self::new(year, month, day)
     }
 
+    // Lee una fecha "DD/MM/AAAA".
+    pub fn parse_day_first(text: &str) -> Option<Self> {
+        let mut parts = text.trim().splitn(3, '/');
+        let day = parts.next()?.parse().ok()?;
+        let month = parts.next()?.parse().ok()?;
+        let year = parts.next().filter(|year| year.len() == 4)?.parse().ok()?;
+        Self::new(year, month, day)
+    }
+
+    // formato -> 16/09/2026
+    pub fn day_first(self) -> String {
+        format!("{:02}/{:02}/{:04}", self.day, self.month, self.year)
+    }
+
     pub fn iso(self) -> String {
         format!("{:04}-{:02}-{:02}", self.year, self.month, self.day)
     }
@@ -149,9 +161,8 @@ impl CalendarDate {
         let era = year.div_euclid(400);
         let year_of_era = year - era * 400;
         let month = i64::from(self.month);
-        let day_of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5
-            + i64::from(self.day)
-            - 1;
+        let day_of_year =
+            (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + i64::from(self.day) - 1;
         let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
         era * 146_097 + day_of_era - 719_468
     }
@@ -198,16 +209,6 @@ pub fn now_minutes() -> u32 {
     now.get_hours() * 60 + now.get_minutes()
 }
 
-pub fn clock_label() -> String {
-    let now = js_sys::Date::new_0();
-    format!(
-        "{:02}:{:02}:{:02}",
-        now.get_hours(),
-        now.get_minutes(),
-        now.get_seconds()
-    )
-}
-
 // Lee "AAAA-MM-DDTHH:MM", el formato que usa la API de la agenda.
 pub fn parse_date_time(text: &str) -> Option<(CalendarDate, u32)> {
     let (date, time) = text.split_once('T')?;
@@ -233,14 +234,6 @@ pub fn format_time(minutes: u32) -> String {
 }
 
 // 150 -> "2h 30m", 120 -> "2h", 45 -> "45m".
-pub fn format_duration(minutes: u32) -> String {
-    match (minutes / 60, minutes % 60) {
-        (0, rest) => format!("{rest}m"),
-        (hours, 0) => format!("{hours}h"),
-        (hours, rest) => format!("{hours}h {rest}m"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,6 +249,20 @@ mod tests {
         assert_eq!(CalendarDate::parse("2028-02-29"), Some(date(2028, 2, 29)));
         assert_eq!(CalendarDate::parse("16/09/2026"), None);
         assert_eq!(date(2026, 9, 6).iso(), "2026-09-06");
+    }
+
+    #[test]
+    fn test_day_first_dates() {
+        for valid in ["02/12/2026", " 2/12/2026 "] {
+            assert_eq!(
+                CalendarDate::parse_day_first(valid),
+                Some(date(2026, 12, 2))
+            );
+        }
+        for invalid in ["12/30/2026", "29/02/2026", "02/12/26", "2026-12-02", ""] {
+            assert_eq!(CalendarDate::parse_day_first(invalid), None, "{invalid}");
+        }
+        assert_eq!(date(2026, 12, 2).day_first(), "02/12/2026");
     }
 
     #[test]
@@ -288,9 +295,6 @@ mod tests {
         assert_eq!(parse_time("09:30"), Some(570));
         assert_eq!(parse_time("24:00"), None);
         assert_eq!(format_time(570), "09:30");
-        assert_eq!(format_duration(150), "2h 30m");
-        assert_eq!(format_duration(120), "2h");
-        assert_eq!(format_duration(45), "45m");
     }
 
     #[test]
