@@ -1,5 +1,6 @@
 use leptos::prelude::*;
 
+use super::icons::{PrintIcon, SlidersIcon, TrashCanIcon, XmarkIcon};
 use super::types::{AgendaEntry, EntryState, Printer};
 use crate::calendar::{CalendarDate, format_time, parse_date_time};
 
@@ -122,7 +123,7 @@ where
                         <h3 class="text-xl font-bold text-white">{entry.file_name.clone()}</h3>
                     </div>
                     <button on:click=move |_| on_close() class="text-slate-400 hover:text-white transition p-1">
-                        <i class="fa-solid fa-xmark text-xl"></i>
+                        <XmarkIcon class="text-xl" />
                     </button>
                 </div>
 
@@ -374,7 +375,7 @@ where
                 <div class="bg-slate-900 text-white p-5 flex items-center justify-between">
                     <div class="flex items-center space-x-3">
                         <div class="w-9 h-9 rounded-xl bg-fiuba-blue flex items-center justify-center shadow-inner">
-                            <i class="fa-solid fa-sliders text-white"></i>
+                            <SlidersIcon class="text-white" />
                         </div>
                         <div>
                             <h3 class="text-lg font-bold text-white">{printer.name.clone()}</h3>
@@ -385,7 +386,7 @@ where
                         on:click=move |_| on_close()
                         class="text-slate-400 hover:text-white transition"
                     >
-                        <i class="fa-solid fa-xmark text-xl"></i>
+                        <XmarkIcon class="text-xl" />
                     </button>
                 </div>
 
@@ -451,7 +452,7 @@ where
                         class="px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg text-xs font-semibold transition flex items-center gap-1.5"
                         title="Eliminar esta impresora del sistema"
                     >
-                        <i class="fa-solid fa-trash-can"></i>
+                        <TrashCanIcon />
                         <span>"Eliminar Impresora"</span>
                     </button>
 
@@ -503,14 +504,14 @@ where
             >
                 <div class="bg-slate-900 text-white p-5 flex items-center justify-between">
                     <h3 class="text-lg font-bold text-white flex items-center gap-2">
-                        <i class="fa-solid fa-print text-fiuba-celeb"></i>
+                        <PrintIcon class="text-fiuba-blue" />
                         "Registrar Nueva Impresora"
                     </h3>
                     <button
                         on:click=move |_| on_close()
                         class="text-slate-400 hover:text-white transition"
                     >
-                        <i class="fa-solid fa-xmark text-xl"></i>
+                        <XmarkIcon class="text-xl" />
                     </button>
                 </div>
 

@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum LogLevel {
     Info,
+    #[allow(dead_code)]
     Warn,
     Error,
 }

@@ -61,6 +61,7 @@ pub(crate) struct ServerConfiguration {
     pub(crate) database_url: String,
     pub(crate) static_dir: PathBuf,
     pub(crate) files_dir: PathBuf,
+    pub(crate) cors_allowed_origin: Option<String>,
 }
 
 impl ServerConfiguration {
@@ -87,12 +88,16 @@ impl ServerConfiguration {
 
         let files_dir = get("FILES_DIR").unwrap_or_else(|| "data/files".to_string());
 
+        let cors_allowed_origin = optional_value(get("CORS_ALLOWED_ORIGIN"))
+            .map(|origin| origin.trim_end_matches('/').to_string());
+
         ServerConfiguration {
             host,
             port,
             database_url,
             static_dir: PathBuf::from(static_dir),
             files_dir: PathBuf::from(files_dir),
+            cors_allowed_origin,
         }
     }
 
@@ -122,13 +127,12 @@ impl SlicerConfig {
 }
 
 const DEFAULT_SESSION_HOURS: i64 = 8;
-const DEFAULT_ADMIN_PASSWORD: &str = "12345678";
 
 /// Datos del superadmin inicial (solo se usan si todavía no existe) y duración de las sesiones.
 pub(crate) struct AuthConfig {
     pub(crate) admin_username: String,
     pub(crate) admin_email: String,
-    pub(crate) admin_password: String,
+    pub(crate) admin_password: Option<String>,
     pub(crate) session_hours: i64,
 }
 
@@ -145,8 +149,7 @@ impl AuthConfig {
     fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
         let admin_username = get("ADMIN_USERNAME").unwrap_or_else(|| "LMAFIUBA".to_string());
         let admin_email = get("ADMIN_EMAIL").unwrap_or_else(|| "lma@fi.uba.ar".to_string());
-        let admin_password =
-            get("ADMIN_PASSWORD").unwrap_or_else(|| DEFAULT_ADMIN_PASSWORD.to_string());
+        let admin_password = optional_value(get("ADMIN_PASSWORD"));
         let session_hours = parse_session_hours(get("SESSION_HOURS"));
 
         AuthConfig {
@@ -155,10 +158,6 @@ impl AuthConfig {
             admin_password,
             session_hours,
         }
-    }
-
-    pub(crate) fn uses_default_password(&self) -> bool {
-        self.admin_password == DEFAULT_ADMIN_PASSWORD
     }
 }
 
@@ -272,6 +271,7 @@ mod tests {
         assert_eq!(config.database_url, "sqlite://lma.db");
         assert_eq!(config.static_dir, PathBuf::from("frontend/dist"));
         assert_eq!(config.files_dir, PathBuf::from("data/files"));
+        assert_eq!(config.cors_allowed_origin, None);
     }
 
     #[test]
@@ -279,7 +279,7 @@ mod tests {
         let config = AuthConfig::load_from_environment_variables();
         assert_eq!(config.admin_username, "LMAFIUBA");
         assert_eq!(config.admin_email, "lma@fi.uba.ar");
-        assert!(config.uses_default_password());
+        assert_eq!(config.admin_password, None);
         assert_eq!(config.session_hours, 8);
     }
 
@@ -336,6 +336,7 @@ mod tests {
             database_url: "sqlite://test.db".to_string(),
             static_dir: PathBuf::from("frontend/dist"),
             files_dir: PathBuf::from("data/files"),
+            cors_allowed_origin: None,
         };
         assert_eq!(config.get_address(), "127.0.0.1:3000")
     }

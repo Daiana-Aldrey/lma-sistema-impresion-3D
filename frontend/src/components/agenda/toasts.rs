@@ -1,5 +1,6 @@
 use leptos::prelude::*;
 
+use super::icons::{CircleCheckIcon, CircleExclamationIcon};
 use super::types::{ToastKind, ToastNotification};
 
 #[component]
@@ -15,16 +16,16 @@ pub fn ToastContainer(toasts: Signal<Vec<ToastNotification>>) -> impl IntoView {
                             ToastKind::Success => "bg-emerald-600",
                             ToastKind::Error => "bg-rose-600",
                         };
-                        let icon = match toast.kind {
-                            ToastKind::Success => "fa-circle-check",
-                            ToastKind::Error => "fa-circle-exclamation",
+                        let icon_view = match toast.kind {
+                            ToastKind::Success => view! { <CircleCheckIcon /> }.into_any(),
+                            ToastKind::Error => view! { <CircleExclamationIcon /> }.into_any(),
                         };
                         view! {
                             <div class=format!(
                                 "{} text-white text-xs font-semibold px-4 py-2.5 rounded-xl shadow-lg border border-white/10 flex items-center gap-2 toast-anim pointer-events-auto",
                                 bg_color,
                             )>
-                                <i class=format!("fa-solid {}", icon)></i>
+                                {icon_view}
                                 <span>{toast.message}</span>
                             </div>
                         }

@@ -6,8 +6,25 @@ use crate::utils::error::ApplicationError;
 const MAX_USERNAME: usize = 50;
 const MAX_NAME: usize = 100;
 const MAX_EMAIL: usize = 254;
-const MIN_PASSWORD: usize = 8;
+const MIN_PASSWORD: usize = 12;
 const MAX_PASSWORD: usize = 128;
+
+const COMMON_PASSWORDS: &[&str] = &[
+    "123456789012",
+    "1234567890123",
+    "12345678901234",
+    "password1234",
+    "password12345",
+    "contraseña123",
+    "contrasena123",
+    "qwerty123456",
+    "admin1234567",
+    "administrador",
+    "lmafiuba1234",
+    "abcdefghijkl",
+    "letmein12345",
+    "welcome12345",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Role {
@@ -153,6 +170,16 @@ pub(crate) fn check_password(password: &str) -> Result<(), ApplicationError> {
             MIN_PASSWORD, MAX_PASSWORD
         )));
     }
+    let normalized = password.trim().to_lowercase();
+    let mut chars = normalized.chars();
+    let all_same = chars
+        .next()
+        .is_some_and(|first| chars.all(|other| other == first));
+    if all_same || COMMON_PASSWORDS.contains(&normalized.as_str()) {
+        return Err(ApplicationError::BadRequest(
+            "la contraseña es demasiado común o fácil de adivinar".to_string(),
+        ));
+    }
     Ok(())
 }
 
@@ -173,7 +200,7 @@ mod tests {
             ("email", "JPerez@FI.uba.ar"),
             ("first_name", "  Juan "),
             ("last_name", "Pérez"),
-            ("password", "secreto123"),
+            ("password", "ClaveSegura2026!"),
         ])
     }
 
@@ -191,7 +218,7 @@ mod tests {
         assert_eq!(operator.username, "jperez");
         assert_eq!(operator.email, "jperez@fi.uba.ar");
         assert_eq!(operator.first_name, "Juan");
-        assert_eq!(operator.password, "secreto123");
+        assert_eq!(operator.password, "ClaveSegura2026!");
     }
 
     #[test]
@@ -219,13 +246,18 @@ mod tests {
     }
 
     #[test]
-    fn test_password_length() {
+    fn test_password_length_and_common_rejection() {
         let mut form = valid_operator_form();
         form.insert("password".to_string(), "a".repeat(MIN_PASSWORD - 1));
         assert!(NewOperator::from_form(&form).is_err());
 
         form.insert("password".to_string(), "a".repeat(MAX_PASSWORD + 1));
         assert!(NewOperator::from_form(&form).is_err());
+
+        for weak in ["123456789012", "password1234", "aaaaaaaaaaaa", "LmaFiuba1234"] {
+            assert!(check_password(weak).is_err(), "debió rechazar '{weak}'");
+        }
+        assert!(check_password("MiClaveUnica!2026").is_ok());
     }
 
     #[test]
