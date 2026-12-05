@@ -81,10 +81,10 @@ fn EmailCard(item: EmailNotification) -> impl IntoView {
                 format::utc_to_utc_minus_3(&item.created_at)
             )
         });
-    let from_text = if item.is_operator_sender {
-        format!("{} (operador)", item.from)
-    } else {
-        item.from
+    let from_text = match item.reply_to.as_deref() {
+        Some(reply) => format!("{} (responde a {})", item.from, reply),
+        None if item.is_operator_sender => format!("{} (operador)", item.from),
+        None => item.from,
     };
 
     view! {

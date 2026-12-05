@@ -803,6 +803,7 @@ pub struct EmailNotification {
     pub requester: String,
     pub kind: String,
     pub from: String,
+    pub reply_to: Option<String>,
     pub is_operator_sender: bool,
     pub to: String,
     pub subject: String,
@@ -813,6 +814,15 @@ pub struct EmailNotification {
 
 impl EmailNotification {
     fn from_json(value: &JsonValue) -> Result<Self, String> {
+        let reply_to = match value.get("reply_to") {
+            None => None,
+            Some(v) if v.is_null() => None,
+            Some(v) => Some(
+                v.as_str()
+                    .ok_or("el campo 'reply_to' no es un texto")?
+                    .to_string(),
+            ),
+        };
         let sent_at = match value.get("sent_at") {
             None => None,
             Some(v) if v.is_null() => None,
@@ -835,6 +845,7 @@ impl EmailNotification {
             requester: text_field(value, "requester")?,
             kind: text_field(value, "kind")?,
             from: text_field(value, "from")?,
+            reply_to,
             is_operator_sender: value
                 .get("is_operator_sender")
                 .and_then(JsonValue::as_bool)
@@ -1519,33 +1530,36 @@ mod tests {
     #[test]
     fn test_email_settings_from_json() {
         let value =
-            json::parse(r#"{"sender_mode":"operator","global_from":"lma@fi.uba.ar"}"#).unwrap();
+            json::parse(r#"{"sender_mode":"operator","global_from":"lab.ma@fi.uba.ar"}"#).unwrap();
         let settings = EmailSettings::from_json(&value).unwrap();
         assert_eq!(settings.sender_mode, EmailSenderMode::Operator);
-        assert_eq!(settings.global_from, "lma@fi.uba.ar");
+        assert_eq!(settings.global_from, "lab.ma@fi.uba.ar");
 
         let invalid =
-            json::parse(r#"{"sender_mode":"otro","global_from":"lma@fi.uba.ar"}"#).unwrap();
+            json::parse(r#"{"sender_mode":"otro","global_from":"lab.ma@fi.uba.ar"}"#).unwrap();
         assert!(EmailSettings::from_json(&invalid).is_err());
     }
 
     #[test]
     fn test_email_notification_from_json() {
         let value = json::parse(
-            r#"{"id":3,"print_request_id":12,"ticket":"LMA-2026-11-00012","requester":"Ana","kind":"inicio","from":"op@fi.uba.ar","is_operator_sender":true,"to":"ana@fi.uba.ar","subject":"Tu impresión comenzó","body":"Hola Ana","created_at":"2026-11-18 10:00:00","sent_at":"2026-11-18 10:00:02"}"#,
+            r#"{"id":3,"print_request_id":12,"ticket":"LMA-2026-11-00012","requester":"Ana","kind":"inicio","from":"lab.ma@fi.uba.ar","reply_to":"op@fi.uba.ar","is_operator_sender":true,"to":"ana@fi.uba.ar","subject":"Tu impresión comenzó","body":"Hola Ana","created_at":"2026-11-18 10:00:00","sent_at":"2026-11-18 10:00:02"}"#,
         )
         .unwrap();
         let notification = EmailNotification::from_json(&value).unwrap();
         assert_eq!(notification.id, 3);
         assert_eq!(notification.ticket, "LMA-2026-11-00012");
+        assert_eq!(notification.from, "lab.ma@fi.uba.ar");
+        assert_eq!(notification.reply_to.as_deref(), Some("op@fi.uba.ar"));
         assert!(notification.is_operator_sender);
         assert_eq!(notification.sent_at.as_deref(), Some("2026-11-18 10:00:02"));
 
         let pending = json::parse(
-            r#"{"id":4,"print_request_id":12,"ticket":"LMA-2026-11-00012","requester":"Ana","kind":"listo","from":"lma@fi.uba.ar","is_operator_sender":false,"to":"ana@fi.uba.ar","subject":"Lista","body":"Retirala","created_at":"2026-11-18 10:05:00","sent_at":null}"#,
+            r#"{"id":4,"print_request_id":12,"ticket":"LMA-2026-11-00012","requester":"Ana","kind":"listo","from":"lab.ma@fi.uba.ar","reply_to":null,"is_operator_sender":false,"to":"ana@fi.uba.ar","subject":"Lista","body":"Retirala","created_at":"2026-11-18 10:05:00","sent_at":null}"#,
         )
         .unwrap();
         let pending = EmailNotification::from_json(&pending).unwrap();
+        assert_eq!(pending.reply_to, None);
         assert_eq!(pending.sent_at, None);
         assert!(!pending.is_operator_sender);
     }

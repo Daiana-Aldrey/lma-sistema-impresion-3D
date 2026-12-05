@@ -2,6 +2,8 @@ services:
   app:
     build: .
     container_name: lma-app
+    depends_on:
+      - mailhog
     environment:
       HOST: 0.0.0.0
       PORT: 8080
@@ -12,18 +14,24 @@ services:
       ADMIN_EMAIL: ${ADMIN_EMAIL:-lma@fi.uba.ar}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       SESSION_HOURS: ${SESSION_HOURS:-8}
-      SMTP_HOST: ${SMTP_HOST:-}
-      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_HOST: ${SMTP_HOST:-mailhog}
+      SMTP_PORT: ${SMTP_PORT:-1025}
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
-      SMTP_FROM: ${SMTP_FROM:-lma@fi.uba.ar}
-      SMTP_TLS: ${SMTP_TLS:-starttls}
+      SMTP_FROM: ${SMTP_FROM:-lab.ma@fi.uba.ar}
+      SMTP_TLS: ${SMTP_TLS:-none}
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
       TZ: America/Argentina/Buenos_Aires
     ports:
       - "${APP_PORT:-8080}:8080"
     volumes:
       - lma-storage:/app/data
+
+  mailhog:
+    image: mailhog/mailhog:v1.0.1
+    ports:
+      - "${MAILHOG_SMTP_PORT:-1025}:1025"
+      - "${MAILHOG_UI_PORT:-8025}:8025"
 
 volumes:
   lma-storage:

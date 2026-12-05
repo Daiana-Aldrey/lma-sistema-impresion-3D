@@ -211,21 +211,6 @@ fn build_smtp_client(config: &EmailConfig) -> Result<(SmtpTransport, Mailbox), S
     Ok((builder.build(), from_mailbox))
 }
 
-fn resolve_sender_mailbox(
-    default_from: &Mailbox,
-    notification: &PendingNotification,
-) -> Result<(Mailbox, bool), String> {
-    match notification.sender_email.as_deref() {
-        Some(email) => {
-            let mailbox: Mailbox = email
-                .parse()
-                .map_err(|err| format!("email remitente inválido '{}': {}", email, err))?;
-            Ok((mailbox, true))
-        }
-        None => Ok((default_from.clone(), false)),
-    }
-}
-
 fn build_message(
     default_from: &Mailbox,
     notification: &PendingNotification,
@@ -236,13 +221,18 @@ fn build_message(
             notification.email, err
         )
     })?;
-    let (sender_mailbox, is_operator) = resolve_sender_mailbox(default_from, notification)?;
 
+    // El remitente técnico (From) siempre es el correo institucional configurado en el
+    // servidor para respetar políticas SPF/DKIM; en modo operador, las respuestas van al
+    // operador mediante Reply-To.
     let mut builder = Message::builder()
-        .from(sender_mailbox.clone())
+        .from(default_from.clone())
         .to(to_mailbox);
-    if is_operator {
-        builder = builder.reply_to(sender_mailbox);
+    if let Some(operator_email) = notification.sender_email.as_deref() {
+        let reply_mailbox: Mailbox = operator_email
+            .parse()
+            .map_err(|err| format!("email remitente inválido '{}': {}", operator_email, err))?;
+        builder = builder.reply_to(reply_mailbox);
     }
 
     builder
@@ -550,14 +540,14 @@ mod tests {
 
     #[test]
     fn test_build_message_with_operator_sender() {
-        let from: Mailbox = "examplemail@gmail.com".parse().unwrap();
+        let from: Mailbox = "lab.ma@fi.uba.ar".parse().unwrap();
         let mut notification = sample_notification("ana@fi.uba.ar");
         notification.kind = "inicio".to_string();
         notification.sender_email = Some("pepe@fi.uba.ar".to_string());
 
         let message = build_message(&from, &notification).unwrap();
         let raw = String::from_utf8(message.formatted()).unwrap();
-        assert!(raw.contains("From: pepe@fi.uba.ar"));
+        assert!(raw.contains("From: lab.ma@fi.uba.ar"));
         assert!(raw.contains("Reply-To: pepe@fi.uba.ar"));
         assert!(raw.contains("To: ana@fi.uba.ar"));
     }
@@ -704,7 +694,7 @@ mod tests {
 
         let transcript = smtp_server.join().unwrap();
         assert!(
-            transcript.contains("MAIL FROM:<lma@fi.uba.ar>"),
+            transcript.contains("MAIL FROM:<lab.ma@fi.uba.ar>"),
             "{transcript}"
         );
         assert!(
@@ -734,7 +724,7 @@ mod tests {
             smtp_port: 587,
             smtp_user: None,
             smtp_password: None,
-            from_address: "lma@fi.uba.ar".to_string(),
+            from_address: "lab.ma@fi.uba.ar".to_string(),
             smtp_tls: SmtpTlsMode::StartTls,
             public_url: DEFAULT_PUBLIC_URL.to_string(),
         };
