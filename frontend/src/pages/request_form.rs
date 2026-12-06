@@ -6,9 +6,7 @@ use web_sys::File;
 use super::{BackLink, GUIDE_HASH, STATUS_HASH};
 use crate::api::{self, PrintParamsForm};
 use crate::format;
-use crate::params::{
-    ChoiceOptions, MATERIAL_OPTIONS, PATTERN_OPTIONS, QUALITY_OPTIONS, SUPPORT_OPTIONS,
-};
+use crate::params::{ChoiceOptions, MATERIAL_OPTIONS, QUALITY_OPTIONS, SUPPORT_OPTIONS};
 
 /// Los mismos límites que valida el backend (stl_file.rs y model_constants.rs).
 const MAX_STL_MB: u32 = 50;
@@ -65,13 +63,17 @@ fn NewRequestForm() -> impl IntoView {
     let chosen = RwSignal::new_local(Vec::<ChosenFile>::new());
 
     let material = RwSignal::new(String::new());
-    let layer_height = RwSignal::new(String::new());
-    let infill_percent = RwSignal::new(String::new());
-    let infill_pattern = RwSignal::new(String::new());
     let supports = RwSignal::new(String::new());
     let orientation = RwSignal::new(String::new());
     let quality = RwSignal::new(String::new());
     let params_unknown = RwSignal::new(false);
+
+    // El modo vaso espiral no admite soportes: limpiamos la selección si estaba marcada.
+    Effect::new(move || {
+        if quality.get() == "vase" && !supports.get_untracked().is_empty() {
+            supports.set(String::new());
+        }
+    });
 
     let upload_status = RwSignal::new(None::<String>);
     let sending = RwSignal::new(false);
@@ -98,9 +100,6 @@ fn NewRequestForm() -> impl IntoView {
 
         let parameters = PrintParamsForm {
             material: material.get_untracked(),
-            layer_height: layer_height.get_untracked(),
-            infill_percent: infill_percent.get_untracked(),
-            infill_pattern: infill_pattern.get_untracked(),
             supports: supports.get_untracked(),
             orientation: orientation.get_untracked(),
             quality: quality.get_untracked(),
@@ -181,9 +180,6 @@ fn NewRequestForm() -> impl IntoView {
             email.set(String::new());
             description.set(String::new());
             material.set(String::new());
-            layer_height.set(String::new());
-            infill_percent.set(String::new());
-            infill_pattern.set(String::new());
             supports.set(String::new());
             orientation.set(String::new());
             quality.set(String::new());
@@ -238,7 +234,7 @@ fn NewRequestForm() -> impl IntoView {
                     id="description"
                     rows="4"
                     required
-                    placeholder="Para qué es, material o color preferido..."
+                    placeholder="Para qué es, color preferido, dimensiones o encastres..."
                     bind:value=description
                 ></textarea>
             </div>
@@ -246,62 +242,40 @@ fn NewRequestForm() -> impl IntoView {
             <fieldset class="params">
                 <legend>"Parámetros de impresión"</legend>
                 <p class="params-help">
-                    "Completá los que conozcas. Si no sabés alguno, dejalo en blanco y marcá la opción del final."
+                    "Elegí la configuración rápida y los datos que conozcas. Si no sabés alguno, dejalo en blanco y marcá la opción del final."
                 </p>
 
                 <div class="row">
+                    <div class="field">
+                        <label for="quality">"Configuración rápida"</label>
+                        <select id="quality" bind:value=quality>
+                            <ChoiceOptions options=QUALITY_OPTIONS value=quality />
+                        </select>
+                    </div>
                     <div class="field">
                         <label for="material">"Material"</label>
                         <select id="material" bind:value=material>
                             <ChoiceOptions options=MATERIAL_OPTIONS value=material />
                         </select>
                     </div>
-                    <div class="field">
-                        <label for="quality">"Calidad de impresión"</label>
-                        <select id="quality" bind:value=quality>
-                            <ChoiceOptions options=QUALITY_OPTIONS value=quality />
-                        </select>
-                    </div>
                 </div>
 
                 <div class="row">
-                    <div class="field">
-                        <label for="layer_height">"Altura de capa (mm)"</label>
-                        <input
-                            id="layer_height"
-                            type="text"
-                            inputmode="decimal"
-                            maxlength="4"
-                            title="Entre 0,08 y 0,40 mm"
-                            placeholder="0,2"
-                            bind:value=layer_height
-                        />
-                    </div>
-                    <div class="field">
-                        <label for="infill_percent">"Relleno (%)"</label>
-                        <input id="infill_percent" type="text" inputmode="numeric" maxlength="3" title="Entre 0 y 100 %" placeholder="20" bind:value=infill_percent />
-                    </div>
-                </div>
-
-                <div class="row">
-                    <div class="field">
-                        <label for="infill_pattern">"Patrón de relleno"</label>
-                        <select id="infill_pattern" bind:value=infill_pattern>
-                            <ChoiceOptions options=PATTERN_OPTIONS value=infill_pattern />
-                        </select>
-                    </div>
                     <div class="field">
                         <label for="supports">"Soportes"</label>
-                        <select id="supports" bind:value=supports>
+                        <select id="supports" bind:value=supports disabled=move || quality.get() == "vase">
                             <ChoiceOptions options=SUPPORT_OPTIONS value=supports />
                         </select>
                     </div>
+                    <div class="field">
+                        <label for="orientation">"Orientación de la pieza"</label>
+                        <input id="orientation" type="text" placeholder="Ej.: cara plana hacia abajo" bind:value=orientation />
+                    </div>
                 </div>
 
-                <div class="field">
-                    <label for="orientation">"Orientación de la pieza"</label>
-                    <input id="orientation" type="text" placeholder="Ej.: cara plana hacia abajo" bind:value=orientation />
-                </div>
+                {move || (quality.get() == "vase").then(|| view! {
+                    <p class="params-help">"El modo vaso (Vase) imprime una pared espiral continua, sin relleno ni soportes."</p>
+                })}
 
                 <label class="checkbox">
                     <input type="checkbox" bind:checked=params_unknown />
