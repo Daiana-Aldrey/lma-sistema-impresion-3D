@@ -143,8 +143,8 @@ fn EmailSettingsCard() -> impl IntoView {
                                     }
                                 />
                                 <span>
-                                    <strong>"Correo del operador que aprobó la solicitud"</strong>
-                                    <small>"Los avisos de inicio y finalización salen con el email del operador que aprobó el pedido."</small>
+                                    <strong>"Responder al operador que aprobó la solicitud"</strong>
+                                    <small>"Los avisos salen desde el correo del laboratorio y dirigen las respuestas (Reply-To) al email del operador que aprobó el pedido."</small>
                                 </span>
                             </label>
                         </div>

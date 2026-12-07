@@ -571,7 +571,7 @@ mod tests {
         );
         assert_eq!(status(&initial), 200);
         assert!(body_text(&initial).contains("\"sender_mode\":\"global\""));
-        assert!(body_text(&initial).contains("\"global_from\":\"lma@fi.uba.ar\""));
+        assert!(body_text(&initial).contains("\"global_from\":\"lab.ma@fi.uba.ar\""));
 
         let invalid = send(
             &database,

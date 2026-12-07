@@ -10,21 +10,25 @@ use crate::utils::json::json_escape;
 /// Serializa una notificación al formato JSON de la API.
 /// Movido desde `src/models/agenda.rs` (`NotificationRecord::to_json`).
 fn notification_record_to_json(record: &NotificationRecord, global_from: &str) -> String {
-    let from = record.sender_email.as_deref().unwrap_or(global_from);
+    let reply_to = record.sender_email.as_ref().map_or_else(
+        || "null".to_string(),
+        |email| format!("\"{}\"", json_escape(email)),
+    );
     let sent_at = record.sent_at.as_ref().map_or_else(
         || "null".to_string(),
         |ts| format!("\"{}\"", json_escape(ts)),
     );
     format!(
         "{{\"id\":{},\"print_request_id\":{},\"ticket\":\"{}\",\"requester\":\"{}\",\
-         \"kind\":\"{}\",\"from\":\"{}\",\"is_operator_sender\":{},\"to\":\"{}\",\
+         \"kind\":\"{}\",\"from\":\"{}\",\"reply_to\":{},\"is_operator_sender\":{},\"to\":\"{}\",\
          \"subject\":\"{}\",\"body\":\"{}\",\"created_at\":\"{}\",\"sent_at\":{}}}",
         record.id,
         record.print_request_id,
         json_escape(&record.ticket),
         json_escape(&record.requester),
         json_escape(&record.kind),
-        json_escape(from),
+        json_escape(global_from),
+        reply_to,
         record.sender_email.is_some(),
         json_escape(&record.email),
         json_escape(&record.subject),
@@ -95,7 +99,8 @@ mod tests {
         assert!(body.contains(&format!("\"ticket\":\"{}\"", request.ticket())));
         assert!(body.contains("\"requester\":\"Ana\""));
         assert!(body.contains("\"kind\":\"recibida\""));
-        assert!(body.contains("\"from\":\"lma@fi.uba.ar\""));
+        assert!(body.contains("\"from\":\"lab.ma@fi.uba.ar\""));
+        assert!(body.contains("\"reply_to\":null"));
         assert!(body.contains("\"is_operator_sender\":false"));
         assert!(body.contains("\"to\":\"ana@fi.uba.ar\""));
         assert!(!body.contains("\"sent_at\":null"));

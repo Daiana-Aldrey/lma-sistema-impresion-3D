@@ -170,8 +170,8 @@ fn parse_session_hours(value: Option<String>) -> i64 {
 
 const DEFAULT_SMTP_PORT: u16 = 587;
 pub(crate) const DEFAULT_PUBLIC_URL: &str = "http://localhost:8080";
-/// Correo único obligatorio del laboratorio para el modo global y los avisos de recepción.
-pub(crate) const LAB_EMAIL_FROM: &str = "lma@fi.uba.ar";
+/// Correo institucional predeterminado del laboratorio para el envío de notificaciones.
+pub(crate) const LAB_EMAIL_FROM: &str = "lab.ma@fi.uba.ar";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SmtpTlsMode {
@@ -209,7 +209,8 @@ impl EmailConfig {
         let smtp_port = parse_smtp_port(get("SMTP_PORT"));
         let smtp_user = optional_value(get("SMTP_USER"));
         let smtp_password = optional_value(get("SMTP_PASSWORD"));
-        let from_address = LAB_EMAIL_FROM.to_string();
+        let from_address =
+            optional_value(get("SMTP_FROM")).unwrap_or_else(|| LAB_EMAIL_FROM.to_string());
         let smtp_tls = parse_smtp_tls(get("SMTP_TLS"));
         let public_url = optional_value(get("PUBLIC_URL"))
             .unwrap_or_else(|| DEFAULT_PUBLIC_URL.to_string())
@@ -295,7 +296,7 @@ mod tests {
     #[test]
     fn test_default_email_config() {
         let config = EmailConfig::load_from_environment_variables();
-        assert_eq!(config.from_address, "lma@fi.uba.ar");
+        assert_eq!(config.from_address, "lab.ma@fi.uba.ar");
         assert_eq!(config.smtp_port, 587);
         assert_eq!(config.smtp_tls, SmtpTlsMode::StartTls);
         assert_eq!(config.public_url, DEFAULT_PUBLIC_URL);
@@ -364,7 +365,10 @@ mod tests {
 
         let email = EmailConfig::load_from_dotenv(&dotenv);
         assert!(email.is_mock());
-        assert_eq!(email.from_address, "lma@fi.uba.ar");
+        assert_eq!(email.from_address, "otro@fi.uba.ar");
+
+        let default_from = EmailConfig::load_from_dotenv(&parse_dotenv("SMTP_HOST=mailhog"));
+        assert_eq!(default_from.from_address, "lab.ma@fi.uba.ar");
 
         let server = ServerConfiguration::load_from_dotenv(&dotenv);
         assert_eq!(server.port, 9090);

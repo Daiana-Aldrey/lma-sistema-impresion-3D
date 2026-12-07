@@ -142,7 +142,7 @@ Antes de iniciar por primera vez sobre una base vacía, copiar la plantilla de e
 cp .env.example .env
 ```
 
-Revisar `ADMIN_PASSWORD` (obligatoria si todavía no existe el superadministrador en la base; debe tener al menos **12 caracteres** y no ser una clave común). En desarrollo local, `SMTP_HOST=mock` imprime los correos en consola sin enviarlos a destinatarios reales.
+Revisar `ADMIN_PASSWORD` (obligatoria si todavía no existe el superadministrador en la base; debe tener al menos **12 caracteres** y no ser una clave común). En desarrollo local con Docker Compose se levanta automáticamente **MailHog** (`http://localhost:8025`) para capturar y consultar todos los correos sin enviarlos a destinatarios reales; al correr con `cargo run` sin Docker se puede usar `SMTP_HOST=mock` para verlos en consola.
 
 ### Terminal 1: backend
 
@@ -166,7 +166,7 @@ Al arrancar, el backend crea el archivo de la base (`lma.db`) si no existe y apl
 docker compose up --build
 ```
 
-La imagen compila también el frontend, y el backend sirve la página: se abre en **http://localhost:8080** y no hace falta la terminal 2. La primera vez tarda bastante (instala Trunk y compila las dos partes); después se reutiliza lo ya compilado.
+La imagen compila también el frontend, y el backend sirve la página: se abre en **http://localhost:8080** y no hace falta la terminal 2. Además, levanta **MailHog** en **http://localhost:8025** para inspeccionar todos los correos enviados desde `lab.ma@fi.uba.ar`. La primera vez tarda bastante (instala Trunk y compila las dos partes); después se reutiliza lo ya compilado.
 
 La base y los archivos se guardan en el volumen `lma-storage` de Docker, por lo que los datos se conservan al apagar el contenedor. Están separados de los de `cargo run` (`lma.db` y `data/files/`).
 
@@ -397,12 +397,12 @@ El backend se configura con variables de entorno (o mediante un archivo `.env` l
 | `ADMIN_EMAIL` | `lma@fi.uba.ar` | Email del superadmin inicial |
 | `ADMIN_PASSWORD` | — (**obligatoria** en base nueva) | Contraseña del superadmin inicial (mínimo 12 caracteres, sin claves triviales) |
 | `SESSION_HOURS` | `8` | Cuántas horas dura una sesión |
-| `SMTP_HOST` | — (deshabilitado) | Servidor SMTP (`mock` para captura en consola local) |
-| `SMTP_PORT` | `587` | Puerto del servidor SMTP |
-| `SMTP_TLS` | `starttls` | Modo de cifrado SMTP (`starttls`, `tls` o `none`) |
+| `SMTP_HOST` | — (deshabilitado; `mailhog` en Docker) | Servidor SMTP (`mailhog` en Compose, `mock` para consola local) |
+| `SMTP_PORT` | `587` (`1025` en Docker) | Puerto del servidor SMTP |
+| `SMTP_TLS` | `starttls` (`none` en Docker) | Modo de cifrado SMTP (`starttls`, `tls` o `none`) |
 | `SMTP_USER` | — | Usuario SMTP (opcional) |
 | `SMTP_PASSWORD` | — | Contraseña SMTP (opcional) |
-| `SMTP_FROM` | `lma@fi.uba.ar` | Remitente de correo electrónico |
+| `SMTP_FROM` | `lab.ma@fi.uba.ar` | Remitente institucional de correo electrónico |
 | `PUBLIC_URL` | `http://localhost:8080` | Dirección de la página para los links de los mails. **Cambiarla en producción**: la de por defecto solo funciona en la misma computadora |
 | `TZ` | Zona del sistema | Zona horaria usada por la agenda (en Docker, `America/Argentina/Buenos_Aires`) |
 
