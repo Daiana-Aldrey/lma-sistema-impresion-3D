@@ -10,7 +10,7 @@ use crate::config::AuthConfig;
 use crate::db::Database;
 use crate::models::user::{NewOperator, OperatorChanges, Role, User, check_password};
 use crate::utils::error::ApplicationError;
-use crate::utils::{LogLevel, Logger, log_info};
+use crate::utils::log_info;
 
 const TOKEN_BYTES: usize = 32;
 
@@ -139,12 +139,18 @@ pub(crate) fn ensure_superadmin(
         return Ok(());
     }
 
+    let admin_password = config.admin_password.as_deref().ok_or_else(|| {
+        ApplicationError::InternalServerError(
+            "falta ADMIN_PASSWORD para crear el superadmin inicial".to_string(),
+        )
+    })?;
+
     let form: HashMap<String, String> = [
         ("username", config.admin_username.as_str()),
         ("email", config.admin_email.as_str()),
         ("first_name", "Superadmin"),
         ("last_name", "LMA"),
-        ("password", config.admin_password.as_str()),
+        ("password", admin_password),
     ]
     .into_iter()
     .map(|(key, value)| (key.to_string(), value.to_string()))
@@ -157,12 +163,6 @@ pub(crate) fn ensure_superadmin(
     database.create_user(&superadmin, Role::Superadmin, &password_hash)?;
 
     log_info(&format!("Superadmin '{}' created", superadmin.username));
-    if config.uses_default_password() {
-        Logger::log(
-            LogLevel::Warn,
-            "The superadmin uses the default password: change it",
-        );
-    }
     Ok(())
 }
 
@@ -204,11 +204,13 @@ mod tests {
     use super::*;
     use crate::db::test_support::{create_test_user, test_database};
 
+    const TEST_ADMIN_PASS: &str = "ClaveAdminSegura12!";
+
     fn auth_config(email: &str) -> AuthConfig {
         AuthConfig {
             admin_username: "LMAFIUBA".to_string(),
             admin_email: email.to_string(),
-            admin_password: "12345678".to_string(),
+            admin_password: Some(TEST_ADMIN_PASS.to_string()),
             session_hours: 8,
         }
     }
@@ -236,19 +238,19 @@ mod tests {
 
     #[test]
     fn test_hash_and_verify_password() {
-        let hash = hash_password("secreto123").unwrap();
+        let hash = hash_password("ClaveSegura2026!").unwrap();
         assert!(hash.starts_with("$argon2id$"));
-        assert!(verify_password("secreto123", &hash));
-        assert!(!verify_password("secreto124", &hash));
-        assert!(!verify_password("secreto123", "no es un hash"));
-        assert_ne!(hash, hash_password("secreto123").unwrap());
+        assert!(verify_password("ClaveSegura2026!", &hash));
+        assert!(!verify_password("ClaveSegura2026?", &hash));
+        assert!(!verify_password("ClaveSegura2026!", "no es un hash"));
+        assert_ne!(hash, hash_password("ClaveSegura2026!").unwrap());
     }
 
     #[test]
     fn test_login_by_username_email_and_uppercase() {
         let database = database_with_superadmin();
         for login_text in ["lmafiuba", "LMAFIUBA", " lma@fi.uba.ar "] {
-            let (token, user) = login(&database, login_text, "12345678", 8).unwrap();
+            let (token, user) = login(&database, login_text, TEST_ADMIN_PASS, 8).unwrap();
             assert_eq!(user.role, Role::Superadmin);
             assert_eq!(token.len(), TOKEN_BYTES * 2);
         }
@@ -258,11 +260,11 @@ mod tests {
     fn test_login_errors() {
         let database = database_with_superadmin();
         assert_eq!(
-            unauthorized_reason(login(&database, "nadie", "12345678", 8)),
+            unauthorized_reason(login(&database, "nadie", TEST_ADMIN_PASS, 8)),
             "usuario inexistente o desabilitado"
         );
         assert_eq!(
-            unauthorized_reason(login(&database, "lmafiuba", "otra-clave", 8)),
+            unauthorized_reason(login(&database, "lmafiuba", "otra-clave-distinta", 8)),
             "contraseña incorrecta"
         );
     }
@@ -272,13 +274,13 @@ mod tests {
         let database = test_database();
         let operator = create_test_user(&database, Role::Operador, "jperez");
         database
-            .update_password(operator.id, &hash_password("secreto123").unwrap())
+            .update_password(operator.id, &hash_password("ClaveSegura2026!").unwrap())
             .unwrap();
-        assert!(login(&database, "jperez", "secreto123", 8).is_ok());
+        assert!(login(&database, "jperez", "ClaveSegura2026!", 8).is_ok());
 
         database.set_operator_active(operator.id, false).unwrap();
         assert_eq!(
-            unauthorized_reason(login(&database, "jperez", "secreto123", 8)),
+            unauthorized_reason(login(&database, "jperez", "ClaveSegura2026!", 8)),
             "usuario inexistente o desabilitado"
         );
     }
@@ -286,17 +288,17 @@ mod tests {
     #[test]
     fn test_login_deletes_expired_sessions() {
         let database = database_with_superadmin();
-        let (_, user) = login(&database, "lmafiuba", "12345678", 8).unwrap();
+        let (_, user) = login(&database, "lmafiuba", TEST_ADMIN_PASS, 8).unwrap();
         database.create_session("vencida", user.id, -1).unwrap();
 
-        login(&database, "lmafiuba", "12345678", 8).unwrap();
+        login(&database, "lmafiuba", TEST_ADMIN_PASS, 8).unwrap();
         assert!(database.find_session_user("vencida").unwrap().is_none());
     }
 
     #[test]
     fn test_authenticate_and_logout() {
         let database = database_with_superadmin();
-        let (token, user) = login(&database, "lmafiuba", "12345678", 8).unwrap();
+        let (token, user) = login(&database, "lmafiuba", TEST_ADMIN_PASS, 8).unwrap();
 
         assert_eq!(authenticate(&database, Some(&token)).unwrap(), user);
 
@@ -349,24 +351,40 @@ mod tests {
     }
 
     #[test]
+    fn test_ensure_superadmin_requires_valid_password_only_when_missing() {
+        let database = test_database();
+        let mut missing_pass = auth_config("lma@fi.uba.ar");
+        missing_pass.admin_password = None;
+        assert!(ensure_superadmin(&database, &missing_pass).is_err());
+
+        let mut short_pass = auth_config("lma@fi.uba.ar");
+        short_pass.admin_password = Some("12345678".to_string());
+        assert!(ensure_superadmin(&database, &short_pass).is_err());
+
+        ensure_superadmin(&database, &auth_config("lma@fi.uba.ar")).unwrap();
+        // Una vez creado el superadmin, arrancar sin ADMIN_PASSWORD ya no falla.
+        ensure_superadmin(&database, &missing_pass).unwrap();
+    }
+
+    #[test]
     fn test_change_password() {
         let database = database_with_superadmin();
-        let (token, user) = login(&database, "lmafiuba", "12345678", 8).unwrap();
-        let (other_token, _) = login(&database, "lmafiuba", "12345678", 8).unwrap();
+        let (token, user) = login(&database, "lmafiuba", TEST_ADMIN_PASS, 8).unwrap();
+        let (other_token, _) = login(&database, "lmafiuba", TEST_ADMIN_PASS, 8).unwrap();
 
         assert!(matches!(
-            change_password(&database, &user, &token, "incorrecta", "nueva-clave"),
+            change_password(&database, &user, &token, "incorrecta", "NuevaClaveSegura12!"),
             Err(ApplicationError::BadRequest(_))
         ));
         assert!(matches!(
-            change_password(&database, &user, &token, "12345678", "corta"),
+            change_password(&database, &user, &token, TEST_ADMIN_PASS, "corta"),
             Err(ApplicationError::BadRequest(_))
         ));
         assert!(database.find_session_user(&other_token).unwrap().is_some());
 
-        change_password(&database, &user, &token, "12345678", "nueva-clave").unwrap();
-        assert!(login(&database, "lmafiuba", "12345678", 8).is_err());
-        assert!(login(&database, "lmafiuba", "nueva-clave", 8).is_ok());
+        change_password(&database, &user, &token, TEST_ADMIN_PASS, "NuevaClaveSegura12!").unwrap();
+        assert!(login(&database, "lmafiuba", TEST_ADMIN_PASS, 8).is_err());
+        assert!(login(&database, "lmafiuba", "NuevaClaveSegura12!", 8).is_ok());
 
         assert!(database.find_session_user(&token).unwrap().is_some());
         assert!(database.find_session_user(&other_token).unwrap().is_none());

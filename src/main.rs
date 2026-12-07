@@ -108,6 +108,7 @@ fn main() -> Result<(), ApplicationError> {
 
     let database = Arc::clone(&database);
     let transfers = Arc::clone(&transfers);
+    let cors_allowed_origin = configuration.cors_allowed_origin.clone();
     server.listen(move |request| {
         api::handle_request(
             request,
@@ -117,6 +118,7 @@ fn main() -> Result<(), ApplicationError> {
             &auth_config,
             &static_dir,
             &transfers,
+            cors_allowed_origin.as_deref(),
         )
     });
 

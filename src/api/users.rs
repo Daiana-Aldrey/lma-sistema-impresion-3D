@@ -221,7 +221,7 @@ mod tests {
     use crate::service::agenda_operations;
     use crate::service::auth_service::{ensure_superadmin, hash_password};
 
-    const OPERATOR_FORM: &str = "username=jperez&email=jperez%40fi.uba.ar&first_name=Juan&last_name=P%C3%A9rez&password=secreto123";
+    const OPERATOR_FORM: &str = "username=jperez&email=jperez%40fi.uba.ar&first_name=Juan&last_name=P%C3%A9rez&password=ClaveSegura2026%21";
 
     fn superadmin_token(database: &crate::db::Database) -> String {
         session_for(database, Role::Superadmin, "lmafiuba")
@@ -258,7 +258,7 @@ mod tests {
             "POST",
             "/api/v1/auth/login",
             None,
-            &login_body("LMAFIUBA", "12345678"),
+            &login_body("LMAFIUBA", "ClaveAdminSegura12!"),
         );
         assert_eq!(status(&response), 200);
         let body = body_text(&response);
@@ -301,7 +301,7 @@ mod tests {
             "POST",
             "/api/v1/auth/login",
             None,
-            &login_body("nadie", "12345678"),
+            &login_body("nadie", "ClaveAdminSegura12!"),
         );
         assert_eq!(status(&response), 401);
         assert!(body_text(&response).contains("usuario inexistente"));
@@ -375,7 +375,7 @@ mod tests {
             "POST",
             "/api/v1/auth/login",
             None,
-            &login_body("jperez%40fi.uba.ar", "secreto123"),
+            &login_body("jperez%40fi.uba.ar", "ClaveSegura2026!"),
         );
         assert_eq!(status(&login), 200);
 
@@ -500,7 +500,7 @@ mod tests {
         let token = superadmin_token(&database);
         let (superadmin, _) = database.find_user_for_login("lmafiuba").unwrap().unwrap();
         database
-            .update_password(superadmin.id, &hash_password("12345678").unwrap())
+            .update_password(superadmin.id, &hash_password("ClaveAdminSegura12!").unwrap())
             .unwrap();
 
         let wrong = send(
@@ -508,16 +508,25 @@ mod tests {
             "PATCH",
             "/api/v1/auth/password",
             Some(&token),
-            "current_password=otra&new_password=nueva-clave",
+            "current_password=otra&new_password=NuevaClaveSegura12!",
         );
         assert_eq!(status(&wrong), 400);
+
+        let short = send(
+            &database,
+            "PATCH",
+            "/api/v1/auth/password",
+            Some(&token),
+            "current_password=ClaveAdminSegura12!&new_password=corta123",
+        );
+        assert_eq!(status(&short), 400);
 
         let ok = send(
             &database,
             "PATCH",
             "/api/v1/auth/password",
             Some(&token),
-            "current_password=12345678&new_password=nueva-clave",
+            "current_password=ClaveAdminSegura12!&new_password=NuevaClaveSegura12!",
         );
         assert_eq!(status(&ok), 200);
     }

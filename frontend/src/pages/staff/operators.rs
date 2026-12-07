@@ -5,7 +5,7 @@ use leptos::task::spawn_local;
 
 use crate::api::{self, EmailSenderMode, EmailSettings, OperatorForm, Role, StaffUser};
 
-const MIN_PASSWORD: usize = 8;
+const MIN_PASSWORD: usize = 12;
 
 /// Qué formulario de operador está abierto. Se abre uno solo a la vez.
 #[derive(Clone, Copy, PartialEq)]
@@ -542,13 +542,17 @@ mod tests {
     #[test]
     fn test_new_password_problem() {
         assert!(new_password_problem("corta", "corta").is_some());
+        assert!(new_password_problem("ocho8888", "ocho8888").is_some());
         assert_eq!(
-            new_password_problem("nueva-clave", "nueva-clavE"),
+            new_password_problem("nueva-clave-segura", "nueva-clave-segurA"),
             Some("Las contraseñas nuevas no coinciden.".to_string())
         );
-        assert_eq!(new_password_problem("nueva-clave", "nueva-clave"), None);
-        // Se cuentan caracteres, no bytes: "ñññññññ" son 7.
-        assert!(new_password_problem("ñññññññ", "ñññññññ").is_some());
+        assert_eq!(
+            new_password_problem("nueva-clave-segura", "nueva-clave-segura"),
+            None
+        );
+        // Se cuentan caracteres, no bytes: "ñññññññññññ" son 11.
+        assert!(new_password_problem("ñññññññññññ", "ñññññññññññ").is_some());
     }
 
     #[test]

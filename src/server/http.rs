@@ -71,7 +71,7 @@ pub(crate) fn with_header(response: String, header: &str) -> String {
 
 pub(crate) fn response(status: u16, content_type: &str, body: &str) -> String {
     format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n{}",
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         status,
         reason_phrase(status),
         content_type,
@@ -93,12 +93,48 @@ pub(crate) fn json_error(status: u16, message: &str) -> String {
 
 pub(crate) fn binary_response(body: &[u8]) -> Vec<u8> {
     let head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     let mut response = head.into_bytes();
     response.extend_from_slice(body);
     response
+}
+
+/// Agrega cabeceras CORS únicamente cuando hay un origen permitido configurado y el `Origin`
+/// de la petición coincide con él. En despliegue detrás del mismo origen (Traefik / proxy) no
+/// se emite ninguna cabecera `Access-Control-Allow-Origin`.
+pub(crate) fn apply_cors(
+    raw_response: Vec<u8>,
+    request: &Request,
+    allowed_origin: Option<&str>,
+) -> Vec<u8> {
+    let Some(allowed) = allowed_origin else {
+        return raw_response;
+    };
+    let Some(origin) = request.headers.get("origin") else {
+        return raw_response;
+    };
+    if origin.trim_end_matches('/') != allowed.trim_end_matches('/') {
+        return raw_response;
+    }
+    let Some(first_crlf) = raw_response.windows(2).position(|w| w == b"\r\n") else {
+        return raw_response;
+    };
+    let extra = format!(
+        "\r\nAccess-Control-Allow-Origin: {}\r\nAccess-Control-Allow-Credentials: true\r\nVary: Origin",
+        allowed.trim_end_matches('/')
+    );
+    let mut out = Vec::with_capacity(raw_response.len() + extra.len());
+    out.extend_from_slice(&raw_response[..first_crlf]);
+    out.extend_from_slice(extra.as_bytes());
+    out.extend_from_slice(&raw_response[first_crlf..]);
+    out
+}
+
+pub(crate) fn cors_preflight_response(request: &Request, allowed_origin: Option<&str>) -> Vec<u8> {
+    let base = b"HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Methods: GET, POST, PATCH, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec();
+    apply_cors(base, request, allowed_origin)
 }
 
 pub(crate) fn static_response(content_type: &str, cache_control: &str, body: &[u8]) -> Vec<u8> {
@@ -124,6 +160,7 @@ fn reason_phrase(status: u16) -> &'static str {
         405 => "Method Not Allowed",
         409 => "Conflict",
         500 => "Internal Server Error",
+        503 => "Service Unavailable",
         _ => "Unknown",
     }
 }
@@ -247,10 +284,39 @@ mod tests {
     }
 
     #[test]
-    fn test_response_has_content_length() {
+    fn test_response_has_content_length_and_no_wildcard_cors() {
         let response = response(200, "text/plain", "hola");
         assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
         assert!(response.contains("Content-Length: 4\r\n"));
+        assert!(!response.contains("Access-Control-Allow-Origin"));
         assert!(response.ends_with("\r\n\r\nhola"));
+    }
+
+    #[test]
+    fn test_apply_cors_only_allows_configured_origin() {
+        let allowed = Some("https://lma.fi.uba.ar");
+        let matching = Request::parse(
+            b"GET /api/v1/health HTTP/1.1\r\nOrigin: https://lma.fi.uba.ar\r\n\r\n",
+        )
+        .unwrap();
+        let other =
+            Request::parse(b"GET /api/v1/health HTTP/1.1\r\nOrigin: https://evil.example\r\n\r\n")
+                .unwrap();
+
+        let resp_ok = apply_cors(
+            json_response(200, "{}").into_bytes(),
+            &matching,
+            allowed,
+        );
+        let text_ok = String::from_utf8(resp_ok).unwrap();
+        assert!(text_ok.contains("Access-Control-Allow-Origin: https://lma.fi.uba.ar\r\n"));
+        assert!(text_ok.contains("Vary: Origin\r\n"));
+
+        let resp_denied = apply_cors(json_response(200, "{}").into_bytes(), &other, allowed);
+        let text_denied = String::from_utf8(resp_denied).unwrap();
+        assert!(!text_denied.contains("Access-Control-Allow-Origin"));
+
+        let resp_none = apply_cors(json_response(200, "{}").into_bytes(), &matching, None);
+        assert!(!String::from_utf8(resp_none).unwrap().contains("Access-Control-Allow-Origin"));
     }
 }

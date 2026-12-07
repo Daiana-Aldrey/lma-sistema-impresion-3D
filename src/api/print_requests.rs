@@ -1,5 +1,6 @@
 use std::sync::mpsc::Sender;
 
+use crate::constants::model_constants::MAX_GCODE_BYTES;
 use crate::db::Database;
 use crate::models::print_file::{FileKey, StlFile};
 use crate::models::print_request::{
@@ -321,12 +322,25 @@ pub(super) fn upload_gcode(
 }
 
 fn validate_gcode(file_name: &str, bytes: Vec<u8>) -> Result<String, ApplicationError> {
+    validate_gcode_with_limit(file_name, bytes, MAX_GCODE_BYTES)
+}
+
+fn validate_gcode_with_limit(
+    file_name: &str,
+    bytes: Vec<u8>,
+    max_bytes: usize,
+) -> Result<String, ApplicationError> {
     let extension = file_name
         .rsplit_once('.')
         .map(|(_, extension)| extension.to_lowercase());
     if !matches!(extension.as_deref(), Some("gcode" | "gco")) {
         return Err(ApplicationError::BadRequest(
             "el archivo tiene que ser un G-code de texto (.gcode o .gco)".to_string(),
+        ));
+    }
+    if bytes.len() > max_bytes {
+        return Err(ApplicationError::BadRequest(
+            "el archivo G-code supera el tamaño máximo permitido (50 MB)".to_string(),
         ));
     }
     let gcode = String::from_utf8(bytes).map_err(|_| {
@@ -509,6 +523,10 @@ mod tests {
             b"G28",
         );
         assert_eq!(status(&missing), 404);
+        assert!(matches!(
+            validate_gcode_with_limit("pieza.gcode", vec![b'G'; 11], 10),
+            Err(ApplicationError::BadRequest(_))
+        ));
 
         let gcode = b"; estimated printing time (normal mode) = 1h 30m 0s\nG28\n";
         assert_eq!(

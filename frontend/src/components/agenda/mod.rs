@@ -1,4 +1,5 @@
 pub mod api;
+mod icons;
 pub mod job_card;
 pub mod modals;
 pub mod toasts;
@@ -11,6 +12,9 @@ use leptos::task::spawn_local;
 use self::api::{
     MoveError, fetch_agenda, fetch_backend_printers, send_create_printer, send_delete_printer,
     send_entry_action, send_move_entry, send_printer_status,
+};
+use self::icons::{
+    ChevronLeftIcon, ChevronRightIcon, GearIcon, PlusIcon, PrintIcon, RotateIcon,
 };
 use self::job_card::EntryCard;
 use self::modals::{EntryDetailModal, NewPrinterModal, OutsideHoursModal, PrinterStatusModal};
@@ -175,7 +179,7 @@ pub fn PrinterAgenda() -> impl IntoView {
                             title="Día anterior"
                             class="px-2.5 py-1 text-slate-600 hover:text-fiuba-blue hover:bg-white rounded-md transition text-sm font-medium"
                         >
-                            <i class="fa-solid fa-chevron-left"></i>
+                            <ChevronLeftIcon />
                         </button>
                         <button
                             on:click=move |_| {
@@ -193,7 +197,7 @@ pub fn PrinterAgenda() -> impl IntoView {
                             title="Día siguiente"
                             class="px-2.5 py-1 text-slate-600 hover:text-fiuba-blue hover:bg-white rounded-md transition text-sm font-medium"
                         >
-                            <i class="fa-solid fa-chevron-right"></i>
+                            <ChevronRightIcon />
                         </button>
                     </div>
 
@@ -207,7 +211,7 @@ pub fn PrinterAgenda() -> impl IntoView {
                             <span class="font-semibold text-emerald-700">"Laboratorio operativo"</span>
                         </div>
                         <div class="bg-slate-100 border border-slate-200 rounded-full px-3 py-1 flex items-center gap-1.5 text-xs text-slate-600">
-                            <i class="fa-solid fa-print text-fiuba-blue"></i>
+                            <PrintIcon class="text-fiuba-blue" />
                             <span>
                                 "Impresoras activas: "
                                 <strong class="text-slate-800">
@@ -251,14 +255,7 @@ pub fn PrinterAgenda() -> impl IntoView {
                         class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold border border-slate-200 transition flex items-center gap-1.5"
                         title="Volver a cargar la agenda"
                     >
-                        <i
-                            class=move || {
-                                format!(
-                                    "fa-solid fa-rotate text-slate-500 {}",
-                                    if is_refreshing.get() { "fa-spin" } else { "" },
-                                )
-                            }
-                        ></i>
+                        <RotateIcon spinning=is_refreshing />
                         <span>"Actualizar"</span>
                     </button>
 
@@ -266,7 +263,7 @@ pub fn PrinterAgenda() -> impl IntoView {
                         on:click=move |_| show_new_printer_modal.set(true)
                         class="px-3 py-1.5 bg-fiuba-blue hover:bg-fiuba-celeb text-white rounded-lg text-xs font-semibold transition shadow-sm flex items-center gap-1.5"
                     >
-                        <i class="fa-solid fa-plus"></i>
+                        <PlusIcon />
                         <span>"Nueva Impresora"</span>
                     </button>
                 </div>
@@ -378,7 +375,7 @@ pub fn PrinterAgenda() -> impl IntoView {
                                                                 <h3 class="font-bold text-xs text-slate-800 group-hover:text-fiuba-blue transition truncate">
                                                                     {printer_name.clone()}
                                                                 </h3>
-                                                                <i class="fa-solid fa-gear text-slate-300 group-hover:text-fiuba-blue text-[10px] shrink-0"></i>
+                                                                <GearIcon class="text-slate-300 group-hover:text-fiuba-blue text-[10px] shrink-0" />
                                                             </div>
                                                             <div class="mt-1 flex items-center justify-between text-[10px] gap-1 min-w-0">
                                                                 {status_badge}

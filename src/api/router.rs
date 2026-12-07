@@ -14,7 +14,9 @@ use crate::models::print_file::FileKey;
 use crate::models::user::Role;
 use crate::protocol::TransferRegistry;
 use crate::server::handle_health_check_request;
-use crate::server::http::{Request, json_error};
+use crate::server::http::{
+    Request, apply_cors, cors_preflight_response, json_error,
+};
 use crate::server::static_files::serve_static;
 use crate::service::auth_service::{STAFF, SUPERADMIN};
 use crate::service::email_service::EmailNotifier;
@@ -22,6 +24,7 @@ use crate::service::health_service;
 use crate::utils::error::ApplicationError;
 use crate::utils::logger::log_error;
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_request(
     raw_request: &[u8],
     database: &Database,
@@ -30,11 +33,16 @@ pub(crate) fn handle_request(
     auth_config: &AuthConfig,
     static_dir: &Path,
     transfers: &TransferRegistry,
+    cors_allowed_origin: Option<&str>,
 ) -> Vec<u8> {
     let request = match Request::parse(raw_request) {
         Ok(request) => request,
         Err(err) => return error_response(&err).into_bytes(),
     };
+
+    if request.method == "OPTIONS" && request.path.starts_with("/api/") {
+        return cors_preflight_response(&request, cors_allowed_origin);
+    }
 
     let result = match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/api/v1/health") => {
@@ -168,7 +176,8 @@ pub(crate) fn handle_request(
         _ => Err(ApplicationError::NotFound(request.path.clone())),
     };
 
-    result.unwrap_or_else(|err| error_response(&err).into_bytes())
+    let response = result.unwrap_or_else(|err| error_response(&err).into_bytes());
+    apply_cors(response, &request, cors_allowed_origin)
 }
 
 fn error_response(error: &ApplicationError) -> String {
@@ -211,7 +220,7 @@ pub(super) mod test_support {
         AuthConfig {
             admin_username: "LMAFIUBA".to_string(),
             admin_email: "lma@fi.uba.ar".to_string(),
-            admin_password: "12345678".to_string(),
+            admin_password: Some("ClaveAdminSegura12!".to_string()),
             session_hours: 8,
         }
     }
@@ -282,6 +291,7 @@ pub(super) mod test_support {
             &auth_config(),
             Path::new("/no/existe"),
             transfers,
+            None,
         )
     }
 

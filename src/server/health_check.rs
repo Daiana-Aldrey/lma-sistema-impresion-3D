@@ -5,17 +5,19 @@ pub(crate) fn handle_health_check_request(
     let first_line = raw_request.lines().next().unwrap_or("");
 
     if first_line.starts_with("GET /api/v1/health") {
-        let database_status = if database_is_healthy() {
-            "OK"
+        let healthy = database_is_healthy();
+        let (status_line, database_status) = if healthy {
+            ("200 OK", "OK")
         } else {
-            "UNAVAILABLE"
+            ("503 Service Unavailable", "UNAVAILABLE")
         };
         let response_body = format!(
             "Additive Manufacturing Laboratory (LMA) System - Operational\nDatabase: {}\n",
             database_status
         );
         format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{}",
+            "HTTP/1.1 {}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{}",
+            status_line,
             response_body.len(),
             response_body
         )
@@ -48,6 +50,7 @@ mod test {
         let req = "GET /api/v1/health HTTP/1.1\r\nHost: localhost\r\n\r\n";
         let res = handle_health_check_request(req, || false);
 
+        assert!(res.starts_with("HTTP/1.1 503 Service Unavailable"));
         assert!(res.contains("Database: UNAVAILABLE"));
     }
 

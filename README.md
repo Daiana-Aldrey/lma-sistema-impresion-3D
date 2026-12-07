@@ -134,6 +134,16 @@ sudo apt install sqlite3
 
 Se necesitan **dos terminales**: una para el backend y otra para el frontend.
 
+### Preparar variables de entorno
+
+Antes de iniciar por primera vez sobre una base vacía, copiar la plantilla de ejemplo:
+
+```bash
+cp .env.example .env
+```
+
+Revisar `ADMIN_PASSWORD` (obligatoria si todavía no existe el superadministrador en la base; debe tener al menos **12 caracteres** y no ser una clave común). En desarrollo local, `SMTP_HOST=mock` imprime los correos en consola sin enviarlos a destinatarios reales.
+
 ### Terminal 1: backend
 
 Desde la raíz del proyecto:
@@ -237,7 +247,8 @@ curl -i -X POST http://localhost:8080/api/v1/print-requests \
   -d "name=Ana" -d "email=malo" -d "description=X" -d "params_unknown=true"
 
 # Listar las solicitudes: hace falta iniciar sesión. La cookie se guarda en cookies.txt.
-curl -c cookies.txt -d "login=LMAFIUBA&password=12345678" http://localhost:8080/api/v1/auth/login
+# (Reemplazar la contraseña por la configurada en ADMIN_PASSWORD)
+curl -c cookies.txt -d "login=LMAFIUBA&password=***" http://localhost:8080/api/v1/auth/login
 curl -b cookies.txt http://localhost:8080/api/v1/print-requests
 ```
 
@@ -295,7 +306,7 @@ Acceso: **público**, **personal** (operador o superadmin, con sesión iniciada)
 
 | Método | Ruta | Acceso | Descripción |
 |---|---|---|---|
-| `GET` | `/health` | Público | Estado del servidor y de la base |
+| `GET` | `/health` | Público | Estado del servidor y de la base (`200` si está operativa, `503` si la base no responde) |
 | `POST` | `/print-requests` | Público | Crea una solicitud, todavía sin archivos |
 | `GET` | `/print-requests` | Personal | Lista las solicitudes, de la más nueva a la más vieja |
 | `POST` | `/print-requests/status` | Público | El estado de una solicitud, con `ticket` y `email` |
@@ -304,7 +315,7 @@ Acceso: **público**, **personal** (operador o superadmin, con sesión iniciada)
 | `POST` | `/print-requests/{id}/reject` | Personal | Rechaza una solicitud pendiente, con el motivo en `reason` |
 | `POST` | `/print-requests/{id}/cancel` | Personal | Cancela una solicitud aprobada o en ejecución, con el motivo en `reason` |
 | `PATCH` | `/print-requests/{id}/parameters` | Personal | Ajusta los parámetros de impresión |
-| `POST` | `/print-requests/{id}/files/{n}/gcode` | Personal | Reemplaza el G-code de un archivo (`multipart/form-data`, campo `gcode`) |
+| `POST` | `/print-requests/{id}/files/{n}/gcode` | Personal | Reemplaza el G-code de un archivo (`multipart/form-data`, campo `gcode`, máximo 50 MB) |
 | `POST` | `/transfers/upload` | Público | Empieza a subir un modelo y devuelve el `transfer_id` |
 | `POST` | `/transfers/upload/chunk` | Público | Sube un segmento del modelo |
 | `POST` | `/transfers/download` | Personal | Empieza a descargar un modelo (`kind=stl`) o su G-code (`kind=gcode`) |
@@ -366,24 +377,34 @@ Todos los errores responden con el formato `{"error": "mensaje"}`:
 | `404` | Ruta inexistente |
 | `409` | Conflicto: por ejemplo, un email o usuario repetido |
 | `500` | Error interno (el detalle queda en el log del servidor) |
+| `503` | Base de datos no disponible (en `/api/v1/health`) |
 
 ## 7. Configuración
 
-El backend se configura con variables de entorno. Todas tienen un valor por defecto, así que no es necesario definirlas para desarrollar.
+El backend se configura con variables de entorno (o mediante un archivo `.env` local basado en `.env.example`). Casi todas tienen valor por defecto para desarrollo, **excepto `ADMIN_PASSWORD`**, que es obligatoria al inicializar una base nueva sin superadministrador y debe cumplir la política de contraseñas (al menos 12 caracteres y sin claves comunes).
 
 | Variable | Valor por defecto | Descripción |
 |---|---|---|
 | `HOST` | `0.0.0.0` | Dirección en la que escucha el servidor |
 | `PORT` | `8080` | Puerto del servidor |
 | `DATABASE_URL` | `sqlite://lma.db` | Ubicación del archivo de la base |
+| `FILES_DIR` | `data/files` | Carpeta donde se guardan modelos 3D y G-code |
 | `SLICER_PROGRAM` | `prusa-slicer` | Programa que se ejecuta para generar el G-code |
 | `SLICER_PROFILE` | `slicer/config.ini` | Perfil de impresión que se le pasa al slicer |
 | `STATIC_DIR` | `frontend/dist` | Carpeta con la página compilada que sirve el backend (en Docker, `/app/static`) |
+| `CORS_ALLOWED_ORIGIN` | — (sin cabecera) | Origen permitido para CORS; vacío en despliegue de mismo origen |
 | `ADMIN_USERNAME` | `LMAFIUBA` | Usuario del superadmin inicial |
 | `ADMIN_EMAIL` | `lma@fi.uba.ar` | Email del superadmin inicial |
-| `ADMIN_PASSWORD` | `12345678` | Contraseña del superadmin inicial. **Cambiarla en producción** |
+| `ADMIN_PASSWORD` | — (**obligatoria** en base nueva) | Contraseña del superadmin inicial (mínimo 12 caracteres, sin claves triviales) |
 | `SESSION_HOURS` | `8` | Cuántas horas dura una sesión |
+| `SMTP_HOST` | — (deshabilitado) | Servidor SMTP (`mock` para captura en consola local) |
+| `SMTP_PORT` | `587` | Puerto del servidor SMTP |
+| `SMTP_TLS` | `starttls` | Modo de cifrado SMTP (`starttls`, `tls` o `none`) |
+| `SMTP_USER` | — | Usuario SMTP (opcional) |
+| `SMTP_PASSWORD` | — | Contraseña SMTP (opcional) |
+| `SMTP_FROM` | `lma@fi.uba.ar` | Remitente de correo electrónico |
 | `PUBLIC_URL` | `http://localhost:8080` | Dirección de la página para los links de los mails. **Cambiarla en producción**: la de por defecto solo funciona en la misma computadora |
+| `TZ` | Zona del sistema | Zona horaria usada por la agenda (en Docker, `America/Argentina/Buenos_Aires`) |
 
 > Los datos del superadmin se usan **solo la primera vez**, cuando todavía no existe. Cambiar estas variables después no modifica al superadmin ya creado: la contraseña se cambia desde *Mi cuenta*.
 
@@ -395,6 +416,7 @@ Con Docker, el puerto publicado en la máquina se puede cambiar creando un archi
 
 ```
 .
+├── .env.example             Plantilla de variables de entorno (copiar a .env)
 ├── Cargo.toml               Dependencias del backend
 ├── build.rs                 Recompila el backend cuando cambian las migraciones
 ├── Dockerfile               Imagen del backend
@@ -425,11 +447,13 @@ Con Docker, el puerto publicado en la máquina se puede cambiar creando un archi
     ├── Cargo.toml
     ├── Trunk.toml           Puerto 3000 y reenvío de /api/ al backend
     ├── index.html
+    ├── tailwind.css         Utilidades CSS empaquetadas localmente (sin CDN)
     ├── style.css
+    ├── agenda.css
     └── src/
         ├── main.rs          App: encabezado, pie y elección de página
         ├── pages/           Inicio, formulario y consulta de solicitudes, guía y página del laboratorio
-        ├── components/      Agenda de impresoras
+        ├── components/      Agenda de impresoras (con íconos SVG locales)
         ├── params.rs        Opciones de los parámetros de impresión
         ├── api.rs           Pedidos HTTP al backend
         ├── calendar.rs      Fechas y horas

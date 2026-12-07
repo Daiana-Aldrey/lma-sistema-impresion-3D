@@ -2,6 +2,7 @@
 
 use leptos::prelude::*;
 
+use super::icons::CalendarWeekIcon;
 use super::types::{AgendaEntry, EntryState, Printer};
 use crate::calendar::CalendarDate;
 
@@ -18,7 +19,7 @@ pub fn WeekView(
             <div class="min-w-[900px] bg-white rounded-xl border border-slate-200 p-4 space-y-4 shadow-sm">
                 <div class="flex items-center justify-between pb-3 border-b border-slate-200">
                     <h3 class="font-bold text-slate-800 text-sm flex items-center gap-2">
-                        <i class="fa-solid fa-calendar-week text-fiuba-blue"></i>
+                        <CalendarWeekIcon class="text-fiuba-blue" />
                         "Resumen Semanal de Ocupación por Impresora (Lunes a Viernes)"
                     </h3>
                     <span class="text-xs text-slate-500">
