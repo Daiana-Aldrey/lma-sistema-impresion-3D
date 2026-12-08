@@ -14,9 +14,7 @@ use crate::models::print_file::FileKey;
 use crate::models::user::Role;
 use crate::protocol::TransferRegistry;
 use crate::server::handle_health_check_request;
-use crate::server::http::{
-    Request, apply_cors, cors_preflight_response, json_error,
-};
+use crate::server::http::{Request, apply_cors, cors_preflight_response, json_error, with_header};
 use crate::server::static_files::serve_static;
 use crate::service::auth_service::{STAFF, SUPERADMIN};
 use crate::service::email_service::EmailNotifier;
@@ -119,7 +117,7 @@ pub(crate) fn handle_request(
             users::handle_login(&request, database, auth_config).map(String::into_bytes)
         }
         ("POST", "/api/v1/auth/logout") => {
-            users::handle_logout(&request, database).map(String::into_bytes)
+            users::handle_logout(&request, database, auth_config).map(String::into_bytes)
         }
         ("GET", "/api/v1/auth/me") => {
             users::current_user(&request, database).map(String::into_bytes)
@@ -187,6 +185,16 @@ fn error_response(error: &ApplicationError) -> String {
         ApplicationError::Conflict(reason) => json_error(409, reason),
         ApplicationError::Unauthorized(reason) => json_error(401, reason),
         ApplicationError::Forbidden(reason) => json_error(403, reason),
+        ApplicationError::TooManyRequests(retry_after_seconds) => with_header(
+            json_error(
+                429,
+                &format!(
+                    "demasiados intentos fallidos, intentá de nuevo en {} segundos",
+                    retry_after_seconds
+                ),
+            ),
+            &format!("Retry-After: {}", retry_after_seconds),
+        ),
         ApplicationError::InternalServerError(details) => {
             log_error(details);
             json_error(500, "error interno del servidor")
@@ -219,9 +227,10 @@ pub(super) mod test_support {
     pub(crate) fn auth_config() -> AuthConfig {
         AuthConfig {
             admin_username: "LMAFIUBA".to_string(),
-            admin_email: "lma@fi.uba.ar".to_string(),
+            admin_email: "lab.ma@fi.uba.ar".to_string(),
             admin_password: Some("ClaveAdminSegura12!".to_string()),
             session_hours: 8,
+            cookie_secure: false,
         }
     }
 
