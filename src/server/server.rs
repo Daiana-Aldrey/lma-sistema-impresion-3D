@@ -7,18 +7,27 @@
 use std::collections::VecDeque;
 use std::io;
 use std::net::{SocketAddr, TcpListener};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::connection::ConnectionState;
 use super::http::json_error;
-use crate::utils::logger::log_error;
+use crate::config::max_upload_bytes;
+use crate::utils::logger::{log_error, log_info};
 
 const MAX_HEADER_SIZE: usize = 16 * 1024;
-/// Una solicitud puede traer varios STL (cada uno de hasta 50 MB): este es el total del pedido.
-const MAX_BODY_SIZE: usize = 100 * 1024 * 1024;
+/// Holgura sobre el archivo más grande permitido para los encabezados y el borde del multipart.
+const BODY_OVERHEAD: usize = 1024 * 1024;
 const HEADER_END: &[u8] = b"\r\n\r\n";
+
+/// Cuerpo máximo de una petición: el archivo más grande permitido (`MAX_UPLOAD_BYTES`) más la holgura.
+fn max_body_size() -> usize {
+    usize::try_from(max_upload_bytes())
+        .unwrap_or(usize::MAX)
+        .saturating_add(BODY_OVERHEAD)
+}
 
 const WORKER_COUNT: usize = 4;
 /// Tope de conexiones en cola. Se aplica SOLO en el aceptador: reencolar una
@@ -26,6 +35,11 @@ const WORKER_COUNT: usize = 4;
 const QUEUE_CAPACITY: usize = 128;
 /// Backoff cuando la cola está vacía: evita que los workers giren en `WouldBlock`.
 const IDLE_BACKOFF: Duration = Duration::from_millis(2);
+/// Cada cuánto el aceptador, los workers y el cierre revisan la bandera de apagado.
+const SHUTDOWN_POLL: Duration = Duration::from_millis(50);
+/// Plazo para terminar las conexiones en curso tras SIGTERM. Swarm espera 10 s por defecto
+/// antes de forzar la salida, así que este valor deja margen para cerrar el proceso.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Resultado de atender una conexión en un ciclo de un worker.
 enum Step {
@@ -39,45 +53,80 @@ struct ConnectionQueue {
     pending: Mutex<VecDeque<ConnectionState>>,
     not_empty: Condvar,
     not_full: Condvar,
+    /// Conexiones que un worker está atendiendo en este momento (fuera de la cola).
+    active: AtomicUsize,
+    shutdown: Arc<AtomicBool>,
+}
+
+impl ConnectionQueue {
+    fn is_shutting_down(&self) -> bool {
+        self.shutdown.load(Ordering::SeqCst)
+    }
+
+    fn lock_pending(&self) -> MutexGuard<'_, VecDeque<ConnectionState>> {
+        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 pub(crate) struct Server {
     listener: TcpListener,
+    shutdown: Arc<AtomicBool>,
 }
 
 impl Server {
     pub(crate) fn bind(address: &str) -> io::Result<Self> {
         let listener = TcpListener::bind(address)?;
-        Ok(Self { listener })
+        Ok(Self {
+            listener,
+            shutdown: Arc::new(AtomicBool::new(false)),
+        })
     }
 
     pub(crate) fn local_addr(&self) -> io::Result<SocketAddr> {
         self.listener.local_addr()
     }
 
+    /// Bandera de cierre: al ponerla en `true` (por ejemplo desde el manejador de SIGTERM) el
+    /// servidor deja de aceptar conexiones, termina las que están en curso y `listen` retorna.
+    pub(crate) fn shutdown_handle(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.shutdown)
+    }
+
     /// Arranca el aceptador en el hilo llamante y `WORKER_COUNT` workers.
     /// El handler recibe el request completo y devuelve la respuesta HTTP.
+    /// Retorna cuando se pide el cierre y las conexiones en curso terminaron o vencieron el plazo.
     pub(crate) fn listen<F>(&self, handler: F)
     where
         F: Fn(&[u8]) -> Vec<u8> + Send + Sync + 'static,
     {
+        if let Err(err) = self.listener.set_nonblocking(true) {
+            log_error(&format!("Failed to make the listener non-blocking: {err}"));
+            return;
+        }
         let queue = Arc::new(ConnectionQueue {
             pending: Mutex::new(VecDeque::new()),
             not_empty: Condvar::new(),
             not_full: Condvar::new(),
+            active: AtomicUsize::new(0),
+            shutdown: Arc::clone(&self.shutdown),
         });
         let handler = Arc::new(handler);
 
         spawn_workers(&queue, &handler);
         self.acceptor_loop(&queue);
+        drain(&queue);
     }
 
     /// El aceptador NUNCA lee ni parsea: solo configura el socket, lo envuelve
     /// en `ConnectionState` y lo encola. Un cliente lento no puede frenarlo.
     fn acceptor_loop(&self, queue: &Arc<ConnectionQueue>) {
-        for incoming in self.listener.incoming() {
-            let stream = match incoming {
-                Ok(stream) => stream,
+        while !queue.is_shutting_down() {
+            let stream = match self.listener.accept() {
+                Ok((stream, _)) => stream,
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                    thread::sleep(SHUTDOWN_POLL);
+                    continue;
+                }
                 Err(err) => {
                     log_error(&format!("Connection failed: {err}"));
                     continue;
@@ -94,20 +143,38 @@ impl Server {
 
             // El límite de capacidad se aplica únicamente aquí. Si hay cola,
             // el aceptador espera; los workers nunca bloquean al reencolar.
-            let mut pending = match queue.pending.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            while pending.len() >= QUEUE_CAPACITY {
-                pending = match queue.not_full.wait(pending) {
-                    Ok(guard) => guard,
-                    Err(poisoned) => poisoned.into_inner(),
+            let mut pending = queue.lock_pending();
+            while pending.len() >= QUEUE_CAPACITY && !queue.is_shutting_down() {
+                pending = match queue.not_full.wait_timeout(pending, SHUTDOWN_POLL) {
+                    Ok((guard, _)) => guard,
+                    Err(poisoned) => poisoned.into_inner().0,
                 };
+            }
+            if queue.is_shutting_down() {
+                break;
             }
             pending.push_back(state);
             drop(pending);
             queue.not_empty.notify_one();
         }
+    }
+}
+
+/// Espera a que las conexiones en curso terminen, con un plazo menor al que Swarm da antes de
+/// matar el proceso. Lo que quede se corta al salir de `main`.
+fn drain(queue: &ConnectionQueue) {
+    let deadline = Instant::now() + DRAIN_TIMEOUT;
+    loop {
+        let idle = queue.lock_pending().is_empty() && queue.active.load(Ordering::SeqCst) == 0;
+        if idle {
+            log_info("Servidor detenido: todas las conexiones terminaron");
+            return;
+        }
+        if Instant::now() >= deadline {
+            log_error("Servidor detenido con conexiones sin terminar (vencido el plazo de cierre)");
+            return;
+        }
+        thread::sleep(SHUTDOWN_POLL);
     }
 }
 
@@ -137,33 +204,19 @@ where
         let queue = queue.clone();
         let handler = handler.clone();
         thread::spawn(move || {
-            loop {
-                let state = {
-                    let mut pending = match queue.pending.lock() {
-                        Ok(guard) => guard,
-                        Err(poisoned) => poisoned.into_inner(),
-                    };
-                    while pending.is_empty() {
-                        pending = match queue.not_empty.wait(pending) {
-                            Ok(guard) => guard,
-                            Err(poisoned) => poisoned.into_inner(),
-                        };
-                    }
-                    // `pop_front` garantiza que los bytes excedentes de una conexión
-                    // sigan en el mismo socket y en el mismo orden.
-                    match pending.pop_front() {
-                        Some(state) => {
-                            queue.not_full.notify_one();
-                            state
-                        }
-                        None => continue,
-                    }
+            while let Some(state) = next_connection(&queue) {
+                // Al cerrar, una conexión sin bytes pendientes se descarta en lugar de esperar
+                // a un cliente que quizás no envíe nada.
+                let step = if queue.is_shutting_down() && state.is_idle() {
+                    Step::Done
+                } else {
+                    handle_connection(state, &*handler)
                 };
-
-                match handle_connection(state, &*handler) {
+                match step {
                     Step::Done => {}
                     Step::ContinueLater(state) => requeue(&queue, state),
                 }
+                queue.active.fetch_sub(1, Ordering::SeqCst);
             }
         });
     }
@@ -220,7 +273,12 @@ where
     let (total_len, header_end) = match frame_request(state.buffered()) {
         Ok(frame) => frame,
         Err(err) => {
-            let response = json_error(400, &err.to_string()).into_bytes();
+            let status = if err.kind() == io::ErrorKind::Unsupported {
+                501
+            } else {
+                400
+            };
+            let response = json_error(status, &err.to_string()).into_bytes();
             state.queue_write(&response, true);
             return flush_or_requeue(state);
         }
@@ -282,7 +340,31 @@ fn flush_or_requeue(mut state: ConnectionState) -> Step {
     }
 }
 
+/// Espera la próxima conexión para atender. `None` cuando hay que cerrar y no queda nada en cola.
+fn next_connection(queue: &ConnectionQueue) -> Option<ConnectionState> {
+    let mut pending = queue.lock_pending();
+    loop {
+        // `pop_front` garantiza que los bytes excedentes de una conexión
+        // sigan en el mismo socket y en el mismo orden.
+        if let Some(state) = pending.pop_front() {
+            queue.active.fetch_add(1, Ordering::SeqCst);
+            queue.not_full.notify_one();
+            return Some(state);
+        }
+        if queue.is_shutting_down() {
+            return None;
+        }
+        pending = match queue.not_empty.wait_timeout(pending, SHUTDOWN_POLL) {
+            Ok((guard, _)) => guard,
+            Err(poisoned) => poisoned.into_inner().0,
+        };
+    }
+}
+
 /// Devuelve `(longitud total del request, fin de headers)` leyendo headers parciales.
+/// Un request con `Transfer-Encoding` se rechaza con `Unsupported` (501): el servidor solo
+/// entiende cuerpos con `Content-Length`, y sin ese control los bytes se leerían como otra
+/// petición.
 fn frame_request(data: &[u8]) -> io::Result<(usize, Option<usize>)> {
     let Some(header_end) = find_header_end(data) else {
         if data.len() > MAX_HEADER_SIZE {
@@ -292,8 +374,14 @@ fn frame_request(data: &[u8]) -> io::Result<(usize, Option<usize>)> {
     };
 
     let headers = String::from_utf8_lossy(&data[..header_end]);
+    if has_header(&headers, "transfer-encoding") {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Transfer-Encoding no está soportado: enviá el cuerpo con Content-Length",
+        ));
+    }
     let content_length = parse_content_length(&headers)?;
-    if content_length > MAX_BODY_SIZE {
+    if content_length > max_body_size() {
         return Err(invalid_data("request body too large"));
     }
     Ok((
@@ -305,6 +393,13 @@ fn frame_request(data: &[u8]) -> io::Result<(usize, Option<usize>)> {
 fn find_header_end(data: &[u8]) -> Option<usize> {
     data.windows(HEADER_END.len())
         .position(|window| window == HEADER_END)
+}
+
+fn has_header(headers: &str, name: &str) -> bool {
+    headers.lines().skip(1).any(|line| {
+        line.split_once(':')
+            .is_some_and(|(key, _)| key.trim().eq_ignore_ascii_case(name))
+    })
 }
 
 fn parse_content_length(headers: &str) -> io::Result<usize> {
@@ -381,9 +476,75 @@ mod tests {
     fn test_frame_request_rejects_huge_body() {
         let raw = format!(
             "POST / HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
-            MAX_BODY_SIZE + 1
+            max_body_size() + 1
         );
         assert!(frame_request(raw.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn test_body_limit_follows_the_upload_limit_plus_overhead() {
+        let limit = usize::try_from(max_upload_bytes()).unwrap();
+        assert_eq!(max_body_size(), limit + BODY_OVERHEAD);
+    }
+
+    #[test]
+    fn test_transfer_encoding_is_rejected_as_unsupported() {
+        let chunked =
+            b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhola!\r\n0\r\n\r\n";
+        let err = frame_request(chunked).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+
+        let headers = "POST / HTTP/1.1\r\ntransfer-encoding: gzip, chunked";
+        assert!(has_header(headers, "Transfer-Encoding"));
+        assert!(!has_header(
+            "POST / HTTP/1.1\r\nHost: x",
+            "transfer-encoding"
+        ));
+    }
+
+    #[test]
+    fn test_listen_returns_after_shutdown_is_requested() {
+        let server = Server::bind("127.0.0.1:0").unwrap();
+        let shutdown = server.shutdown_handle();
+        let (done_tx, done_rx) = mpsc::channel();
+        thread::spawn(move || {
+            server.listen(|_| b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n".to_vec());
+            done_tx.send(()).unwrap();
+        });
+
+        thread::sleep(Duration::from_millis(100));
+        assert!(
+            done_rx.try_recv().is_err(),
+            "listen no debe salir sin pedido de cierre"
+        );
+        shutdown.store(true, Ordering::SeqCst);
+        assert!(done_rx.recv_timeout(Duration::from_secs(5)).is_ok());
+    }
+
+    #[test]
+    fn test_request_in_flight_gets_its_response_during_shutdown() {
+        let server = Server::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        let shutdown = server.shutdown_handle();
+        let handler_shutdown = Arc::clone(&shutdown);
+        thread::spawn(move || {
+            server.listen(move |_| {
+                handler_shutdown.store(true, Ordering::SeqCst);
+                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_vec()
+            });
+        });
+
+        let mut client = TcpStream::connect(address).unwrap();
+        client
+            .write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+            .unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        assert!(
+            response.starts_with("HTTP/1.1 200 OK"),
+            "respuesta: {response:?}"
+        );
+        assert!(response.ends_with("ok"));
     }
 
     #[test]
