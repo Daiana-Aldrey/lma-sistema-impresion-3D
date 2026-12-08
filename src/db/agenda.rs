@@ -3,6 +3,7 @@
 //! están en `service::agenda_operations`, que usa estas operaciones dentro de una
 //! transacción.
 
+use super::database::utc_timestamp;
 use chrono::{DateTime, Utc};
 use sqlx::SqliteConnection;
 
@@ -121,7 +122,7 @@ async fn load_printers(
 ) -> Result<Vec<Printer>, ApplicationError> {
     let query = format!(
         "SELECT id, name, status, max_capacity_mm3, {PRINTING_ON_PRINTER} \
-         FROM printers WHERE active = 1 ORDER BY id"
+         FROM printers WHERE active ORDER BY id"
     );
     let rows: Vec<(i64, String, String, Option<i64>, bool)> =
         sqlx::query_as(sqlx::AssertSqlSafe(query))
@@ -179,7 +180,7 @@ impl Database {
     ) -> Result<i64, ApplicationError> {
         let (id,): (i64,) = self.runtime.block_on(
             sqlx::query_as(
-                "INSERT INTO printers (name, max_capacity_mm3) VALUES (?, ?) RETURNING id",
+                "INSERT INTO printers (name, max_capacity_mm3) VALUES ($1, $2) RETURNING id",
             )
             .bind(name)
             .bind(max_capacity_mm3)
@@ -191,7 +192,7 @@ impl Database {
     /// Los intentos que se cruzan con el período [desde, hasta), en "AAAA-MM-DDTHH:MM".
     pub fn list_agenda(&self, from: &str, to: &str) -> Result<Vec<AgendaEntry>, ApplicationError> {
         let query = format!(
-            "{ENTRY_SELECT} WHERE e.start_at < ? AND e.end_at > ? ORDER BY e.start_at, e.id"
+            "{ENTRY_SELECT} WHERE e.start_at < $1 AND e.end_at > $2 ORDER BY e.start_at, e.id"
         );
         let rows: Vec<EntryRow> = self.runtime.block_on(
             sqlx::query_as(sqlx::AssertSqlSafe(query))
@@ -205,7 +206,7 @@ impl Database {
     }
 
     pub(crate) fn get_agenda_entry(&self, id: i64) -> Result<AgendaEntry, ApplicationError> {
-        let query = format!("{ENTRY_SELECT} WHERE e.id = ?");
+        let query = format!("{ENTRY_SELECT} WHERE e.id = $1");
         let row: Option<EntryRow> = self.runtime.block_on(
             sqlx::query_as(sqlx::AssertSqlSafe(query))
                 .bind(id)
@@ -230,7 +231,7 @@ impl Transaction<'_> {
                  FROM agenda_entries e \
                  JOIN pieces p ON p.print_request_id = e.print_request_id AND p.piece_number = e.piece_number \
                  JOIN print_files f ON f.print_request_id = p.print_request_id AND f.file_number = p.file_number \
-                 WHERE e.id = ?",
+                 WHERE e.id = $1",
             )
             .bind(id)
             .fetch_optional(&mut *self.connection),
@@ -267,7 +268,7 @@ impl Transaction<'_> {
             sqlx::query_as(
                 "SELECT EXISTS (SELECT 1 FROM agenda_entries e \
                      JOIN pieces p ON p.print_request_id = e.print_request_id AND p.piece_number = e.piece_number \
-                     WHERE e.printer_id = ? AND e.result IS NULL AND p.status = 'en_ejecucion')",
+                     WHERE e.printer_id = $1 AND e.result IS NULL AND p.status = 'en_ejecucion')",
             )
             .bind(printer_id)
             .fetch_one(&mut *self.connection),
@@ -277,7 +278,8 @@ impl Transaction<'_> {
 
     pub(crate) fn mark_entry_confirmed(&mut self, id: i64) -> Result<(), ApplicationError> {
         self.runtime.block_on(
-            sqlx::query("UPDATE agenda_entries SET confirmed_at = datetime('now') WHERE id = ?")
+            sqlx::query("UPDATE agenda_entries SET confirmed_at = $1 WHERE id = $2")
+                .bind(utc_timestamp(Utc::now()))
                 .bind(id)
                 .execute(&mut *self.connection),
         )?;
@@ -292,7 +294,7 @@ impl Transaction<'_> {
     ) -> Result<(), ApplicationError> {
         self.runtime.block_on(
             sqlx::query(
-                "UPDATE pieces SET status = ? WHERE print_request_id = ? AND piece_number = ?",
+                "UPDATE pieces SET status = $1 WHERE print_request_id = $2 AND piece_number = $3",
             )
             .bind(status)
             .bind(print_request_id)
@@ -313,11 +315,11 @@ impl Transaction<'_> {
     ) -> Result<(), ApplicationError> {
         self.runtime.block_on(
             sqlx::query(
-                "UPDATE agenda_entries SET started_at = ?, filament_mm = \
+                "UPDATE agenda_entries SET started_at = $1, filament_mm = \
                      (SELECT f.filament_mm FROM print_files f \
                       JOIN pieces p ON p.print_request_id = f.print_request_id AND p.file_number = f.file_number \
-                      WHERE p.print_request_id = ?2 AND p.piece_number = ?3) \
-                 WHERE id = ?4",
+                      WHERE p.print_request_id = $2 AND p.piece_number = $3) \
+                 WHERE id = $4",
             )
             .bind(format_time(now))
             .bind(print_request_id)
@@ -338,8 +340,8 @@ impl Transaction<'_> {
     ) -> Result<(), ApplicationError> {
         self.runtime.block_on(
             sqlx::query(
-                "UPDATE agenda_entries SET result = ?, finished_at = MAX(?2, COALESCE(started_at, ?2)), \
-                     notes = ?3 WHERE id = ?4",
+                "UPDATE agenda_entries SET result = $1, finished_at = CASE WHEN started_at > $2 THEN started_at ELSE $2 END, \
+                     notes = $3 WHERE id = $4",
             )
             .bind(result)
             .bind(format_time(now))
@@ -356,7 +358,7 @@ impl Transaction<'_> {
         result: &str,
     ) -> Result<(), ApplicationError> {
         self.runtime.block_on(
-            sqlx::query("UPDATE agenda_entries SET result = ? WHERE id = ?")
+            sqlx::query("UPDATE agenda_entries SET result = $1 WHERE id = $2")
                 .bind(result)
                 .bind(entry_id)
                 .execute(&mut *self.connection),
@@ -371,7 +373,7 @@ impl Transaction<'_> {
                  JOIN pieces p ON p.print_request_id = e.print_request_id AND p.piece_number = e.piece_number \
                  JOIN printers pr ON pr.id = e.printer_id \
                  WHERE e.result IS NULL AND e.confirmed_at IS NOT NULL AND p.status = 'programada' \
-                   AND e.start_at <= ? AND pr.active = 1 AND pr.status = 'available' \
+                   AND e.start_at <= $1 AND pr.active AND pr.status = 'available' \
                  ORDER BY e.start_at, e.id",
             )
             .bind(format_time(now))
@@ -389,7 +391,7 @@ impl Transaction<'_> {
     ) -> Result<(), ApplicationError> {
         self.runtime.block_on(
             sqlx::query(
-                "UPDATE agenda_entries SET printer_id = ?, start_at = ?, end_at = ? WHERE id = ?",
+                "UPDATE agenda_entries SET printer_id = $1, start_at = $2, end_at = $3 WHERE id = $4",
             )
             .bind(printer_id)
             .bind(format_time(start))
@@ -407,7 +409,7 @@ impl Transaction<'_> {
         let row: Option<RequestSummaryRow> = self.runtime.block_on(
             sqlx::query_as(
                 "SELECT status, name, email, created_at, approved_by_user_id, rejection_reason \
-                 FROM print_requests WHERE id = ?",
+                 FROM print_requests WHERE id = $1",
             )
             .bind(print_request_id)
             .fetch_optional(&mut *self.connection),
@@ -432,7 +434,7 @@ impl Transaction<'_> {
         print_request_id: i64,
     ) -> Result<Option<DateTime<Utc>>, ApplicationError> {
         let (end,): (Option<String>,) = self.runtime.block_on(
-            sqlx::query_as("SELECT MAX(end_at) FROM agenda_entries WHERE print_request_id = ? AND result IS NULL")
+            sqlx::query_as("SELECT MAX(end_at) FROM agenda_entries WHERE print_request_id = $1 AND result IS NULL")
                 .bind(print_request_id)
                 .fetch_one(&mut *self.connection),
         )?;
@@ -443,9 +445,9 @@ impl Transaction<'_> {
         let (pieces, started, finished): (i64, i64, i64) = self.runtime.block_on(
             sqlx::query_as(
                 "SELECT COUNT(*), \
-                        COALESCE(SUM(status IN ('en_ejecucion', 'finalizada')), 0), \
-                        COALESCE(SUM(status = 'finalizada'), 0) \
-                 FROM pieces WHERE print_request_id = ? AND status <> 'cancelada'",
+                        COUNT(*) FILTER (WHERE status IN ('en_ejecucion', 'finalizada')), \
+                        COUNT(*) FILTER (WHERE status = 'finalizada') \
+                 FROM pieces WHERE print_request_id = $1 AND status <> 'cancelada'",
             )
             .bind(print_request_id)
             .fetch_one(&mut *self.connection),
@@ -466,7 +468,7 @@ impl Transaction<'_> {
                 "SELECT p.piece_number, f.file_name, p.status, p.cancellation_reason \
                  FROM pieces p \
                  JOIN print_files f ON f.print_request_id = p.print_request_id AND f.file_number = p.file_number \
-                 WHERE p.print_request_id = ? ORDER BY p.piece_number",
+                 WHERE p.print_request_id = $1 ORDER BY p.piece_number",
             )
             .bind(print_request_id)
             .fetch_all(&mut *self.connection),
@@ -491,8 +493,8 @@ impl Transaction<'_> {
     ) -> Result<(), ApplicationError> {
         self.runtime.block_on(
             sqlx::query(
-                "UPDATE pieces SET status = 'cancelada', cancellation_reason = ? \
-                 WHERE print_request_id = ? AND piece_number = ?",
+                "UPDATE pieces SET status = 'cancelada', cancellation_reason = $1 \
+                 WHERE print_request_id = $2 AND piece_number = $3",
             )
             .bind(reason)
             .bind(print_request_id)
@@ -509,8 +511,8 @@ impl Transaction<'_> {
     ) -> Result<(), ApplicationError> {
         self.runtime.block_on(
             sqlx::query(
-                "UPDATE agenda_entries SET result = ? \
-                 WHERE print_request_id = ? AND result IS NULL",
+                "UPDATE agenda_entries SET result = $1 \
+                 WHERE print_request_id = $2 AND result IS NULL",
             )
             .bind(result)
             .bind(print_request_id)
@@ -525,7 +527,7 @@ impl Transaction<'_> {
         status: &str,
     ) -> Result<(), ApplicationError> {
         self.runtime.block_on(
-            sqlx::query("UPDATE print_requests SET status = ? WHERE id = ?")
+            sqlx::query("UPDATE print_requests SET status = $1 WHERE id = $2")
                 .bind(status)
                 .bind(print_request_id)
                 .execute(&mut *self.connection),
@@ -541,8 +543,8 @@ impl Transaction<'_> {
     ) -> Result<(), ApplicationError> {
         self.runtime.block_on(
             sqlx::query(
-                "UPDATE print_requests SET status = 'rechazada', rejection_reason = ?, approved_by_user_id = ? \
-                 WHERE id = ?",
+                "UPDATE print_requests SET status = 'rechazada', rejection_reason = $1, approved_by_user_id = $2 \
+                 WHERE id = $3",
             )
             .bind(reason)
             .bind(reviewed_by_user_id)
@@ -550,7 +552,7 @@ impl Transaction<'_> {
             .execute(&mut *self.connection),
         )?;
         self.runtime.block_on(
-            sqlx::query("UPDATE pieces SET status = 'cancelada' WHERE print_request_id = ?")
+            sqlx::query("UPDATE pieces SET status = 'cancelada' WHERE print_request_id = $1")
                 .bind(print_request_id)
                 .execute(&mut *self.connection),
         )?;
@@ -563,7 +565,7 @@ impl Transaction<'_> {
         approved_by_user_id: Option<i64>,
     ) -> Result<(), ApplicationError> {
         self.runtime.block_on(
-            sqlx::query("UPDATE print_requests SET status = 'aprobada', approved_by_user_id = ? WHERE id = ?")
+            sqlx::query("UPDATE print_requests SET status = 'aprobada', approved_by_user_id = $1 WHERE id = $2")
                 .bind(approved_by_user_id)
                 .bind(print_request_id)
                 .execute(&mut *self.connection),
@@ -590,7 +592,8 @@ impl Transaction<'_> {
         print_request_id: i64,
         piece_number: i64,
     ) -> Result<WaitingPiece, ApplicationError> {
-        let query = format!("{WAITING_SELECT} WHERE p.print_request_id = ? AND p.piece_number = ?");
+        let query =
+            format!("{WAITING_SELECT} WHERE p.print_request_id = $1 AND p.piece_number = $2");
         let row: WaitingRow = self.runtime.block_on(
             sqlx::query_as(sqlx::AssertSqlSafe(query))
                 .bind(print_request_id)
@@ -605,7 +608,7 @@ impl Transaction<'_> {
         now: DateTime<Utc>,
     ) -> Result<(), ApplicationError> {
         self.runtime.block_on(
-            sqlx::query("DELETE FROM agenda_entries WHERE result IS NULL AND confirmed_at IS NULL AND start_at < ?")
+            sqlx::query("DELETE FROM agenda_entries WHERE result IS NULL AND confirmed_at IS NULL AND start_at < $1")
                 .bind(format_time(now))
                 .execute(&mut *self.connection),
         )?;
@@ -623,7 +626,7 @@ impl Transaction<'_> {
         self.runtime.block_on(
             sqlx::query(
                 "INSERT INTO agenda_entries (print_request_id, piece_number, printer_id, start_at, end_at) \
-                 VALUES (?, ?, ?, ?, ?)",
+                 VALUES ($1, $2, $3, $4, $5)",
             )
             .bind(print_request_id)
             .bind(piece_number)
@@ -642,7 +645,7 @@ impl Transaction<'_> {
         status: &str,
     ) -> Result<bool, ApplicationError> {
         let updated = self.runtime.block_on(
-            sqlx::query("UPDATE printers SET status = ? WHERE id = ? AND active = 1")
+            sqlx::query("UPDATE printers SET status = $1 WHERE id = $2 AND active")
                 .bind(status)
                 .bind(printer_id)
                 .execute(&mut *self.connection),
@@ -653,7 +656,7 @@ impl Transaction<'_> {
     /// No se borra para no perder su historial en la agenda. Devuelve si existía activa.
     pub(crate) fn deactivate_printer(&mut self, printer_id: i64) -> Result<bool, ApplicationError> {
         let updated = self.runtime.block_on(
-            sqlx::query("UPDATE printers SET active = 0 WHERE id = ? AND active = 1")
+            sqlx::query("UPDATE printers SET active = FALSE WHERE id = $1 AND active")
                 .bind(printer_id)
                 .execute(&mut *self.connection),
         )?;
@@ -668,12 +671,12 @@ impl Transaction<'_> {
                 "UPDATE pieces SET status = 'pendiente' WHERE status = 'programada' AND \
                  (print_request_id, piece_number) IN \
                      (SELECT print_request_id, piece_number FROM agenda_entries \
-                      WHERE printer_id = ? AND result IS NULL)",
+                      WHERE printer_id = $1 AND result IS NULL)",
             )
             .bind(printer_id)
             .execute(&mut *self.connection)
             .await?;
-            sqlx::query("DELETE FROM agenda_entries WHERE printer_id = ? AND result IS NULL")
+            sqlx::query("DELETE FROM agenda_entries WHERE printer_id = $1 AND result IS NULL")
                 .bind(printer_id)
                 .execute(&mut *self.connection)
                 .await?;
@@ -686,8 +689,8 @@ impl Transaction<'_> {
     pub(crate) fn file_state(&mut self, key: FileKey) -> Result<(bool, bool), ApplicationError> {
         Ok(self.runtime.block_on(
             sqlx::query_as(
-                "SELECT EXISTS (SELECT 1 FROM print_files WHERE print_request_id = ?1 AND file_number = ?2), \
-                        EXISTS (SELECT 1 FROM pieces WHERE print_request_id = ?1 AND file_number = ?2 \
+                "SELECT EXISTS (SELECT 1 FROM print_files WHERE print_request_id = $1 AND file_number = $2), \
+                        EXISTS (SELECT 1 FROM pieces WHERE print_request_id = $1 AND file_number = $2 \
                                 AND status = 'en_ejecucion')",
             )
             .bind(key.print_request_id)
@@ -705,10 +708,10 @@ impl Transaction<'_> {
         let gcode_path = FileStore::gcode_path(key);
         self.runtime.block_on(
             sqlx::query(
-                "UPDATE print_files SET gcode_path = ?, gcode_origin = 'operador', \
-                        estimated_minutes = COALESCE(?, estimated_minutes), filament_mm = ?, \
+                "UPDATE print_files SET gcode_path = $1, gcode_origin = 'operador', \
+                        estimated_minutes = COALESCE($2, estimated_minutes), filament_mm = $3, \
                         slicing_status = 'done', slicing_error = NULL \
-                 WHERE print_request_id = ? AND file_number = ?",
+                 WHERE print_request_id = $4 AND file_number = $5",
             )
             .bind(&gcode_path)
             .bind(gcode.estimated_minutes)
@@ -734,8 +737,8 @@ impl Transaction<'_> {
             ""
         };
         let delete = format!(
-            "DELETE FROM agenda_entries WHERE result IS NULL{condition} AND print_request_id = ?1 AND piece_number IN \
-                 (SELECT piece_number FROM pieces WHERE print_request_id = ?1 AND file_number = ?2)"
+            "DELETE FROM agenda_entries WHERE result IS NULL{condition} AND print_request_id = $1 AND piece_number IN \
+                 (SELECT piece_number FROM pieces WHERE print_request_id = $1 AND file_number = $2)"
         );
         self.runtime.block_on(async {
             sqlx::query(sqlx::AssertSqlSafe(delete))
@@ -745,7 +748,7 @@ impl Transaction<'_> {
                 .await?;
             sqlx::query(
                 "UPDATE pieces SET status = 'pendiente' \
-                 WHERE print_request_id = ? AND file_number = ? AND status = 'programada' \
+                 WHERE print_request_id = $1 AND file_number = $2 AND status = 'programada' \
                    AND piece_number NOT IN (SELECT piece_number FROM agenda_entries \
                                             WHERE print_request_id = pieces.print_request_id AND result IS NULL)",
             )

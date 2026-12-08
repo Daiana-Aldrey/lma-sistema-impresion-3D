@@ -45,7 +45,7 @@ const RUNS_SQL: &str = "SELECT e.id, e.print_request_id, e.piece_number, e.print
      JOIN print_files f ON f.print_request_id = p.print_request_id AND f.file_number = p.file_number \
      JOIN print_requests r ON r.id = e.print_request_id \
      WHERE e.result IN ('finalizada', 'fallida') \
-       AND COALESCE(e.started_at, e.start_at) >= ? AND COALESCE(e.started_at, e.start_at) < ? \
+       AND COALESCE(e.started_at, e.start_at) >= $1 AND COALESCE(e.started_at, e.start_at) < $2 \
      ORDER BY COALESCE(e.started_at, e.start_at), e.id";
 
 const BUSY_SQL: &str = "SELECT e.printer_id, COALESCE(e.started_at, e.start_at), \
@@ -54,8 +54,8 @@ const BUSY_SQL: &str = "SELECT e.printer_id, COALESCE(e.started_at, e.start_at),
      FROM agenda_entries e \
      JOIN pieces p ON p.print_request_id = e.print_request_id AND p.piece_number = e.piece_number \
      WHERE (e.result IN ('finalizada', 'fallida') OR (e.result IS NULL AND p.status = 'en_ejecucion')) \
-       AND COALESCE(e.started_at, e.start_at) < ?2 \
-       AND (e.result IS NULL OR COALESCE(e.finished_at, e.end_at) > ?1)";
+       AND COALESCE(e.started_at, e.start_at) < $2 \
+       AND (e.result IS NULL OR COALESCE(e.finished_at, e.end_at) > $1)";
 
 fn invalid_date(text: &str) -> ApplicationError {
     ApplicationError::InternalServerError(format!("fecha inválida en la base: {text}"))
@@ -491,7 +491,7 @@ mod tests {
         database
             .runtime
             .block_on(
-                sqlx::query("UPDATE print_requests SET material = 'pla', material_updated = 'PETG' WHERE id = ?")
+                sqlx::query("UPDATE print_requests SET material = 'pla', material_updated = 'PETG' WHERE id = $1")
                     .bind(request)
                     .execute(&database.pool),
             )

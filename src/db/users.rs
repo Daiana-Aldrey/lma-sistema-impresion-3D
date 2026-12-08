@@ -1,6 +1,8 @@
 use super::Database;
+use super::database::utc_timestamp;
 use crate::models::user::{NewOperator, OperatorChanges, Role, User};
 use crate::utils::error::ApplicationError;
+use chrono::{Duration, Utc};
 
 type UserRow = (
     i64,
@@ -77,7 +79,7 @@ impl Database {
             .block_on(
                 sqlx::query_as(
                     "INSERT INTO users (username, email, first_name, last_name, password_hash, role) \
-                     VALUES (?, ?, ?, ?, ?, ?) \
+                     VALUES ($1, $2, $3, $4, $5, $6) \
                      RETURNING id, username, email, first_name, last_name, role, active, created_at",
                 )
                 .bind(&user.username)
@@ -99,7 +101,7 @@ impl Database {
         let row: Option<UserWithHashRow> = self.runtime.block_on(
             sqlx::query_as(
                 "SELECT id, username, email, first_name, last_name, role, active, created_at, \
-                     password_hash FROM users WHERE (username = ? OR email = ?) AND active = 1",
+                     password_hash FROM users WHERE (username = $1 OR email = $2) AND active",
             )
             .bind(login)
             .bind(login)
@@ -149,12 +151,12 @@ impl Database {
 
                 let row: Option<UserRow> = sqlx::query_as(
                     "UPDATE users SET \
-                     username = COALESCE(?, username), \
-                     email = COALESCE(?, email), \
-                     first_name = COALESCE(?, first_name), \
-                     last_name = COALESCE(?, last_name), \
-                     password_hash = COALESCE(?, password_hash) \
-                     WHERE id = ? AND role = 'operador' \
+                     username = COALESCE($1, username), \
+                     email = COALESCE($2, email), \
+                     first_name = COALESCE($3, first_name), \
+                     last_name = COALESCE($4, last_name), \
+                     password_hash = COALESCE($5, password_hash) \
+                     WHERE id = $6 AND role = 'operador' \
                      RETURNING id, username, email, first_name, last_name, role, active, created_at",
                 )
                 .bind(&changes.username)
@@ -167,7 +169,7 @@ impl Database {
                 .await?;
 
                 if row.is_some() && password_hash.is_some() {
-                    sqlx::query("DELETE FROM sessions WHERE user_id = ?")
+                    sqlx::query("DELETE FROM sessions WHERE user_id = $1")
                         .bind(id)
                         .execute(&mut *transaction)
                         .await?;
@@ -189,7 +191,7 @@ impl Database {
             let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
 
             let row: Option<UserRow> = sqlx::query_as(
-                "UPDATE users SET active = ? WHERE id = ? AND role = 'operador' \
+                "UPDATE users SET active = $1 WHERE id = $2 AND role = 'operador' \
                  RETURNING id, username, email, first_name, last_name, role, active, created_at",
             )
             .bind(active)
@@ -198,7 +200,7 @@ impl Database {
             .await?;
 
             if row.is_some() && !active {
-                sqlx::query("DELETE FROM sessions WHERE user_id = ?")
+                sqlx::query("DELETE FROM sessions WHERE user_id = $1")
                     .bind(id)
                     .execute(&mut *transaction)
                     .await?;
@@ -215,7 +217,7 @@ impl Database {
         user_id: i64,
     ) -> Result<Option<String>, ApplicationError> {
         let row: Option<(String,)> = self.runtime.block_on(
-            sqlx::query_as("SELECT password_hash FROM users WHERE id = ?")
+            sqlx::query_as("SELECT password_hash FROM users WHERE id = $1")
                 .bind(user_id)
                 .fetch_optional(&self.pool),
         )?;
@@ -231,13 +233,13 @@ impl Database {
         self.runtime.block_on(async {
             let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
 
-            sqlx::query("UPDATE users SET password_hash = ? WHERE id = ?")
+            sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2")
                 .bind(password_hash)
                 .bind(user_id)
                 .execute(&mut *transaction)
                 .await?;
 
-            sqlx::query("DELETE FROM sessions WHERE user_id = ? AND token <> ?")
+            sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND token <> $2")
                 .bind(user_id)
                 .bind(keep_token)
                 .execute(&mut *transaction)
@@ -256,7 +258,7 @@ impl Database {
         password_hash: &str,
     ) -> Result<(), ApplicationError> {
         self.runtime.block_on(
-            sqlx::query("UPDATE users SET password_hash = ? WHERE id = ?")
+            sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2")
                 .bind(password_hash)
                 .bind(user_id)
                 .execute(&self.pool),
@@ -271,13 +273,11 @@ impl Database {
         hours: i64,
     ) -> Result<(), ApplicationError> {
         self.runtime.block_on(
-            sqlx::query(
-                "INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, datetime('now', ?))",
-            )
-            .bind(token)
-            .bind(user_id)
-            .bind(format!("{:+} hours", hours))
-            .execute(&self.pool),
+            sqlx::query("INSERT INTO sessions (token, user_id, expires_at) VALUES ($1, $2, $3)")
+                .bind(token)
+                .bind(user_id)
+                .bind(utc_timestamp(Utc::now() + Duration::hours(hours)))
+                .execute(&self.pool),
         )?;
         Ok(())
     }
@@ -286,10 +286,11 @@ impl Database {
         let row: Option<UserRow> = self.runtime.block_on(
             sqlx::query_as(
                 "SELECT id, username, email, first_name, last_name, role, active, created_at \
-                 FROM users WHERE active = 1 AND id = ( \
-                     SELECT user_id FROM sessions WHERE token = ? AND expires_at > datetime('now'))",
+                 FROM users WHERE active AND id = ( \
+                     SELECT user_id FROM sessions WHERE token = $1 AND expires_at > $2)",
             )
             .bind(token)
+            .bind(utc_timestamp(Utc::now()))
             .fetch_optional(&self.pool),
         )?;
         row.map(row_to_user).transpose()
@@ -297,7 +298,7 @@ impl Database {
 
     pub(crate) fn delete_session(&self, token: &str) -> Result<(), ApplicationError> {
         self.runtime.block_on(
-            sqlx::query("DELETE FROM sessions WHERE token = ?")
+            sqlx::query("DELETE FROM sessions WHERE token = $1")
                 .bind(token)
                 .execute(&self.pool),
         )?;
@@ -306,7 +307,8 @@ impl Database {
 
     pub(crate) fn delete_expired_sessions(&self) -> Result<(), ApplicationError> {
         self.runtime.block_on(
-            sqlx::query("DELETE FROM sessions WHERE expires_at <= datetime('now')")
+            sqlx::query("DELETE FROM sessions WHERE expires_at <= $1")
+                .bind(utc_timestamp(Utc::now()))
                 .execute(&self.pool),
         )?;
         Ok(())

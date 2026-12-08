@@ -2,12 +2,18 @@ use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{Sqlite, SqlitePool};
 use tokio::runtime::{EnterGuard, Runtime};
 
 use super::file_store::FileStore;
 use crate::utils::error::ApplicationError;
+
+/// La hora en UTC con el formato que usa la base: "AAAA-MM-DD HH:MM:SS".
+pub(super) fn utc_timestamp(at: DateTime<Utc>) -> String {
+    at.format("%Y-%m-%d %H:%M:%S").to_string()
+}
 
 const MAX_CONNECTIONS: u32 = 5;
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(3);
