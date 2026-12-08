@@ -225,9 +225,7 @@ fn build_message(
     // El remitente técnico (From) siempre es el correo institucional configurado en el
     // servidor para respetar políticas SPF/DKIM; en modo operador, las respuestas van al
     // operador mediante Reply-To.
-    let mut builder = Message::builder()
-        .from(default_from.clone())
-        .to(to_mailbox);
+    let mut builder = Message::builder().from(default_from.clone()).to(to_mailbox);
     if let Some(operator_email) = notification.sender_email.as_deref() {
         let reply_mailbox: Mailbox = operator_email
             .parse()
