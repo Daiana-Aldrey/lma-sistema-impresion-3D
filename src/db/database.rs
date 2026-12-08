@@ -1,22 +1,30 @@
 use std::path::Path;
 use std::str::FromStr;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
-use sqlx::{Sqlite, SqlitePool};
 use tokio::runtime::{EnterGuard, Runtime};
 
 use super::file_store::FileStore;
+use crate::db::types::{DbDriver, DbPool};
 use crate::utils::error::ApplicationError;
+use crate::utils::rate_limit::AttemptLimiter;
 
 const MAX_CONNECTIONS: u32 = 5;
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(3);
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+const LOGIN_MAX_FAILURES: u32 = 5;
+const LOGIN_FAILURE_WINDOW: Duration = Duration::from_secs(15 * 60);
+const LOGIN_LOCKOUT: Duration = Duration::from_secs(15 * 60);
 
 pub(crate) struct Database {
     pub(super) runtime: Runtime,
-    pub(super) pool: SqlitePool,
+    pub(super) pool: DbPool,
     pub(super) files: FileStore,
+    /// Intentos de inicio de sesión fallidos por usuario. Vive con la base porque es el estado
+    /// compartido del proceso, y así cada base de prueba arranca con su propio historial.
+    pub(crate) login_limiter: Mutex<AttemptLimiter>,
 }
 
 impl Database {
@@ -42,6 +50,11 @@ impl Database {
             runtime,
             pool,
             files,
+            login_limiter: Mutex::new(AttemptLimiter::new(
+                LOGIN_MAX_FAILURES,
+                LOGIN_FAILURE_WINDOW,
+                LOGIN_LOCKOUT,
+            )),
         })
     }
 
@@ -72,7 +85,7 @@ impl Database {
 /// (y se deshace lo que no se confirmó) mientras el contexto del runtime sigue activo,
 /// que es lo que sqlx necesita para devolverla al pool.
 pub(crate) struct Transaction<'a> {
-    pub(super) connection: sqlx::Transaction<'static, Sqlite>,
+    pub(super) connection: sqlx::Transaction<'static, DbDriver>,
     pub(super) runtime: &'a Runtime,
     pub(super) files: &'a FileStore,
     _context: EnterGuard<'a>,
@@ -195,7 +208,7 @@ mod tests {
                      (1, 1, 1, 'cancelada'), (1, 2, 1, 'programada'); \
                  INSERT INTO notifications \
                      (id, print_request_id, kind, email, subject, body, sent_at, sender_email) VALUES \
-                     (7, 1, 'inicio', 'ana@fi.uba.ar', 'Asunto', 'Texto', '2026-11-20 10:00:00', 'lma@fi.uba.ar');",
+                     (7, 1, 'inicio', 'ana@fi.uba.ar', 'Asunto', 'Texto', '2026-11-20 10:00:00', 'lab.ma@fi.uba.ar');",
             )
             .execute(&pool)
             .await
@@ -241,7 +254,7 @@ mod tests {
                     "inicio".to_string(),
                     "Texto".to_string(),
                     "2026-11-20 10:00:00".to_string(),
-                    "lma@fi.uba.ar".to_string(),
+                    "lab.ma@fi.uba.ar".to_string(),
                 )
             );
             sqlx::query("UPDATE print_requests SET status = 'cancelada' WHERE id = 1")
