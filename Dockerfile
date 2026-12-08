@@ -1,49 +1,56 @@
-# compilación del frontend
-FROM rust:1-slim-bookworm AS frontend
+# Imagen del backend LMA. Identica a Dockerfile.backend para builds por componente y raíz.
+# Etapa 1: compila el frontend con Trunk.
+FROM rust:1-slim-bookworm AS frontend-builder
 
-RUN rustup target add wasm32-unknown-unknown
-
-RUN cargo install trunk --version 0.21.14 --locked
-
-# Trunk descarga wasm-bindgen de GitHub en cada build, y a veces esa descarga falla (504).
-# Si ya está instalado con la misma versión que usa el frontend (frontend/Cargo.lock),
-# Trunk usa ese y no descarga nada. Al actualizar wasm-bindgen, cambiar también esta versión.
-RUN cargo install wasm-bindgen-cli --version 0.2.129 --locked
+RUN rustup target add wasm32-unknown-unknown && \
+    cargo install trunk --version 0.21.14 --locked && \
+    cargo install wasm-bindgen-cli --version 0.2.129 --locked
 
 WORKDIR /frontend
-COPY frontend/ ./
+COPY frontend/Cargo.toml frontend/Cargo.lock frontend/Trunk.toml frontend/index.html frontend/*.css ./
+COPY frontend/assets ./assets
+COPY frontend/src ./src
 RUN trunk build --release
 
-# compilación del backend
-FROM rust:1-slim-bookworm AS builder
+# Etapa 2: compila el backend Rust.
+FROM rust:1-slim-bookworm AS backend-builder
 
 WORKDIR /app
-
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY src ./src
 COPY migrations ./migrations
 
 RUN cargo build --release
 
-# ejecución
+# Etapa 3: ejecuta el backend como usuario sin privilegios.
 FROM debian:bookworm-slim
 
-# prusa-slicer:
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates prusa-slicer \
+    && apt-get install -y --no-install-recommends ca-certificates tzdata prusa-slicer \
     && rm -rf /var/lib/apt/lists/*
 
+RUN groupadd -r lma -g 10001 \
+    && useradd -r -g lma -u 10001 lma
+
 WORKDIR /app
+COPY --chown=lma:lma --from=backend-builder /app/target/release/proyecto-lma /app/proyecto-lma
+COPY --chown=lma:lma --from=frontend-builder /frontend/dist /app/static
+COPY --chown=lma:lma slicer ./slicer
 
-COPY --from=builder /app/target/release/proyecto-lma .
-COPY --from=frontend /frontend/dist ./static
-COPY slicer ./slicer
+RUN mkdir -p /app/data/files && chown lma:lma /app/data/files
 
+ENV HOST=0.0.0.0 \
+    PORT=8080 \
+    STATIC_DIR=/app/static \
+    FILES_DIR=/app/data/files \
+    SLICER_PROGRAM=prusa-slicer \
+    SLICER_PROFILE=/app/slicer/config.ini \
+    TZ=America/Argentina/Buenos_Aires
 
-ENV STATIC_DIR=/app/static
-
-RUN mkdir -p /app/data
-
+USER lma
 EXPOSE 8080
 
-CMD ["./proyecto-lma"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD ["/app/proyecto-lma", "healthcheck"]
+
+CMD ["/app/proyecto-lma"]
