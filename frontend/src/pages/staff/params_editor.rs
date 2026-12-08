@@ -2,22 +2,11 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::api::{self, PrintParamsForm};
-use crate::params::{
-    ChoiceOptions, MATERIAL_OPTIONS, PATTERN_OPTIONS, QUALITY_OPTIONS, SUPPORT_OPTIONS,
-};
+use crate::params::{ChoiceOptions, MATERIAL_OPTIONS, QUALITY_OPTIONS, SUPPORT_OPTIONS};
 
 #[derive(Clone, Copy)]
 enum ParamKind {
     Choice(&'static [(&'static str, &'static str)]),
-    /// Se edita como texto (con el teclado numérico en el celular): ver el campo de altura de
-    /// capa del formulario del solicitante. `input_mode` es "decimal" o "numeric".
-    Number {
-        unit: &'static str,
-        input_mode: &'static str,
-        min: &'static str,
-        max: &'static str,
-        placeholder: &'static str,
-    },
     Text {
         placeholder: &'static str,
     },
@@ -29,45 +18,18 @@ struct ParamDef {
     kind: ParamKind,
 }
 
-pub const PARAMETER_COUNT: usize = 7;
+pub const PARAMETER_COUNT: usize = 4;
 
 const PARAMS: [ParamDef; PARAMETER_COUNT] = [
+    ParamDef {
+        key: "quality",
+        label: "Configuración rápida",
+        kind: ParamKind::Choice(QUALITY_OPTIONS),
+    },
     ParamDef {
         key: "material",
         label: "Material",
         kind: ParamKind::Choice(MATERIAL_OPTIONS),
-    },
-    ParamDef {
-        key: "quality",
-        label: "Calidad",
-        kind: ParamKind::Choice(QUALITY_OPTIONS),
-    },
-    ParamDef {
-        key: "layer_height",
-        label: "Altura de capa",
-        kind: ParamKind::Number {
-            unit: "mm",
-            input_mode: "decimal",
-            min: "0,08",
-            max: "0,40",
-            placeholder: "0,2",
-        },
-    },
-    ParamDef {
-        key: "infill_percent",
-        label: "Relleno",
-        kind: ParamKind::Number {
-            unit: "%",
-            input_mode: "numeric",
-            min: "0",
-            max: "100",
-            placeholder: "20",
-        },
-    },
-    ParamDef {
-        key: "infill_pattern",
-        label: "Patrón de relleno",
-        kind: ParamKind::Choice(PATTERN_OPTIONS),
     },
     ParamDef {
         key: "supports",
@@ -85,15 +47,12 @@ const PARAMS: [ParamDef; PARAMETER_COUNT] = [
 
 fn raw_value(parameters: &api::PrintParams, key: &str) -> String {
     match key {
+        "quality" => parameters.quality.clone(),
         "material" => parameters.material.clone(),
-        "layer_height" => parameters.layer_height.map(|mm| mm.to_string()),
-        "infill_percent" => parameters.infill_percent.map(|percent| percent.to_string()),
-        "infill_pattern" => parameters.infill_pattern.clone(),
         "supports" => parameters
             .supports
             .map(|yes| if yes { "si" } else { "no" }.to_string()),
         "orientation" => parameters.orientation.clone(),
-        "quality" => parameters.quality.clone(),
         _ => None,
     }
     .unwrap_or_default()
@@ -108,7 +67,6 @@ fn display_value(def: &ParamDef, raw: &str) -> String {
             .iter()
             .find(|(option, _)| *option == raw)
             .map_or(raw.to_string(), |(_, label)| label.to_string()),
-        ParamKind::Number { unit, .. } => format!("{} {}", raw, unit),
         ParamKind::Text { .. } => raw.to_string(),
     }
 }
@@ -124,13 +82,10 @@ fn params_form(values: &[(&str, String)]) -> PrintParamsForm {
     let mut form = PrintParamsForm::default();
     for (key, value) in values {
         let field = match *key {
+            "quality" => &mut form.quality,
             "material" => &mut form.material,
-            "layer_height" => &mut form.layer_height,
-            "infill_percent" => &mut form.infill_percent,
-            "infill_pattern" => &mut form.infill_pattern,
             "supports" => &mut form.supports,
             "orientation" => &mut form.orientation,
-            "quality" => &mut form.quality,
             _ => continue,
         };
         *field = value.clone();
@@ -157,6 +112,14 @@ pub fn ParamsEditor(
     let error = RwSignal::new(None::<String>);
     let drafts: [RwSignal<String>; PARAMETER_COUNT] =
         std::array::from_fn(|_| RwSignal::new(String::new()));
+    let quality_draft = drafts[0];
+    let supports_draft = drafts[2];
+
+    Effect::new(move || {
+        if editing.get() && quality_draft.get() == "vase" && !supports_draft.get_untracked().is_empty() {
+            supports_draft.set(String::new());
+        }
+    });
 
     let show_updated = move || editing.get() || updated.with(|updated| filled_count(updated) > 0);
 
@@ -219,31 +182,17 @@ pub fn ParamsEditor(
                     .into_any());
                 }
                 let id = input_id.clone();
+                let is_supports = def.key == "supports";
                 Some(match def.kind {
                     ParamKind::Choice(options) => view! {
                         <select
                             id=id
                             class="param-input"
+                            disabled=move || is_supports && quality_draft.get() == "vase"
                             on:change=move |ev| draft.set(event_target_value(&ev))
                         >
                             <ChoiceOptions options=options value=draft />
                         </select>
-                    }
-                    .into_any(),
-                    ParamKind::Number { unit, input_mode, min, max, placeholder } => view! {
-                        <div class="param-number">
-                            <input
-                                id=id
-                                class="param-input"
-                                type="text"
-                                inputmode=input_mode
-                                title=format!("Entre {min} y {max} {unit}")
-                                placeholder=placeholder
-                                prop:value=move || draft.get()
-                                on:input=move |ev| draft.set(event_target_value(&ev))
-                            />
-                            <span>{unit}</span>
-                        </div>
                     }
                     .into_any(),
                     ParamKind::Text { placeholder } => view! {

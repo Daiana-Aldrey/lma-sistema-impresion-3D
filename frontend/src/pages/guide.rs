@@ -11,6 +11,30 @@ struct Param {
 
 const PARAMS: &[Param] = &[
     Param {
+        icon: "⚡",
+        title: "Rápido",
+        text: "Configuración rápida para prototipos y pruebas donde priorizás el tiempo de impresión.",
+        options: &["0,28 mm de capa", "25% relleno rectilíneo", "2 perímetros"],
+    },
+    Param {
+        icon: "🧱",
+        title: "Sólido",
+        text: "Configuración rápida para piezas completamente macizas por dentro.",
+        options: &["0,20 mm de capa", "100% relleno rectilíneo", "2 perímetros"],
+    },
+    Param {
+        icon: "🛡️",
+        title: "Resistente",
+        text: "Configuración rápida para esfuerzos mecánicos: la resistencia viene de paredes gruesas.",
+        options: &["0,20 mm de capa", "3 perímetros", "10% relleno grilla"],
+    },
+    Param {
+        icon: "🏺",
+        title: "Modo vaso (Vase)",
+        text: "Configuración rápida para piezas huecas de una sola pared espiral continua, sin tapa ni soportes.",
+        options: &["0,20 mm de capa", "1 perímetro", "0% relleno", "sin soportes"],
+    },
+    Param {
         icon: "🧵",
         title: "Material",
         text: "El plástico con el que se imprime la pieza.",
@@ -22,27 +46,9 @@ const PARAMS: &[Param] = &[
         ],
     },
     Param {
-        icon: "📏",
-        title: "Altura de capa",
-        text: "El grosor de cada capa. Más fina = más detalle, pero más lento.",
-        options: &["0.1 mm · detalle", "0.2 mm · equilibrio", "0.3 mm · rápido"],
-    },
-    Param {
-        icon: "🔲",
-        title: "Relleno",
-        text: "Qué tan maciza es por dentro. Con 15–20% alcanza para casi todo.",
-        options: &["0% · hueca", "100% · maciza"],
-    },
-    Param {
-        icon: "🧩",
-        title: "Patrón de relleno",
-        text: "La forma de ese relleno interno.",
-        options: &["rectilíneo", "giroide", "panal", "concéntrico"],
-    },
-    Param {
         icon: "🏗️",
         title: "Soportes",
-        text: "Apoyos para las partes que quedan al aire. Se retiran al terminar.",
+        text: "Apoyos para las partes que quedan al aire. Se retiran al terminar (no aplica en Modo vaso).",
         options: &[],
     },
     Param {
@@ -50,12 +56,6 @@ const PARAMS: &[Param] = &[
         title: "Orientación",
         text: "Cómo se apoya al imprimir. Cambia la resistencia y el acabado.",
         options: &[],
-    },
-    Param {
-        icon: "✨",
-        title: "Calidad",
-        text: "El balance entre detalle y velocidad.",
-        options: &["borrador", "normal", "alta"],
     },
 ];
 

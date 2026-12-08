@@ -342,9 +342,6 @@ pub async fn list_print_requests() -> Result<Vec<PrintRequest>, String> {
 #[derive(Default)]
 pub struct PrintParamsForm {
     pub material: String,
-    pub layer_height: String,
-    pub infill_percent: String,
-    pub infill_pattern: String,
     pub supports: String,
     pub orientation: String,
     pub quality: String,
@@ -352,12 +349,9 @@ pub struct PrintParamsForm {
 }
 
 impl PrintParamsForm {
-    fn fields(&self) -> [(&'static str, &str); 7] {
+    fn fields(&self) -> [(&'static str, &str); 4] {
         [
             ("material", self.material.as_str()),
-            ("layer_height", self.layer_height.as_str()),
-            ("infill_percent", self.infill_percent.as_str()),
-            ("infill_pattern", self.infill_pattern.as_str()),
             ("supports", self.supports.as_str()),
             ("orientation", self.orientation.as_str()),
             ("quality", self.quality.as_str()),

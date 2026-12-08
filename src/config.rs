@@ -124,6 +124,21 @@ impl SlicerConfig {
             profile_path,
         }
     }
+
+    /// Devuelve la ruta al `.ini` de una configuración rápida conocida
+    pub(crate) fn preset_profile_path(&self, preset: &str) -> Option<PathBuf> {
+        let file = match preset {
+            "rapido" => "rapido.ini",
+            "solido" => "solido.ini",
+            "resistente" => "resistente.ini",
+            "vase" => "vase.ini",
+            _ => return None,
+        };
+        let base_dir = Path::new(&self.profile_path)
+            .parent()
+            .unwrap_or_else(|| Path::new(""));
+        Some(base_dir.join("presets").join(file))
+    }
 }
 
 const DEFAULT_SESSION_HOURS: i64 = 8;
@@ -382,5 +397,31 @@ mod tests {
         assert!(config.is_mock());
         config.smtp_host = Some("smtp.fi.uba.ar".to_string());
         assert!(!config.is_mock());
+    }
+
+    #[test]
+    fn test_slicer_preset_profile_path() {
+        let local = SlicerConfig {
+            program: "prusa-slicer".to_string(),
+            profile_path: "slicer/config.ini".to_string(),
+        };
+        assert_eq!(
+            local.preset_profile_path("rapido"),
+            Some(PathBuf::from("slicer/presets/rapido.ini"))
+        );
+        assert_eq!(
+            local.preset_profile_path("vase"),
+            Some(PathBuf::from("slicer/presets/vase.ini"))
+        );
+        assert_eq!(local.preset_profile_path("../etc/passwd"), None);
+
+        let docker = SlicerConfig {
+            program: "prusa-slicer".to_string(),
+            profile_path: "/app/slicer/config.ini".to_string(),
+        };
+        assert_eq!(
+            docker.preset_profile_path("resistente"),
+            Some(PathBuf::from("/app/slicer/presets/resistente.ini"))
+        );
     }
 }
