@@ -37,7 +37,9 @@ COPY --chown=lma:lma --from=backend-builder /app/target/release/proyecto-lma /ap
 COPY --chown=lma:lma --from=frontend-builder /frontend/dist /app/static
 COPY --chown=lma:lma slicer ./slicer
 
-RUN mkdir -p /app/data/files && chown lma:lma /app/data/files
+RUN mkdir -p /app/data/files \
+    && chown -R 10001:10001 /app \
+    && chmod -R 0775 /app/data
 
 ENV HOST=0.0.0.0 \
     PORT=8080 \
