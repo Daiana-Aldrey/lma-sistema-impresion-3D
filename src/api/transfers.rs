@@ -336,15 +336,15 @@ mod tests {
 
         let mut stl_data = vec![0x00; 80];
         stl_data.extend((0..(FILE_SEGMENT_BYTES + 15)).map(|i| (i % 199) as u8));
-        let (rowid, key) = database
+        let (id, key) = database
             .create_empty_stl_file(req.id, "engranaje.stl", stl_data.len() as u32, 1)
             .unwrap();
         database
-            .append_stl_chunk(rowid, 0, &stl_data[..FILE_SEGMENT_BYTES])
+            .append_stl_chunk(id, 0, &stl_data[..FILE_SEGMENT_BYTES])
             .unwrap();
         database
             .append_stl_chunk(
-                rowid,
+                id,
                 FILE_SEGMENT_BYTES as u64,
                 &stl_data[FILE_SEGMENT_BYTES..],
             )
