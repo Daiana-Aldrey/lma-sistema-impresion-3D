@@ -8,6 +8,8 @@ pub(crate) enum ApplicationError {
     Conflict(String),
     Unauthorized(String),
     Forbidden(String),
+    /// Demasiados intentos fallidos; el número es cuántos segundos faltan para volver a intentar.
+    TooManyRequests(u64),
 }
 
 impl fmt::Display for ApplicationError {
@@ -30,6 +32,13 @@ impl fmt::Display for ApplicationError {
             }
             ApplicationError::Forbidden(reason) => {
                 write!(formatter, "Forbidden: {}", reason)
+            }
+            ApplicationError::TooManyRequests(retry_after_seconds) => {
+                write!(
+                    formatter,
+                    "Too many requests: retry after {}s",
+                    retry_after_seconds
+                )
             }
         }
     }
