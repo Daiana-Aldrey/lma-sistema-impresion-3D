@@ -1,7 +1,8 @@
 //! Registro y lectura de correos pendientes en la tabla `notifications`,
 //! junto con la configuración del modo de remitente.
 
-use sqlx::SqliteConnection;
+use crate::db::types::{DbConnection, format_db_timestamp};
+use chrono::Utc;
 
 use super::Database;
 use super::database::Transaction;
@@ -28,7 +29,7 @@ type NotificationListRow = (
 
 /// Guarda una notificación si todavía no existía una del mismo tipo para esa solicitud.
 pub(super) async fn insert_notification(
-    connection: &mut SqliteConnection,
+    connection: &mut DbConnection,
     print_request_id: i64,
     kind: &str,
     sender_email: Option<&str>,
@@ -37,8 +38,9 @@ pub(super) async fn insert_notification(
     body: &str,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT OR IGNORE INTO notifications (print_request_id, kind, sender_email, email, subject, body) \
-         VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO notifications (print_request_id, kind, sender_email, email, subject, body) \
+         VALUES (?, ?, ?, ?, ?, ?) \
+         ON CONFLICT (print_request_id, kind) DO NOTHING",
     )
     .bind(print_request_id)
     .bind(kind)
@@ -147,8 +149,10 @@ impl Database {
     }
 
     pub(crate) fn mark_notification_sent(&self, id: i64) -> Result<(), ApplicationError> {
+        let now = format_db_timestamp(Utc::now());
         self.runtime.block_on(
-            sqlx::query("UPDATE notifications SET sent_at = datetime('now') WHERE id = ?")
+            sqlx::query("UPDATE notifications SET sent_at = ? WHERE id = ?")
+                .bind(now)
                 .bind(id)
                 .execute(&self.pool),
         )?;
