@@ -90,6 +90,11 @@ impl ConnectionState {
         self.write_cursor < self.write_buffer.len()
     }
 
+    /// Sin bytes de una petición a medias ni respuesta por enviar.
+    pub(crate) fn is_idle(&self) -> bool {
+        self.read_buffer.is_empty() && !self.has_pending_write()
+    }
+
     /// Deja una respuesta lista para enviar. `close` indica si hay que cerrar
     /// el socket cuando termine de escribirse (Connection: close o error 400).
     pub(crate) fn queue_write(&mut self, bytes: &[u8], close: bool) {
