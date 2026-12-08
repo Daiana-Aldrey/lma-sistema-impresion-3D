@@ -247,8 +247,8 @@ curl -i -X POST http://localhost:8080/api/v1/print-requests \
   -d "name=Ana" -d "email=malo" -d "description=X" -d "params_unknown=true"
 
 # Listar las solicitudes: hace falta iniciar sesión. La cookie se guarda en cookies.txt.
-# (Reemplazar la contraseña por la configurada en ADMIN_PASSWORD)
-curl -c cookies.txt -d "login=LMAFIUBA&password=***" http://localhost:8080/api/v1/auth/login
+# (Reemplazar <CAMBIAR_PASSWORD_ADMIN> por la contraseña configurada en ADMIN_PASSWORD)
+curl -c cookies.txt -d "login=LMAFIUBA&password=<CAMBIAR_PASSWORD_ADMIN>" http://localhost:8080/api/v1/auth/login
 curl -b cookies.txt http://localhost:8080/api/v1/print-requests
 ```
 
@@ -363,7 +363,9 @@ La página lo hace en estos pasos, y `scripts/subir_solicitud.sh` también:
 
 ### Sesión
 
-`POST /auth/login` responde con el usuario y con el header `Set-Cookie: lma_session=...; HttpOnly; SameSite=Strict`. El navegador guarda la cookie y la manda sola en los pedidos siguientes. `HttpOnly` impide que el JavaScript de la página la lea, y `SameSite=Strict` impide que viaje en pedidos que salen de otro sitio.
+`POST /auth/login` responde con el usuario y con el header `Set-Cookie: lma_session=...; HttpOnly; SameSite=Strict`, más `Secure` cuando el sitio se publica por HTTPS (ver `COOKIE_SECURE`). El navegador guarda la cookie y la manda sola en los pedidos siguientes. `HttpOnly` impide que el JavaScript de la página la lea, y `SameSite=Strict` impide que viaje en pedidos que salen de otro sitio.
+
+Tras 5 intentos fallidos con el mismo usuario en 15 minutos, el login de ese usuario queda bloqueado 15 minutos: responde `429` con `Retry-After`, aunque la contraseña sea la correcta.
 
 ### Errores
 
@@ -376,7 +378,9 @@ Todos los errores responden con el formato `{"error": "mensaje"}`:
 | `403` | La sesión es válida pero el rol no alcanza |
 | `404` | Ruta inexistente |
 | `409` | Conflicto: por ejemplo, un email o usuario repetido |
+| `429` | Demasiados intentos fallidos de inicio de sesión (incluye `Retry-After` en segundos) |
 | `500` | Error interno (el detalle queda en el log del servidor) |
+| `501` | Petición con `Transfer-Encoding` (el servidor solo acepta `Content-Length`) |
 | `503` | Base de datos no disponible (en `/api/v1/health`) |
 
 ## 7. Configuración
@@ -394,9 +398,11 @@ El backend se configura con variables de entorno (o mediante un archivo `.env` l
 | `STATIC_DIR` | `frontend/dist` | Carpeta con la página compilada que sirve el backend (en Docker, `/app/static`) |
 | `CORS_ALLOWED_ORIGIN` | — (sin cabecera) | Origen permitido para CORS; vacío en despliegue de mismo origen |
 | `ADMIN_USERNAME` | `LMAFIUBA` | Usuario del superadmin inicial |
-| `ADMIN_EMAIL` | `lma@fi.uba.ar` | Email del superadmin inicial |
+| `ADMIN_EMAIL` | `lab.ma@fi.uba.ar` | Email del superadmin inicial |
 | `ADMIN_PASSWORD` | — (**obligatoria** en base nueva) | Contraseña del superadmin inicial (mínimo 12 caracteres, sin claves triviales) |
 | `SESSION_HOURS` | `8` | Cuántas horas dura una sesión |
+| `COOKIE_SECURE` | `true` si `PUBLIC_URL` es `https://`, si no `false` | Atributo `Secure` de la cookie de sesión. Se puede forzar con `true` o `false` |
+| `MAX_UPLOAD_BYTES` | `52428800` (50 MiB) | Tamaño máximo, en bytes, de cada archivo subido (STL, OBJ o G-code). Se valida al iniciar la subida y al recibir la petición |
 | `SMTP_HOST` | — (deshabilitado; `mailhog` en Docker) | Servidor SMTP (`mailhog` en Compose, `mock` para consola local) |
 | `SMTP_PORT` | `587` (`1025` en Docker) | Puerto del servidor SMTP |
 | `SMTP_TLS` | `starttls` (`none` en Docker) | Modo de cifrado SMTP (`starttls`, `tls` o `none`) |
