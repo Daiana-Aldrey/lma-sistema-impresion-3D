@@ -540,6 +540,9 @@ mod tests {
     fn test_read_secret_file_treats_missing_or_empty_as_absent() {
         assert_eq!(read_secret_file("   "), None);
         assert_eq!(read_secret_file("/no/existe/secreto"), None);
+    }
+
+    #[test]
     fn test_slicer_preset_profile_path() {
         let local = SlicerConfig {
             program: "prusa-slicer".to_string(),
