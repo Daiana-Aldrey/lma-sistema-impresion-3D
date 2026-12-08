@@ -1,0 +1,40 @@
+services:
+  app:
+    image: proyecto-lma:dev
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    environment:
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
+      DATABASE_URL: ${DATABASE_URL:-sqlite:///app/data/lma.db}
+      FILES_DIR: /app/data/files
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      ADMIN_PASSWORD_FILE: ""
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      SMTP_HOST: ${SMTP_HOST:-mailhog}
+      SMTP_PORT: ${SMTP_PORT:-1025}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_PASSWORD_FILE: ""
+      SMTP_TLS: ${SMTP_TLS:-none}
+    secrets: []
+    ports:
+      - "${APP_PORT:-8080}:8080"
+    volumes:
+      - lma-dev-data:/app/data
+    networks:
+      - default
+
+  mailhog:
+    image: mailhog/mailhog:v1.0.1
+    ports:
+      - "${MAILHOG_SMTP_PORT:-1025}:1025"
+      - "${MAILHOG_UI_PORT:-8025}:8025"
+    networks:
+      - default
+
+networks:
+  default:
+
+volumes:
+  lma-dev-data:

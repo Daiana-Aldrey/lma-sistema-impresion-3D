@@ -1,0 +1,22 @@
+# Build del frontend (WASM) con Trunk.
+FROM rust:1-slim-bookworm AS builder
+
+RUN rustup target add wasm32-unknown-unknown && \
+    cargo install trunk --version 0.21.14 --locked && \
+    cargo install wasm-bindgen-cli --version 0.2.129 --locked
+
+WORKDIR /frontend
+COPY frontend/Cargo.toml frontend/Cargo.lock frontend/Trunk.toml frontend/index.html frontend/*.css ./
+COPY frontend/assets ./assets
+COPY frontend/src ./src
+RUN trunk build --release
+
+# Servidor ligero para los assets estáticos del frontend.
+FROM nginx:1.27.4-alpine AS runtime
+
+RUN chown -R nginx:nginx /usr/share/nginx/html /var/cache/nginx /var/log/nginx /etc/nginx/conf.d
+
+COPY --chown=nginx:nginx --from=builder /frontend/dist /usr/share/nginx/html
+
+USER nginx
+EXPOSE 8080
