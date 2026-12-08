@@ -65,7 +65,7 @@ pub(super) fn handle_login(
     // El token viaja solo en la cookie: el JavaScript de la página nunca lo ve.
     Ok(with_header(
         json_response(200, &format!("{{\"user\":{}}}", user_to_json(&user))),
-        &session_cookie_header(&token, auth_config.session_hours),
+        &session_cookie_header(&token, auth_config.session_hours, auth_config.cookie_secure),
     ))
 }
 
@@ -73,11 +73,12 @@ pub(super) fn handle_login(
 pub(super) fn handle_logout(
     request: &Request,
     database: &Database,
+    auth_config: &AuthConfig,
 ) -> Result<String, ApplicationError> {
     logout(database, session_token(request))?;
     Ok(with_header(
         json_response(200, "{\"message\":\"sesión cerrada\"}"),
-        &clear_session_cookie_header(),
+        &clear_session_cookie_header(auth_config.cookie_secure),
     ))
 }
 
@@ -500,7 +501,10 @@ mod tests {
         let token = superadmin_token(&database);
         let (superadmin, _) = database.find_user_for_login("lmafiuba").unwrap().unwrap();
         database
-            .update_password(superadmin.id, &hash_password("ClaveAdminSegura12!").unwrap())
+            .update_password(
+                superadmin.id,
+                &hash_password("ClaveAdminSegura12!").unwrap(),
+            )
             .unwrap();
 
         let wrong = send(
