@@ -167,6 +167,21 @@ impl SlicerConfig {
             profile_path,
         }
     }
+
+    /// Devuelve la ruta al `.ini` de una configuración rápida conocida
+    pub(crate) fn preset_profile_path(&self, preset: &str) -> Option<PathBuf> {
+        let file = match preset {
+            "rapido" => "rapido.ini",
+            "solido" => "solido.ini",
+            "resistente" => "resistente.ini",
+            "vase" => "vase.ini",
+            _ => return None,
+        };
+        let base_dir = Path::new(&self.profile_path)
+            .parent()
+            .unwrap_or_else(|| Path::new(""));
+        Some(base_dir.join("presets").join(file))
+    }
 }
 
 fn parse_max_upload_bytes(value: Option<String>) -> u64 {
@@ -525,5 +540,28 @@ mod tests {
     fn test_read_secret_file_treats_missing_or_empty_as_absent() {
         assert_eq!(read_secret_file("   "), None);
         assert_eq!(read_secret_file("/no/existe/secreto"), None);
+    fn test_slicer_preset_profile_path() {
+        let local = SlicerConfig {
+            program: "prusa-slicer".to_string(),
+            profile_path: "slicer/config.ini".to_string(),
+        };
+        assert_eq!(
+            local.preset_profile_path("rapido"),
+            Some(PathBuf::from("slicer/presets/rapido.ini"))
+        );
+        assert_eq!(
+            local.preset_profile_path("vase"),
+            Some(PathBuf::from("slicer/presets/vase.ini"))
+        );
+        assert_eq!(local.preset_profile_path("../etc/passwd"), None);
+
+        let docker = SlicerConfig {
+            program: "prusa-slicer".to_string(),
+            profile_path: "/app/slicer/config.ini".to_string(),
+        };
+        assert_eq!(
+            docker.preset_profile_path("resistente"),
+            Some(PathBuf::from("/app/slicer/presets/resistente.ini"))
+        );
     }
 }

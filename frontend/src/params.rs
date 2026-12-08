@@ -12,15 +12,10 @@ pub const MATERIAL_OPTIONS: &[(&str, &str)] = &[
     ("TPU", "TPU"),
 ];
 pub const QUALITY_OPTIONS: &[(&str, &str)] = &[
-    ("borrador", "Borrador"),
-    ("normal", "Normal"),
-    ("alta", "Alta"),
-];
-pub const PATTERN_OPTIONS: &[(&str, &str)] = &[
-    ("rectilíneo", "Rectilíneo"),
-    ("giroide", "Giroide"),
-    ("panal", "Panal"),
-    ("concéntrico", "Concéntrico"),
+    ("rapido", "Rápido (0,28 mm · 25%)"),
+    ("solido", "Sólido (0,20 mm · 100%)"),
+    ("resistente", "Resistente (3 paredes · 10%)"),
+    ("vase", "Modo vaso (Vase)"),
 ];
 pub const SUPPORT_OPTIONS: &[(&str, &str)] = &[("si", "Sí"), ("no", "No")];
 

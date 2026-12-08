@@ -78,7 +78,7 @@ La instalación de Trunk tarda varios minutos, porque se compila desde el códig
 
 ### PrusaSlicer (slicer)
 
-El backend ejecuta `prusa-slicer` por línea de comandos para convertir cada STL subido en G-code, usando el perfil `slicer/config.ini`. Si se usa `cargo run`, tiene que estar instalado en la máquina:
+El backend ejecuta `prusa-slicer` por línea de comandos para convertir cada STL u OBJ subido en G-code, usando el perfil base `slicer/config.ini` y, cuando la solicitud elige una configuración rápida, cargando encima el perfil correspondiente de `slicer/presets/` (`rapido.ini`, `solido.ini`, `resistente.ini` o `vase.ini`). Si se usa `cargo run`, tiene que estar instalado en la máquina:
 
 ```bash
 sudo apt update
@@ -91,12 +91,12 @@ Verificar que quedó disponible en la terminal:
 prusa-slicer --help | head -1
 ```
 
-Debe mostrar algo como `PrusaSlicer-2.7.2 ...`.
+Debe mostrar algo como `PrusaSlicer-2.9.4 ...`.
 
-Para comprobar que el perfil funciona, se puede generar un G-code a mano con cualquier STL:
+Para comprobar que el perfil base junto con una configuración rápida funciona, se puede generar un G-code a mano con cualquier STL:
 
 ```bash
-prusa-slicer --export-gcode --load slicer/config.ini --output /tmp/prueba.gcode modelo.stl
+prusa-slicer --export-gcode --load slicer/config.ini --load slicer/presets/rapido.ini --output /tmp/prueba.gcode modelo.stl
 ```
 
 > Si PrusaSlicer se instaló de otra forma (por ejemplo, AppImage), indicar la ruta del ejecutable con la variable `SLICER_PROGRAM` (ver [Configuración](#7-configuración)):
@@ -290,7 +290,7 @@ curl http://localhost:8080/api/v1/health
 # Backend (desde la raíz)
 cargo test
 
-# Tests ignorados: 4 necesitan PrusaSlicer instalado y 1 mide la CPU (solo en Linux), por eso se corren de a uno
+# Tests ignorados: 5 necesitan PrusaSlicer instalado y 1 mide la CPU (solo en Linux), por eso se corren de a uno
 cargo test -- --ignored --test-threads=1
 
 # Frontend: lector de JSON, codificación de formularios y manejo de errores
@@ -353,7 +353,7 @@ La página lo hace en estos pasos, y `scripts/subir_solicitud.sh` también:
    | `name` | Sí | 100 caracteres |
    | `email` | Sí (con formato válido) | 254 caracteres |
    | `description` | Sí | 2000 caracteres |
-   | Parámetros de impresión | Todos, o `params_unknown=true` si falta alguno | – |
+   | Parámetros de impresión (`quality`, `material`, `supports`, `orientation`) | Todos, o `params_unknown=true` si falta alguno (`vase` no admite `supports=si`) | – |
 
 2. **`POST /transfers/upload`** por cada archivo, con `print_request_id`, `name`, `total_size` y `copies`. Responde `201` con el `transfer_id`. Se aceptan hasta 20 archivos `.stl` u `.obj` por solicitud, de hasta 50 MB y entre 1 y 20 copias cada uno.
 3. **`POST /transfers/upload/chunk`** por cada segmento de hasta 64 KB, en orden. El formato es `[número: u16][largo del id: u16][transfer_id][bytes]`, en big-endian. Con el último se valida el modelo: si es inválido responde `400`; si es válido, empieza a generarse el G-code.
@@ -394,7 +394,7 @@ El backend se configura con variables de entorno (o mediante un archivo `.env` l
 | `DATABASE_URL` | `sqlite://lma.db` | Ubicación del archivo de la base |
 | `FILES_DIR` | `data/files` | Carpeta donde se guardan modelos 3D y G-code |
 | `SLICER_PROGRAM` | `prusa-slicer` | Programa que se ejecuta para generar el G-code |
-| `SLICER_PROFILE` | `slicer/config.ini` | Perfil de impresión que se le pasa al slicer |
+| `SLICER_PROFILE` | `slicer/config.ini` | Perfil base de impresión; los presets rápidos se buscan en `presets/` junto a este archivo |
 | `STATIC_DIR` | `frontend/dist` | Carpeta con la página compilada que sirve el backend (en Docker, `/app/static`) |
 | `CORS_ALLOWED_ORIGIN` | — (sin cabecera) | Origen permitido para CORS; vacío en despliegue de mismo origen |
 | `ADMIN_USERNAME` | `LMAFIUBA` | Usuario del superadmin inicial |
@@ -429,6 +429,7 @@ Con Docker, el puerto publicado en la máquina se puede cambiar creando un archi
 ├── docker-compose.yml       Backend + volumen para la base y los archivos
 ├── scripts/                 Pruebas contra el servidor: subir una solicitud, carga y cliente lento
 ├── migrations/              Scripts SQL que crean y modifican las tablas
+├── slicer/                  Perfil base (`config.ini`) y configuraciones rápidas (`presets/*.ini`)
 ├── src/                     Backend
 │   ├── main.rs              Punto de entrada: configuración, base, slicer y servidor
 │   ├── config.rs            Lectura de variables de entorno

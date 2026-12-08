@@ -19,12 +19,21 @@ impl SlicingParameters {
         if let Some(pattern) = self.infill_pattern.as_deref().and_then(prusa_fill_pattern) {
             arguments.extend(["--fill-pattern".to_string(), pattern.to_string()]);
         }
-        match self.supports {
+        match self.effective_supports() {
             Some(true) => arguments.push("--support-material".to_string()),
             Some(false) => arguments.push("--no-support-material".to_string()),
             None => {}
         }
         arguments
+    }
+
+    fn effective_supports(&self) -> Option<bool> {
+        if self.quality.as_deref() == Some("vase") {
+            // El modo vaso espiral de PrusaSlicer es incompatible con soportes.
+            None
+        } else {
+            self.supports
+        }
     }
 }
 
@@ -35,6 +44,7 @@ fn prusa_fill_pattern(pattern: &str) -> Option<&'static str> {
         "giroide" => Some("gyroid"),
         "panal" => Some("honeycomb"),
         "concéntrico" => Some("concentric"),
+        "grilla" => Some("grid"),
         _ => None,
     }
 }
@@ -67,10 +77,19 @@ fn slice_in_dir(
 
     let gcode_path = work_dir.join("model.gcode");
 
-    let output = Command::new(&config.program)
+    let mut command = Command::new(&config.program);
+    command
         .arg("--export-gcode")
         .arg("--load")
-        .arg(&config.profile_path)
+        .arg(&config.profile_path);
+    if let Some(preset_path) = parameters
+        .quality
+        .as_deref()
+        .and_then(|preset| config.preset_profile_path(preset))
+    {
+        command.arg("--load").arg(preset_path);
+    }
+    let output = command
         .args(parameters.arguments())
         .arg("--output")
         .arg(&gcode_path)
@@ -203,6 +222,7 @@ endsolid tetra
             infill_percent: Some(30),
             infill_pattern: Some("panal".to_string()),
             supports: Some(false),
+            quality: None,
         };
         assert_eq!(
             parameters.arguments(),
@@ -223,6 +243,15 @@ endsolid tetra
             }
             .arguments(),
             ["--support-material"]
+        );
+        assert!(
+            SlicingParameters {
+                quality: Some("vase".to_string()),
+                supports: Some(true),
+                ..SlicingParameters::default()
+            }
+            .arguments()
+            .is_empty()
         );
     }
 
@@ -251,6 +280,30 @@ endsolid tetra
         .unwrap();
         assert!(gcode.contains("; fill_density = 35%"));
         assert!(gcode.contains("; fill_pattern = gyroid"));
+    }
+
+    #[test]
+    #[ignore]
+    fn test_slice_applies_quick_preset_profiles() {
+        for (preset, expected) in [
+            ("rapido", "; layer_height = 0.28"),
+            ("solido", "; fill_density = 100%"),
+            ("resistente", "; perimeters = 3"),
+            ("vase", "; spiral_vase = 1"),
+        ] {
+            let parameters = SlicingParameters {
+                quality: Some(preset.to_string()),
+                ..SlicingParameters::default()
+            };
+            let gcode = slice(
+                &test_config(),
+                test_file(9010),
+                &model_on_disk("9010.stl", TETRAHEDRON_STL.as_bytes()),
+                &parameters,
+            )
+            .unwrap();
+            assert!(gcode.contains(expected), "{preset}: falta '{expected}'");
+        }
     }
 
     #[test]

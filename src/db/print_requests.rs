@@ -159,7 +159,13 @@ const PIECE_COLUMNS: &str = "print_request_id, piece_number, file_number, status
 
 type PieceRow = (i64, i64, i64, String);
 
-type SlicingParametersRow = (Option<f64>, Option<i64>, Option<String>, Option<bool>);
+type SlicingParametersRow = (
+    Option<f64>,
+    Option<i64>,
+    Option<String>,
+    Option<bool>,
+    Option<String>,
+);
 
 fn row_to_piece(
     (_, piece_number, file_number, status): PieceRow,
@@ -781,18 +787,20 @@ async fn slicing_parameters(
         "SELECT COALESCE(layer_height_updated, layer_height), \
                 COALESCE(infill_percent_updated, infill_percent), \
                 COALESCE(infill_pattern_updated, infill_pattern), \
-                COALESCE(supports_updated, supports) \
+                COALESCE(supports_updated, supports), \
+                COALESCE(quality_updated, quality) \
          FROM print_requests WHERE id = ?",
     )
     .bind(print_request_id)
     .fetch_optional(connection)
     .await?;
     Ok(row.map(
-        |(layer_height, infill_percent, infill_pattern, supports)| SlicingParameters {
+        |(layer_height, infill_percent, infill_pattern, supports, quality)| SlicingParameters {
             layer_height,
             infill_percent,
             infill_pattern,
             supports,
+            quality,
         },
     ))
 }
@@ -1037,6 +1045,21 @@ mod tests {
             (parameters.infill_percent, parameters.supports),
             (Some(40), Some(true))
         );
+
+        // Cambiar la configuración rápida también vuelve a laminar el G-code automático.
+        let change_preset = UpdatedParameters {
+            quality: Some("resistente".to_string()),
+            ..UpdatedParameters::default()
+        };
+        assert_eq!(
+            print_requests_service::save_parameters(&database, request.id, &change_preset).unwrap(),
+            vec![auto]
+        );
+        let parameters = database
+            .get_slicing_parameters(request.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(parameters.quality.as_deref(), Some("resistente"));
     }
 
     #[test]

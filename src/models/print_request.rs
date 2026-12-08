@@ -15,8 +15,9 @@ const MAX_ORIENTATION: usize = 200;
 /// Valores aceptados para los parámetros de lista. Si se agregan materiales,
 /// patrones o calidades en el laboratorio, se actualizan acá y en el frontend.
 pub(crate) const MATERIALS: [&str; 4] = ["PLA", "PETG", "ABS", "TPU"];
-pub(crate) const INFILL_PATTERNS: [&str; 4] = ["rectilíneo", "giroide", "panal", "concéntrico"];
-pub(crate) const QUALITIES: [&str; 3] = ["borrador", "normal", "alta"];
+pub(crate) const INFILL_PATTERNS: [&str; 5] =
+    ["rectilíneo", "giroide", "panal", "concéntrico", "grilla"];
+pub(crate) const QUALITIES: [&str; 4] = ["rapido", "solido", "resistente", "vase"];
 
 const LAYER_HEIGHT_MIN: f64 = 0.08;
 const LAYER_HEIGHT_MAX: f64 = 0.40;
@@ -42,21 +43,27 @@ pub(crate) struct PrintParameters {
 impl PrintParameters {
     fn from_form(form: &HashMap<String, String>) -> Result<Self, ApplicationError> {
         let unknown = parse_bool_flag(form, "params_unknown");
+        let quality = optional_choice(form, "quality", &QUALITIES, unknown)?;
+        let is_vase = quality.as_deref() == Some("vase");
+        let supports = optional_bool(form, "supports", unknown || is_vase)?;
+        reject_vase_supports(quality.as_deref(), supports)?;
 
         let parameters = Self {
             material: optional_choice(form, "material", &MATERIALS, unknown)?,
+            // El formulario actual usa configuraciones rápidas (`quality`); estos 3 campos
+            // se conservan opcionales solo por compatibilidad con solicitudes/payloads previos.
             layer_height: optional_number(
                 form,
                 "layer_height",
                 LAYER_HEIGHT_MIN,
                 LAYER_HEIGHT_MAX,
-                unknown,
+                true,
             )?,
-            infill_percent: optional_int(form, "infill_percent", INFILL_MIN, INFILL_MAX, unknown)?,
-            infill_pattern: optional_choice(form, "infill_pattern", &INFILL_PATTERNS, unknown)?,
-            supports: optional_bool(form, "supports", unknown)?,
+            infill_percent: optional_int(form, "infill_percent", INFILL_MIN, INFILL_MAX, true)?,
+            infill_pattern: optional_choice(form, "infill_pattern", &INFILL_PATTERNS, true)?,
+            supports,
             orientation: optional_text(form, "orientation", MAX_ORIENTATION, unknown)?,
-            quality: optional_choice(form, "quality", &QUALITIES, unknown)?,
+            quality,
             params_unknown: unknown,
         };
 
@@ -95,6 +102,10 @@ impl UpdatedParameters {
     /// Lee el formulario del operador, con los mismos nombres de campo que el del
     /// solicitante. Puede dejar campos en blanco; los que completa se validan igual.
     pub(crate) fn from_form(form: &HashMap<String, String>) -> Result<Self, ApplicationError> {
+        let quality = optional_choice(form, "quality", &QUALITIES, true)?;
+        let supports = optional_bool(form, "supports", true)?;
+        reject_vase_supports(quality.as_deref(), supports)?;
+
         Ok(Self {
             material: optional_choice(form, "material", &MATERIALS, true)?,
             layer_height: optional_number(
@@ -106,9 +117,9 @@ impl UpdatedParameters {
             )?,
             infill_percent: optional_int(form, "infill_percent", INFILL_MIN, INFILL_MAX, true)?,
             infill_pattern: optional_choice(form, "infill_pattern", &INFILL_PATTERNS, true)?,
-            supports: optional_bool(form, "supports", true)?,
+            supports,
             orientation: optional_text(form, "orientation", MAX_ORIENTATION, true)?,
-            quality: optional_choice(form, "quality", &QUALITIES, true)?,
+            quality,
         })
     }
 }
@@ -253,6 +264,18 @@ pub(crate) fn is_valid_email(email: &str) -> bool {
     }
 }
 
+fn reject_vase_supports(
+    quality: Option<&str>,
+    supports: Option<bool>,
+) -> Result<(), ApplicationError> {
+    if quality == Some("vase") && supports == Some(true) {
+        return Err(ApplicationError::BadRequest(
+            "la configuración rápida 'Modo vaso (Vase)' no admite soportes".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// Nombre legible de cada parámetro, para los mensajes de error.
 fn param_label(name: &str) -> &str {
     match name {
@@ -262,7 +285,7 @@ fn param_label(name: &str) -> &str {
         "infill_pattern" => "patrón de relleno",
         "supports" => "soportes",
         "orientation" => "orientación",
-        "quality" => "calidad",
+        "quality" => "configuración rápida",
         other => other,
     }
 }
@@ -491,15 +514,62 @@ mod tests {
             ("infill_pattern", "giroide"),
             ("supports", "no"),
             ("orientation", "cara plana abajo"),
-            ("quality", "normal"),
+            ("quality", "rapido"),
         ]))
         .unwrap();
         let params = &new_request.parameters;
         assert_eq!(params.material.as_deref(), Some("PLA"));
         assert_eq!(params.layer_height, Some(0.2));
         assert_eq!(params.infill_percent, Some(20));
+        assert_eq!(params.quality.as_deref(), Some("rapido"));
         assert_eq!(params.supports, Some(false));
         assert!(!params.params_unknown);
+    }
+
+    #[test]
+    fn test_clean_form_without_legacy_inputs_succeeds() {
+        let new_request = NewPrintRequest::from_form(&form(&[
+            ("name", "Ana"),
+            ("email", "ana@fi.uba.ar"),
+            ("description", "Engranaje"),
+            ("material", "PLA"),
+            ("supports", "no"),
+            ("orientation", "cara plana abajo"),
+            ("quality", "resistente"),
+        ]))
+        .unwrap();
+        let params = &new_request.parameters;
+        assert_eq!(params.quality.as_deref(), Some("resistente"));
+        assert_eq!(params.layer_height, None);
+        assert_eq!(params.infill_percent, None);
+        assert_eq!(params.infill_pattern, None);
+    }
+
+    #[test]
+    fn test_vase_allows_blank_supports_and_rejects_supports_yes() {
+        let ok = NewPrintRequest::from_form(&form(&[
+            ("name", "Ana"),
+            ("email", "ana@fi.uba.ar"),
+            ("description", "Maceta"),
+            ("material", "PLA"),
+            ("orientation", "vertical"),
+            ("quality", "vase"),
+        ]))
+        .unwrap();
+        assert_eq!(ok.parameters.quality.as_deref(), Some("vase"));
+        assert_eq!(ok.parameters.supports, None);
+
+        let err = NewPrintRequest::from_form(&basic_form(&[
+            ("quality", "vase"),
+            ("supports", "si"),
+        ]));
+        assert!(err.is_err());
+
+        let updated_err = UpdatedParameters::from_form(&form(&[
+            ("quality", "vase"),
+            ("supports", "si"),
+        ]));
+        assert!(updated_err.is_err());
     }
 
     #[test]

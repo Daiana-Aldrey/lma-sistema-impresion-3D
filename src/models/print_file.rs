@@ -78,6 +78,7 @@ pub(crate) struct SlicingParameters {
     pub(crate) infill_percent: Option<i64>,
     pub(crate) infill_pattern: Option<String>,
     pub(crate) supports: Option<bool>,
+    pub(crate) quality: Option<String>,
 }
 
 pub(crate) fn gcode_file_name(stl_file_name: &str) -> String {
