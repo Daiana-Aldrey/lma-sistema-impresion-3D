@@ -1,4 +1,3 @@
-pub(crate) mod connection;
 pub(crate) mod health_check;
 pub(crate) mod http;
 pub(crate) mod multipart;

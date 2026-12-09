@@ -296,7 +296,7 @@ curl http://localhost:8080/api/v1/health
 # Backend (desde la raíz)
 cargo test
 
-# Tests ignorados: 5 necesitan PrusaSlicer instalado y 1 mide la CPU (solo en Linux), por eso se corren de a uno
+# Tests ignorados: 5 necesitan PrusaSlicer instalado, por eso se corren de a uno
 cargo test -- --ignored --test-threads=1
 
 # Frontend: lector de JSON, codificación de formularios y manejo de errores
@@ -386,7 +386,6 @@ Todos los errores responden con el formato `{"error": "mensaje"}`:
 | `409` | Conflicto: por ejemplo, un email o usuario repetido |
 | `429` | Demasiados intentos fallidos de inicio de sesión (incluye `Retry-After` en segundos) |
 | `500` | Error interno (el detalle queda en el log del servidor) |
-| `501` | Petición con `Transfer-Encoding` (el servidor solo acepta `Content-Length`) |
 | `503` | Base de datos no disponible (en `/api/v1/health`) |
 
 ## 7. Configuración
@@ -460,7 +459,7 @@ Con Docker, el puerto publicado en la máquina se puede cambiar creando un archi
 │   ├── service/             Reglas que combinan varias operaciones (agenda, autenticación)
 │   ├── slicer/              Validación de STL y generación del G-code con PrusaSlicer
 │   ├── protocol/            Transferencia de archivos por segmentos
-│   ├── server/              Servidor TCP, HTTP, multipart y archivos estáticos
+│   ├── server/              Adaptador HTTP (`tiny_http`), tipos HTTP, multipart y estáticos
 │   └── utils/               Errores, logger y rate limiter de autenticación
 └── frontend/                Frontend (proyecto independiente)
     ├── Cargo.toml
@@ -483,23 +482,27 @@ Con Docker, el puerto publicado en la máquina se puede cambiar creando un archi
 
 ## 9. Decisiones técnicas
 
-- **Servidor HTTP propio:** implementado con `std::net`, sin frameworks, según los lineamientos de la cátedra. Un hilo acepta las conexiones y **4 workers** (`std::thread`) las atienden desde una cola compartida. Los sockets son no bloqueantes, así que un worker no se queda esperando los datos de un cliente lento. Hay un límite de tamaño por pedido, y una conexión que pasa 45 s sin mandar nada se cierra.
-- **Base de datos SQLite:** se guarda en un único archivo, sin servidor aparte. Usa el modo **WAL**, que permite lecturas concurrentes mientras se escribe; las escrituras se ejecutan de a una, lo que resulta suficiente para el volumen del laboratorio.
-- **`sqlx` y `tokio`:** `sqlx` es asíncrono, por lo que el backend usa un entorno de `tokio` **únicamente para ejecutar las consultas a la base**. El servidor y los hilos son propios.
+- **Servidor HTTP en el backend (`tiny_http`):** reemplaza al parser TCP artesanal manteniendo el modelo síncrono con **4 workers** (`std::thread`) y cierre ordenado ante `SIGTERM`/`SIGINT` mediante `server.unblock()`. Se evaluaron **`tiny_http`** frente a **`rouille`** (y frente a frameworks asíncronos como `axum`/`actix-web`):
+  - Se eligió `tiny_http` porque resuelve directamente el protocolo HTTP/1.1 estándar detrás de un proxy reverso (`Transfer-Encoding: chunked`, *keep-alive*, cabeceras múltiples, `Content-Length` explícito y límite máximo configurable `MAX_UPLOAD_BYTES`) conservando intacto el enrutador, los permisos y las pruebas unitarias existentes, sin introducir un runtime async en la capa HTTP ni duplicar helpers de JSON/cookies/multipart que ya aporta `rouille` (que internamente también usa `tiny_http`).
+- **Cliente HTTP en el frontend (`reqwest` sobre WASM):** reemplaza las llamadas directas con `web-sys` (`fetch_with_request`) en un cliente unificado (`frontend/src/api.rs`, compartido por la agenda). Frente a mantener `web-sys` directo, se eligió `reqwest` conforme a la recomendación del trabajo práctico por ofrecer una interfaz uniforme para formularios, segmentos binarios y `multipart/form-data` (G-code del operador), resolviendo rutas relativas `/api/v1/...` sobre `window.location().origin()` y enviando `fetch_credentials_same_origin()` para preservar la cookie `HttpOnly` detrás de Nginx y Traefik.
+- **Réplica única detrás del proxy reverso (`replicas: 1`):** con el volumen relevado del LMA (**10 a 20 pedidos/mes**), una réplica del backend en `docker-compose.yml` cubre con holgura la carga y evita sincronizar en red las sesiones de subida fragmentada ni el cerrojo del planificador. Si en el futuro se escalara a `replicas >= 2`, esas estructuras en memoria deberán persistirse/coordinarse en PostgreSQL.
+- **Base de datos SQLite:** se guarda en un único archivo, sin servidor aparte. Usa el modo **WAL**, que permite lecturas concurrentes mientras se escribe; las escrituras se ejecutan de a una, lo que resulta suficiente para el volumen del laboratorio (preparada con alias de tipos en `src/db/types.rs` para la migración a PostgreSQL).
+- **`sqlx` y `tokio`:** `sqlx` es asíncrono, por lo que el backend usa un entorno de `tokio` **únicamente para ejecutar las consultas a la base**. El servidor HTTP (`tiny_http`) y los hilos trabajadores siguen siendo síncronos.
 - **Sin `serde`:** la lectura de formularios, la generación de JSON (backend) y la lectura de JSON (frontend) están implementadas con la biblioteca estándar.
-- **Formato de los datos:** el frontend envía los datos como formulario web (`clave=valor&...`) y el backend responde en JSON.
-- **Frontend en Leptos:** para hacer pedidos HTTP desde el navegador se usa `fetch` mediante `web-sys`, `wasm-bindgen` y `wasm-bindgen-futures`, bibliotecas que ya forman parte de Leptos.
+- **Formato de los datos:** el frontend envía los datos como formulario web (`clave=valor&...`), binario (`Vec<u8>`) en transferencias por segmentos o `multipart/form-data` para G-code manual, y el backend responde en JSON o flujo binario.
 
 ### Crates utilizados
 
 | Crate | Dónde | Uso |
 |---|---|---|
+| `tiny_http` | Backend | Servidor HTTP/1.1 síncrono detrás del proxy reverso |
 | `chrono` | Backend | Fechas del logger y timestamps UTC |
 | `ctrlc` | Backend | Captura de `SIGTERM`/`SIGINT` para cierre ordenado en contenedores |
 | `sqlx` | Backend | Acceso a SQLite y migraciones |
 | `tokio` | Backend | Entorno para ejecutar las consultas de `sqlx` |
 | `leptos` | Frontend | Interfaz web |
-| `web-sys`, `wasm-bindgen`, `wasm-bindgen-futures` | Frontend | Acceso a `fetch` del navegador (dependencias de Leptos) |
+| `reqwest` | Frontend | Cliente HTTP WASM (`fetch` unificado, binario y `multipart`) |
+| `web-sys`, `wasm-bindgen`, `wasm-bindgen-futures` | Frontend | Acceso a DOM, `File`, `Blob`, `Location` y `Storage` del navegador |
 
 ## 10. Estimación de recursos
 

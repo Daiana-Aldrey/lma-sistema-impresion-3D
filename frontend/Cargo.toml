@@ -7,10 +7,11 @@ edition = "2024"
 # Framework de la interfaz. "csr" = la página se arma en el navegador (client-side rendering).
 leptos = { version = "0.8", features = ["csr"] }
 
-# Acceso a las funciones del navegador (fetch para hablar con el backend).
-# No son bibliotecas nuevas: Leptos ya las usa internamente. Se declaran acá solo
-# para poder habilitar las partes del navegador que necesitamos.
-web-sys = { version = "0.3", features = ["Window", "Request", "RequestInit", "Response", "Headers", "HtmlInputElement", "FileList", "File", "Blob", "FormData", "Location", "Storage"] }
+# Cliente HTTP para comunicarse con la API detrás del proxy reverso (en WASM envuelve fetch).
+reqwest = { version = "0.12", default-features = false, features = ["multipart"] }
+
+# Acceso a las funciones del navegador para formularios, archivos y sesión local.
+web-sys = { version = "0.3", features = ["Window", "HtmlInputElement", "FileList", "File", "Blob", "Location", "Storage"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3.106"

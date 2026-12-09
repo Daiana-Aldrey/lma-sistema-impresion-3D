@@ -155,7 +155,7 @@ fn main() -> Result<(), ApplicationError> {
 
     let shutdown = server.shutdown_handle();
     ctrlc::set_handler(move || {
-        shutdown.store(true, std::sync::atomic::Ordering::SeqCst);
+        shutdown.trigger();
         log_info("Señal de cierre recibida: se dejan de aceptar conexiones");
     })
     .map_err(|err| {
@@ -169,7 +169,7 @@ fn main() -> Result<(), ApplicationError> {
     let transfers = Arc::clone(&transfers);
     let cors_allowed_origin = configuration.cors_allowed_origin.clone();
     server.listen(move |request| {
-        api::handle_request(
+        api::handle_http_request(
             request,
             &database,
             &slicer_queue,
