@@ -1,19 +1,6 @@
 # Imagen del backend LMA. Identica a Dockerfile para builds por componente y raíz.
-# Etapa 1: compila el frontend con Trunk.
-FROM rust:1-slim-bookworm AS frontend-builder
-
-RUN rustup target add wasm32-unknown-unknown && \
-    cargo install trunk --version 0.21.14 --locked && \
-    cargo install wasm-bindgen-cli --version 0.2.129 --locked
-
-WORKDIR /frontend
-COPY frontend/Cargo.toml frontend/Cargo.lock frontend/Trunk.toml frontend/index.html frontend/*.css ./
-COPY frontend/assets ./assets
-COPY frontend/src ./src
-RUN trunk build --release
-
-# Etapa 2: compila el backend Rust.
-FROM rust:1-slim-bookworm AS backend-builder
+# Etapa 1: compila el backend Rust.
+FROM rust:1.98.1-slim-bookworm AS backend-builder
 
 WORKDIR /app
 COPY Cargo.toml Cargo.lock build.rs ./
@@ -22,7 +9,7 @@ COPY migrations ./migrations
 
 RUN cargo build --release
 
-# Etapa 3: ejecuta el backend como usuario sin privilegios.
+# Etapa 2: ejecuta el backend (API + PrusaSlicer) como usuario sin privilegios.
 FROM debian:bookworm-slim
 
 RUN apt-get update \
@@ -34,7 +21,6 @@ RUN groupadd -r lma -g 10001 \
 
 WORKDIR /app
 COPY --chown=lma:lma --from=backend-builder /app/target/release/proyecto-lma /app/proyecto-lma
-COPY --chown=lma:lma --from=frontend-builder /frontend/dist /app/static
 COPY --chown=lma:lma slicer ./slicer
 
 RUN mkdir -p /app/data/files \
@@ -43,7 +29,6 @@ RUN mkdir -p /app/data/files \
 
 ENV HOST=0.0.0.0 \
     PORT=8080 \
-    STATIC_DIR=/app/static \
     FILES_DIR=/app/data/files \
     SLICER_PROGRAM=prusa-slicer \
     SLICER_PROFILE=/app/slicer/config.ini \
