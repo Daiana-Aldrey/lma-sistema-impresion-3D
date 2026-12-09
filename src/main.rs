@@ -9,7 +9,10 @@ mod service;
 mod slicer;
 mod utils;
 
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::sync::Arc;
+use std::time::Duration;
 
 use config::{AuthConfig, EmailConfig, ServerConfiguration, SlicerConfig};
 use db::Database;
@@ -20,7 +23,46 @@ use utils::{ApplicationError, LogLevel, Logger, log_error, log_info};
 /// Cada cuánto se revisa si hay turnos confirmados que ya tienen que empezar.
 const AUTO_START_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Plazo para conectar y para cada lectura o escritura del healthcheck.
+const HEALTHCHECK_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Sondea `GET /api/v1/health` en `127.0.0.1:port`. Lo usa el `HEALTHCHECK` de Docker, que
+/// no puede depender de `curl` porque la imagen no lo trae.
+fn probe_health(port: u16) -> Result<(), ApplicationError> {
+    let mut stream = TcpStream::connect(format!("127.0.0.1:{}", port))?;
+    stream.set_read_timeout(Some(HEALTHCHECK_TIMEOUT))?;
+    stream.set_write_timeout(Some(HEALTHCHECK_TIMEOUT))?;
+    write!(
+        stream,
+        "GET /api/v1/health HTTP/1.1\r\nHost: localhost:{}\r\nConnection: close\r\n\r\n",
+        port
+    )?;
+
+    let mut response = String::new();
+    stream.read_to_string(&mut response)?;
+    if response.starts_with("HTTP/1.1 200") || response.starts_with("HTTP/1.0 200") {
+        return Ok(());
+    }
+    let status_line = response.lines().next().unwrap_or("sin respuesta");
+    Err(ApplicationError::InternalServerError(format!(
+        "healthcheck falló: {}",
+        status_line
+    )))
+}
+
+fn run_healthcheck() -> Result<(), ApplicationError> {
+    let port = std::env::var("PORT")
+        .ok()
+        .and_then(|value| value.trim().parse::<u16>().ok())
+        .unwrap_or(8080);
+    probe_health(port)
+}
+
 fn main() -> Result<(), ApplicationError> {
+    if std::env::args().nth(1).as_deref() == Some("healthcheck") {
+        return run_healthcheck();
+    }
+
     Logger::init(LogLevel::Info);
 
     log_info("Initializing LMA Server Application..");
@@ -31,6 +73,11 @@ fn main() -> Result<(), ApplicationError> {
     }
 
     let configuration = ServerConfiguration::load_from_dotenv(&dotenv);
+    config::set_max_upload_bytes(configuration.max_upload_bytes);
+    log_info(&format!(
+        "Tamaño máximo de cada archivo subido: {} bytes",
+        configuration.max_upload_bytes
+    ));
     let auth_config = AuthConfig::load_from_dotenv(&dotenv);
     let server_address = configuration.get_address();
     let static_dir = configuration.static_dir.clone();
@@ -106,6 +153,18 @@ fn main() -> Result<(), ApplicationError> {
     let listening_address = server.local_addr()?;
     log_info(&format!("Server listening on http://{}", listening_address));
 
+    let shutdown = server.shutdown_handle();
+    ctrlc::set_handler(move || {
+        shutdown.store(true, std::sync::atomic::Ordering::SeqCst);
+        log_info("Señal de cierre recibida: se dejan de aceptar conexiones");
+    })
+    .map_err(|err| {
+        ApplicationError::InternalServerError(format!(
+            "no se pudo instalar el manejo de SIGTERM/SIGINT: {}",
+            err
+        ))
+    })?;
+
     let database = Arc::clone(&database);
     let transfers = Arc::clone(&transfers);
     let cors_allowed_origin = configuration.cors_allowed_origin.clone();
@@ -123,4 +182,57 @@ fn main() -> Result<(), ApplicationError> {
     });
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    /// Un servidor de un solo pedido que responde `status_line` y cierra.
+    fn fake_health_server(status_line: &'static str) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 256];
+            while !request.ends_with(b"\r\n\r\n") {
+                let read = stream.read(&mut chunk).unwrap();
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..read]);
+            }
+            let response = format!(
+                "{}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                status_line
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+        port
+    }
+
+    #[test]
+    fn test_probe_health_accepts_200() {
+        let port = fake_health_server("HTTP/1.1 200 OK");
+        assert!(probe_health(port).is_ok());
+    }
+
+    #[test]
+    fn test_probe_health_rejects_503_when_database_is_down() {
+        let port = fake_health_server("HTTP/1.1 503 Service Unavailable");
+        let err = probe_health(port).unwrap_err();
+        assert!(err.to_string().contains("503"), "{}", err);
+    }
+
+    #[test]
+    fn test_probe_health_fails_when_nothing_listens() {
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        assert!(probe_health(port).is_err());
+    }
 }

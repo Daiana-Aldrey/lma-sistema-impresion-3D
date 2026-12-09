@@ -31,6 +31,3 @@ pub(crate) const READY_MARGIN_DAYS: i64 = 1;
 pub(crate) const MAX_FILES_PER_REQUEST: i64 = 20;
 
 pub(crate) const MAX_COPIES_PER_FILE: u32 = 20;
-
-/// Límite máximo de tamaño para archivos G-code subidos manualmente por operadores (50 MB).
-pub(crate) const MAX_GCODE_BYTES: usize = 50 * 1024 * 1024;

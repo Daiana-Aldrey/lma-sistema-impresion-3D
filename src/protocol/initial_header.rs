@@ -1,4 +1,4 @@
-pub(crate) const MAX_UPLOAD_BYTES: u64 = 256 * 1024 * 1024; // 256 MB
+use crate::config::max_upload_bytes;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct InitialHeader {
@@ -18,10 +18,11 @@ impl InitialHeader {
         if name.trim().is_empty() {
             return Err("name must not be empty".into());
         }
-        if total_size == 0 || u64::from(total_size) > MAX_UPLOAD_BYTES {
+        let limit = max_upload_bytes();
+        if total_size == 0 || u64::from(total_size) > limit {
             return Err(format!(
                 "total_size {} fuera de rango (1..={})",
-                total_size, MAX_UPLOAD_BYTES
+                total_size, limit
             ));
         }
         if session_token.trim().is_empty() {
@@ -55,7 +56,7 @@ mod tests {
             InitialHeader::new(
                 "a.stl".into(),
                 "".into(),
-                (MAX_UPLOAD_BYTES + 1) as u32,
+                (crate::config::DEFAULT_MAX_UPLOAD_BYTES + 1) as u32,
                 "tok".into()
             )
             .is_err()

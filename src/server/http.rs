@@ -159,7 +159,9 @@ fn reason_phrase(status: u16) -> &'static str {
         404 => "Not Found",
         405 => "Method Not Allowed",
         409 => "Conflict",
+        429 => "Too Many Requests",
         500 => "Internal Server Error",
+        501 => "Not Implemented",
         503 => "Service Unavailable",
         _ => "Unknown",
     }
@@ -295,19 +297,14 @@ mod tests {
     #[test]
     fn test_apply_cors_only_allows_configured_origin() {
         let allowed = Some("https://lma.fi.uba.ar");
-        let matching = Request::parse(
-            b"GET /api/v1/health HTTP/1.1\r\nOrigin: https://lma.fi.uba.ar\r\n\r\n",
-        )
-        .unwrap();
+        let matching =
+            Request::parse(b"GET /api/v1/health HTTP/1.1\r\nOrigin: https://lma.fi.uba.ar\r\n\r\n")
+                .unwrap();
         let other =
             Request::parse(b"GET /api/v1/health HTTP/1.1\r\nOrigin: https://evil.example\r\n\r\n")
                 .unwrap();
 
-        let resp_ok = apply_cors(
-            json_response(200, "{}").into_bytes(),
-            &matching,
-            allowed,
-        );
+        let resp_ok = apply_cors(json_response(200, "{}").into_bytes(), &matching, allowed);
         let text_ok = String::from_utf8(resp_ok).unwrap();
         assert!(text_ok.contains("Access-Control-Allow-Origin: https://lma.fi.uba.ar\r\n"));
         assert!(text_ok.contains("Vary: Origin\r\n"));
@@ -317,6 +314,10 @@ mod tests {
         assert!(!text_denied.contains("Access-Control-Allow-Origin"));
 
         let resp_none = apply_cors(json_response(200, "{}").into_bytes(), &matching, None);
-        assert!(!String::from_utf8(resp_none).unwrap().contains("Access-Control-Allow-Origin"));
+        assert!(
+            !String::from_utf8(resp_none)
+                .unwrap()
+                .contains("Access-Control-Allow-Origin")
+        );
     }
 }

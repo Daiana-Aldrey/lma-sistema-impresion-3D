@@ -2,6 +2,26 @@ use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+/// Tamaño máximo de cualquier archivo subido (STL, OBJ o G-code). Es el mismo valor para el
+/// alta de la subida, para el cuerpo de cada petición y para la validación del modelo.
+pub(crate) const DEFAULT_MAX_UPLOAD_BYTES: u64 = 50 * 1024 * 1024;
+
+/// El tope de subida se lee una vez al arrancar (`MAX_UPLOAD_BYTES`) y lo usan el framing
+/// HTTP y las validaciones, que no reciben la configuración por parámetro.
+static MAX_UPLOAD_BYTES: OnceLock<u64> = OnceLock::new();
+
+pub(crate) fn set_max_upload_bytes(bytes: u64) {
+    let _ = MAX_UPLOAD_BYTES.set(bytes);
+}
+
+pub(crate) fn max_upload_bytes() -> u64 {
+    MAX_UPLOAD_BYTES
+        .get()
+        .copied()
+        .unwrap_or(DEFAULT_MAX_UPLOAD_BYTES)
+}
 
 /// Lee un archivo .env sin modificar las variables del proceso.
 pub(crate) fn load_dotenv_file(path: &Path) -> HashMap<String, String> {
@@ -50,8 +70,27 @@ fn unquote_env_value(value: &str) -> String {
 }
 
 /// Busca primero en las variables de entorno del proceso y, si no está, en el `.env`.
+/// Si existe `NAME_FILE` (Docker secrets), se lee el valor del archivo y tiene prioridad.
 pub(crate) fn lookup_env(dotenv: &HashMap<String, String>, name: &str) -> Option<String> {
+    let file_variable = format!("{}_FILE", name);
+    let file_path = env::var(&file_variable)
+        .ok()
+        .or_else(|| dotenv.get(&file_variable).cloned());
+    if let Some(secret) = file_path.as_deref().and_then(read_secret_file) {
+        return Some(secret);
+    }
     env::var(name).ok().or_else(|| dotenv.get(name).cloned())
+}
+
+/// Lee un secreto desde un archivo, como lo monta Docker en `/run/secrets/...`. Un archivo
+/// vacío o ilegible se trata como ausente.
+fn read_secret_file(path: &str) -> Option<String> {
+    let path = path.trim();
+    if path.is_empty() {
+        return None;
+    }
+    let content = fs::read_to_string(path).ok()?;
+    Some(content.trim_end_matches(['\r', '\n']).to_string())
 }
 
 #[derive(Debug)]
@@ -62,12 +101,13 @@ pub(crate) struct ServerConfiguration {
     pub(crate) static_dir: PathBuf,
     pub(crate) files_dir: PathBuf,
     pub(crate) cors_allowed_origin: Option<String>,
+    pub(crate) max_upload_bytes: u64,
 }
 
 impl ServerConfiguration {
     #[cfg(test)]
     pub(crate) fn load_from_environment_variables() -> Self {
-        Self::from_lookup(|name| env::var(name).ok())
+        Self::from_lookup(|name| lookup_env(&HashMap::new(), name))
     }
 
     pub(crate) fn load_from_dotenv(dotenv: &HashMap<String, String>) -> Self {
@@ -91,6 +131,8 @@ impl ServerConfiguration {
         let cors_allowed_origin = optional_value(get("CORS_ALLOWED_ORIGIN"))
             .map(|origin| origin.trim_end_matches('/').to_string());
 
+        let max_upload_bytes = parse_max_upload_bytes(get("MAX_UPLOAD_BYTES"));
+
         ServerConfiguration {
             host,
             port,
@@ -98,6 +140,7 @@ impl ServerConfiguration {
             static_dir: PathBuf::from(static_dir),
             files_dir: PathBuf::from(files_dir),
             cors_allowed_origin,
+            max_upload_bytes,
         }
     }
 
@@ -141,20 +184,29 @@ impl SlicerConfig {
     }
 }
 
+fn parse_max_upload_bytes(value: Option<String>) -> u64 {
+    value
+        .and_then(|text| text.trim().parse::<u64>().ok())
+        .filter(|bytes| (1..=u64::from(u32::MAX)).contains(bytes))
+        .unwrap_or(DEFAULT_MAX_UPLOAD_BYTES)
+}
+
 const DEFAULT_SESSION_HOURS: i64 = 8;
 
-/// Datos del superadmin inicial (solo se usan si todavía no existe) y duración de las sesiones.
+/// Datos del superadmin inicial (solo se usan si todavía no existe), duración de las sesiones
+/// y si la cookie de sesión lleva el atributo `Secure`.
 pub(crate) struct AuthConfig {
     pub(crate) admin_username: String,
     pub(crate) admin_email: String,
     pub(crate) admin_password: Option<String>,
     pub(crate) session_hours: i64,
+    pub(crate) cookie_secure: bool,
 }
 
 impl AuthConfig {
     #[cfg(test)]
     pub(crate) fn load_from_environment_variables() -> Self {
-        Self::from_lookup(|name| env::var(name).ok())
+        Self::from_lookup(|name| lookup_env(&HashMap::new(), name))
     }
 
     pub(crate) fn load_from_dotenv(dotenv: &HashMap<String, String>) -> Self {
@@ -163,15 +215,18 @@ impl AuthConfig {
 
     fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
         let admin_username = get("ADMIN_USERNAME").unwrap_or_else(|| "LMAFIUBA".to_string());
-        let admin_email = get("ADMIN_EMAIL").unwrap_or_else(|| "lma@fi.uba.ar".to_string());
+        let admin_email = get("ADMIN_EMAIL").unwrap_or_else(|| "lab.ma@fi.uba.ar".to_string());
         let admin_password = optional_value(get("ADMIN_PASSWORD"));
         let session_hours = parse_session_hours(get("SESSION_HOURS"));
+        let public_url = optional_value(get("PUBLIC_URL")).unwrap_or_default();
+        let cookie_secure = parse_cookie_secure(get("COOKIE_SECURE"), &public_url);
 
         AuthConfig {
             admin_username,
             admin_email,
             admin_password,
             session_hours,
+            cookie_secure,
         }
     }
 }
@@ -181,6 +236,21 @@ fn parse_session_hours(value: Option<String>) -> i64 {
         .and_then(|text| text.trim().parse::<i64>().ok())
         .filter(|hours| *hours > 0)
         .unwrap_or(DEFAULT_SESSION_HOURS)
+}
+
+/// `COOKIE_SECURE` manda si está definida. Si no, la cookie es `Secure` solo cuando la página
+/// se publica por HTTPS: así en `http://localhost` el navegador la acepta y detrás del proxy
+/// HTTPS no viaja nunca en claro.
+fn parse_cookie_secure(value: Option<String>, public_url: &str) -> bool {
+    match value
+        .as_deref()
+        .map(|text| text.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("true" | "1" | "yes" | "on") => true,
+        Some("false" | "0" | "no" | "off") => false,
+        _ => public_url.to_ascii_lowercase().starts_with("https://"),
+    }
 }
 
 const DEFAULT_SMTP_PORT: u16 = 587;
@@ -212,7 +282,7 @@ pub(crate) struct EmailConfig {
 impl EmailConfig {
     #[cfg(test)]
     pub(crate) fn load_from_environment_variables() -> Self {
-        Self::from_lookup(|name| env::var(name).ok())
+        Self::from_lookup(|name| lookup_env(&HashMap::new(), name))
     }
 
     pub(crate) fn load_from_dotenv(dotenv: &HashMap<String, String>) -> Self {
@@ -294,9 +364,53 @@ mod tests {
     fn test_default_auth_config() {
         let config = AuthConfig::load_from_environment_variables();
         assert_eq!(config.admin_username, "LMAFIUBA");
-        assert_eq!(config.admin_email, "lma@fi.uba.ar");
+        assert_eq!(config.admin_email, "lab.ma@fi.uba.ar");
         assert_eq!(config.admin_password, None);
         assert_eq!(config.session_hours, 8);
+        assert!(!config.cookie_secure);
+    }
+
+    #[test]
+    fn test_cookie_secure_follows_public_url_unless_overridden() {
+        let secure = |pairs: &[(&str, &str)]| {
+            AuthConfig::from_lookup(|name| {
+                pairs
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| value.to_string())
+            })
+            .cookie_secure
+        };
+        assert!(secure(&[("PUBLIC_URL", "https://lma.fi.uba.ar")]));
+        assert!(!secure(&[("PUBLIC_URL", "http://localhost:8080")]));
+        assert!(!secure(&[]));
+        assert!(secure(&[
+            ("PUBLIC_URL", "HTTPS://lma.fi.uba.ar"),
+            ("COOKIE_SECURE", "")
+        ]));
+        assert!(secure(&[
+            ("PUBLIC_URL", "http://localhost:8080"),
+            ("COOKIE_SECURE", "true")
+        ]));
+        assert!(!secure(&[
+            ("PUBLIC_URL", "https://lma.fi.uba.ar"),
+            ("COOKIE_SECURE", "off")
+        ]));
+    }
+
+    #[test]
+    fn test_parse_max_upload_bytes() {
+        assert_eq!(parse_max_upload_bytes(None), DEFAULT_MAX_UPLOAD_BYTES);
+        assert_eq!(
+            parse_max_upload_bytes(Some(" 1048576 ".to_string())),
+            1_048_576
+        );
+        for invalid in ["", "0", "-5", "abc", "4294967296"] {
+            assert_eq!(
+                parse_max_upload_bytes(Some(invalid.to_string())),
+                DEFAULT_MAX_UPLOAD_BYTES
+            );
+        }
     }
 
     #[test]
@@ -353,6 +467,7 @@ mod tests {
             static_dir: PathBuf::from("frontend/dist"),
             files_dir: PathBuf::from("data/files"),
             cors_allowed_origin: None,
+            max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
         };
         assert_eq!(config.get_address(), "127.0.0.1:3000")
     }
@@ -397,6 +512,34 @@ mod tests {
         assert!(config.is_mock());
         config.smtp_host = Some("smtp.fi.uba.ar".to_string());
         assert!(!config.is_mock());
+    }
+
+    #[test]
+    fn test_lookup_env_supports_file_secrets() {
+        let dir = env::temp_dir().join(format!("lma-secret-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let secret_path = dir.join("admin_password");
+        fs::write(&secret_path, "SuperSecretPassword123!\n").unwrap();
+
+        let mut dotenv = HashMap::new();
+        dotenv.insert(
+            "ADMIN_PASSWORD".to_string(),
+            "valor-en-texto-plano".to_string(),
+        );
+        dotenv.insert(
+            "ADMIN_PASSWORD_FILE".to_string(),
+            secret_path.display().to_string(),
+        );
+        let resolved = lookup_env(&dotenv, "ADMIN_PASSWORD");
+
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(resolved.as_deref(), Some("SuperSecretPassword123!"));
+    }
+
+    #[test]
+    fn test_read_secret_file_treats_missing_or_empty_as_absent() {
+        assert_eq!(read_secret_file("   "), None);
+        assert_eq!(read_secret_file("/no/existe/secreto"), None);
     }
 
     #[test]

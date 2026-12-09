@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
+use std::sync::{MutexGuard, PoisonError};
+use std::time::Instant;
 
 use argon2::Argon2;
 use argon2::password_hash::rand_core::OsRng;
@@ -11,6 +13,7 @@ use crate::db::Database;
 use crate::models::user::{NewOperator, OperatorChanges, Role, User, check_password};
 use crate::utils::error::ApplicationError;
 use crate::utils::log_info;
+use crate::utils::rate_limit::AttemptLimiter;
 
 const TOKEN_BYTES: usize = 32;
 
@@ -47,6 +50,13 @@ pub(crate) fn verify_password(password: &str, stored_hash: &str) -> bool {
     }
 }
 
+fn login_limiter(database: &Database) -> MutexGuard<'_, AttemptLimiter> {
+    database
+        .login_limiter
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
 pub(crate) fn login(
     database: &Database,
     login: &str,
@@ -56,15 +66,27 @@ pub(crate) fn login(
     database.delete_expired_sessions()?;
 
     let login = login.trim().to_lowercase();
-    let (user, stored_hash) = database.find_user_for_login(&login)?.ok_or_else(|| {
-        ApplicationError::Unauthorized("usuario inexistente o desabilitado".to_string())
-    })?;
+    let verdict = login_limiter(database).check(&login, Instant::now());
+    if let Err(retry_after) = verdict {
+        return Err(ApplicationError::TooManyRequests(
+            retry_after.as_secs().max(1),
+        ));
+    }
+
+    let Some((user, stored_hash)) = database.find_user_for_login(&login)? else {
+        login_limiter(database).record_failure(&login, Instant::now());
+        return Err(ApplicationError::Unauthorized(
+            "usuario inexistente o desabilitado".to_string(),
+        ));
+    };
 
     if !verify_password(password, &stored_hash) {
+        login_limiter(database).record_failure(&login, Instant::now());
         return Err(ApplicationError::Unauthorized(
             "contraseña incorrecta".to_string(),
         ));
     }
+    login_limiter(database).record_success(&login);
 
     let token = generate_token()?;
     database.create_session(&token, user.id, session_hours)?;
@@ -212,12 +234,13 @@ mod tests {
             admin_email: email.to_string(),
             admin_password: Some(TEST_ADMIN_PASS.to_string()),
             session_hours: 8,
+            cookie_secure: false,
         }
     }
 
     fn database_with_superadmin() -> Database {
         let database = test_database();
-        ensure_superadmin(&database, &auth_config("lma@fi.uba.ar")).unwrap();
+        ensure_superadmin(&database, &auth_config("lab.ma@fi.uba.ar")).unwrap();
         database
     }
 
@@ -249,11 +272,38 @@ mod tests {
     #[test]
     fn test_login_by_username_email_and_uppercase() {
         let database = database_with_superadmin();
-        for login_text in ["lmafiuba", "LMAFIUBA", " lma@fi.uba.ar "] {
+        for login_text in ["lmafiuba", "LMAFIUBA", " lab.ma@fi.uba.ar "] {
             let (token, user) = login(&database, login_text, TEST_ADMIN_PASS, 8).unwrap();
             assert_eq!(user.role, Role::Superadmin);
             assert_eq!(token.len(), TOKEN_BYTES * 2);
         }
+    }
+
+    #[test]
+    fn test_repeated_failures_lock_the_account_even_with_the_right_password() {
+        let database = database_with_superadmin();
+        for _ in 0..5 {
+            assert_eq!(
+                unauthorized_reason(login(&database, "lmafiuba", "otra-clave-distinta", 8)),
+                "contraseña incorrecta"
+            );
+        }
+        match login(&database, "lmafiuba", TEST_ADMIN_PASS, 8) {
+            Err(ApplicationError::TooManyRequests(seconds)) => assert!(seconds > 0),
+            other => panic!("se esperaba TooManyRequests, llegó {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_failed_logins_for_unknown_users_are_limited_too() {
+        let database = database_with_superadmin();
+        for _ in 0..5 {
+            unauthorized_reason(login(&database, "nadie", TEST_ADMIN_PASS, 8));
+        }
+        assert!(matches!(
+            login(&database, "nadie", TEST_ADMIN_PASS, 8),
+            Err(ApplicationError::TooManyRequests(_))
+        ));
     }
 
     #[test]
@@ -336,10 +386,10 @@ mod tests {
     #[test]
     fn test_ensure_superadmin_only_once() {
         let database = database_with_superadmin();
-        ensure_superadmin(&database, &auth_config("lma@fi.uba.ar")).unwrap();
+        ensure_superadmin(&database, &auth_config("lab.ma@fi.uba.ar")).unwrap();
 
         let (user, _) = database.find_user_for_login("lmafiuba").unwrap().unwrap();
-        assert_eq!(user.email, "lma@fi.uba.ar");
+        assert_eq!(user.email, "lab.ma@fi.uba.ar");
         assert_eq!(user.role, Role::Superadmin);
     }
 
@@ -353,15 +403,15 @@ mod tests {
     #[test]
     fn test_ensure_superadmin_requires_valid_password_only_when_missing() {
         let database = test_database();
-        let mut missing_pass = auth_config("lma@fi.uba.ar");
+        let mut missing_pass = auth_config("lab.ma@fi.uba.ar");
         missing_pass.admin_password = None;
         assert!(ensure_superadmin(&database, &missing_pass).is_err());
 
-        let mut short_pass = auth_config("lma@fi.uba.ar");
+        let mut short_pass = auth_config("lab.ma@fi.uba.ar");
         short_pass.admin_password = Some("12345678".to_string());
         assert!(ensure_superadmin(&database, &short_pass).is_err());
 
-        ensure_superadmin(&database, &auth_config("lma@fi.uba.ar")).unwrap();
+        ensure_superadmin(&database, &auth_config("lab.ma@fi.uba.ar")).unwrap();
         // Una vez creado el superadmin, arrancar sin ADMIN_PASSWORD ya no falla.
         ensure_superadmin(&database, &missing_pass).unwrap();
     }
@@ -373,7 +423,13 @@ mod tests {
         let (other_token, _) = login(&database, "lmafiuba", TEST_ADMIN_PASS, 8).unwrap();
 
         assert!(matches!(
-            change_password(&database, &user, &token, "incorrecta", "NuevaClaveSegura12!"),
+            change_password(
+                &database,
+                &user,
+                &token,
+                "incorrecta",
+                "NuevaClaveSegura12!"
+            ),
             Err(ApplicationError::BadRequest(_))
         ));
         assert!(matches!(
@@ -382,7 +438,14 @@ mod tests {
         ));
         assert!(database.find_session_user(&other_token).unwrap().is_some());
 
-        change_password(&database, &user, &token, TEST_ADMIN_PASS, "NuevaClaveSegura12!").unwrap();
+        change_password(
+            &database,
+            &user,
+            &token,
+            TEST_ADMIN_PASS,
+            "NuevaClaveSegura12!",
+        )
+        .unwrap();
         assert!(login(&database, "lmafiuba", TEST_ADMIN_PASS, 8).is_err());
         assert!(login(&database, "lmafiuba", "NuevaClaveSegura12!", 8).is_ok());
 

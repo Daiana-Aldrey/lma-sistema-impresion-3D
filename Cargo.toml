@@ -24,6 +24,9 @@ lettre = { version = "0.11", default-features = false, features = ["smtp-transpo
 # - rand + std: que argon2 genere la sal con el generador aleatorio del sistema operativo
 argon2 = { version = "0.5", default-features = false, features = ["password-hash", "rand", "std"] }
 uuid = { version = "1.29.3", features = ["v4"] }
+# Captura de SIGTERM/SIGINT para cerrar el servidor ordenadamente. Docker Swarm envía SIGTERM
+# al detener una tarea; sin esto el proceso muere con conexiones y transferencias a medias.
+ctrlc = { version = "3", features = ["termination"] }
 
 # Argon2 es lento a propósito; sin optimizar, los tests y el login en desarrollo tardan mucho más.
 [profile.dev.package.argon2]

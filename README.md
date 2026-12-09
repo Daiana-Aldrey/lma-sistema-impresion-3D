@@ -29,7 +29,8 @@ Navegador (Leptos, puerto 3000) ──HTTP──► Backend (Rust, puerto 8080) 
 7. [Configuración](#7-configuración)
 8. [Estructura del proyecto](#8-estructura-del-proyecto)
 9. [Decisiones técnicas](#9-decisiones-técnicas)
-10. [Problemas frecuentes](#10-problemas-frecuentes)
+10. [Estimación de recursos](#10-estimación-de-recursos)
+11. [Problemas frecuentes](#11-problemas-frecuentes)
 
 ---
 
@@ -160,18 +161,23 @@ Al arrancar, el backend crea el archivo de la base (`lma.db`) si no existe y apl
 ```
 
 <details>
-<summary><b>Alternativa: todo con Docker (backend + página)</b></summary>
+<summary><b>Alternativa: todo con Docker (frontend Nginx + backend + MailHog)</b></summary>
 
 ```bash
 docker compose up --build
 ```
 
-La imagen compila también el frontend, y el backend sirve la página: se abre en **http://localhost:8080** y no hace falta la terminal 2. Además, levanta **MailHog** en **http://localhost:8025** para inspeccionar todos los correos enviados desde `lab.ma@fi.uba.ar`. La primera vez tarda bastante (instala Trunk y compila las dos partes); después se reutiliza lo ya compilado.
+Docker Compose combina automáticamente `docker-compose.yml` con `docker-compose.override.yml` y levanta **tres servicios separados**:
+- **`frontend`** (`Dockerfile.frontend`, Nginx sin privilegios en puerto `8080`): sirve los activos estáticos compilados y reenvía `/api/` hacia `app:8080` mediante `frontend/nginx.dev.conf`. Se abre en **http://localhost:8080** y no hace falta la terminal 2.
+- **`app`** (`Dockerfile.backend`, API Rust + PrusaSlicer como usuario no-root `lma`).
+- **`mailhog`** (`mailhog/mailhog:v1.0.1`) en **http://localhost:8025** para inspeccionar todos los correos enviados desde `lab.ma@fi.uba.ar`.
 
-La base y los archivos se guardan en el volumen `lma-storage` de Docker, por lo que los datos se conservan al apagar el contenedor. Están separados de los de `cargo run` (`lma.db` y `data/files/`).
+La primera vez tarda unos minutos al compilar Trunk/WASM y Rust; después se reutiliza la caché por capas. La base y los archivos en desarrollo se guardan en el volumen `lma-dev-data` de Docker, separados de los de `cargo run` (`lma.db` y `data/files/`).
 
 - Apagar: `docker compose down`
 - Apagar y **borrar todos los datos de Docker**: `docker compose down -v`. No borra los de `cargo run`.
+
+En **test/producción (Docker Swarm + Traefik)** se usa únicamente `docker-compose.yml` (sin `override`), que publica `frontend` (`LMA_FRONTEND_IMAGE`) para `/` y `app` (`LMA_IMAGE`) para `/api`, monta el volumen `lma-files` en `/app/data/files` y lee `ADMIN_PASSWORD_FILE` y `SMTP_PASSWORD_FILE` desde Docker secrets (`lma_admin_password` y `lma_smtp_password`).
 
 > Usar `cargo run` **o** Docker, no los dos a la vez: ambos usan el puerto 8080.
 
@@ -188,7 +194,7 @@ La primera compilación tarda unos minutos. Después se abre el navegador en **h
 
 Trunk reenvía al backend todos los pedidos que empiezan con `/api/` (configurado en `frontend/Trunk.toml`), así que **el backend tiene que estar corriendo** para que la página funcione.
 
-> **Por qué la página y la API tienen que estar en el mismo origen.** La sesión del personal viaja en una cookie (`lma_session`) que el navegador solo manda al mismo sitio del que vino la página, y el frontend pide la API con rutas relativas (`/api/v1/...`). En desarrollo lo resuelve el reenvío de Trunk; en producción, el backend sirve la página compilada (`STATIC_DIR`).
+> **Por qué la página y la API tienen que estar en el mismo origen.** La sesión del personal viaja en una cookie (`lma_session`) que el navegador solo manda al mismo sitio del que vino la página, y el frontend pide la API con rutas relativas (`/api/v1/...`). En desarrollo con Trunk lo resuelve `frontend/Trunk.toml`, en Docker desarrollo lo resuelve el proxy de `frontend/nginx.dev.conf`, y en producción detrás de Traefik se enruta `/api` al backend y `/` al frontend en el mismo dominio.
 
 ### Sin Trunk: la página servida por el backend
 
@@ -247,8 +253,8 @@ curl -i -X POST http://localhost:8080/api/v1/print-requests \
   -d "name=Ana" -d "email=malo" -d "description=X" -d "params_unknown=true"
 
 # Listar las solicitudes: hace falta iniciar sesión. La cookie se guarda en cookies.txt.
-# (Reemplazar la contraseña por la configurada en ADMIN_PASSWORD)
-curl -c cookies.txt -d "login=LMAFIUBA&password=***" http://localhost:8080/api/v1/auth/login
+# (Reemplazar <CAMBIAR_PASSWORD_ADMIN> por la contraseña configurada en ADMIN_PASSWORD)
+curl -c cookies.txt -d "login=LMAFIUBA&password=<CAMBIAR_PASSWORD_ADMIN>" http://localhost:8080/api/v1/auth/login
 curl -b cookies.txt http://localhost:8080/api/v1/print-requests
 ```
 
@@ -363,7 +369,9 @@ La página lo hace en estos pasos, y `scripts/subir_solicitud.sh` también:
 
 ### Sesión
 
-`POST /auth/login` responde con el usuario y con el header `Set-Cookie: lma_session=...; HttpOnly; SameSite=Strict`. El navegador guarda la cookie y la manda sola en los pedidos siguientes. `HttpOnly` impide que el JavaScript de la página la lea, y `SameSite=Strict` impide que viaje en pedidos que salen de otro sitio.
+`POST /auth/login` responde con el usuario y con el header `Set-Cookie: lma_session=...; HttpOnly; SameSite=Strict`, más `Secure` cuando el sitio se publica por HTTPS (ver `COOKIE_SECURE`). El navegador guarda la cookie y la manda sola en los pedidos siguientes. `HttpOnly` impide que el JavaScript de la página la lea, y `SameSite=Strict` impide que viaje en pedidos que salen de otro sitio.
+
+Tras 5 intentos fallidos con el mismo usuario en 15 minutos, el login de ese usuario queda bloqueado 15 minutos: responde `429` con `Retry-After`, aunque la contraseña sea la correcta.
 
 ### Errores
 
@@ -376,15 +384,19 @@ Todos los errores responden con el formato `{"error": "mensaje"}`:
 | `403` | La sesión es válida pero el rol no alcanza |
 | `404` | Ruta inexistente |
 | `409` | Conflicto: por ejemplo, un email o usuario repetido |
+| `429` | Demasiados intentos fallidos de inicio de sesión (incluye `Retry-After` en segundos) |
 | `500` | Error interno (el detalle queda en el log del servidor) |
+| `501` | Petición con `Transfer-Encoding` (el servidor solo acepta `Content-Length`) |
 | `503` | Base de datos no disponible (en `/api/v1/health`) |
 
 ## 7. Configuración
 
-El backend se configura con variables de entorno (o mediante un archivo `.env` local basado en `.env.example`). Casi todas tienen valor por defecto para desarrollo, **excepto `ADMIN_PASSWORD`**, que es obligatoria al inicializar una base nueva sin superadministrador y debe cumplir la política de contraseñas (al menos 12 caracteres y sin claves comunes).
+El backend se configura con variables de entorno (o mediante un archivo `.env` local basado en `.env.example`). Cualquier variable también admite su variante `*_FILE` (por ejemplo `ADMIN_PASSWORD_FILE` o `SMTP_PASSWORD_FILE`) para leer secretos montados por Docker Swarm. Casi todas tienen valor por defecto para desarrollo, **excepto `ADMIN_PASSWORD`**, que es obligatoria al inicializar una base nueva sin superadministrador y debe cumplir la política de contraseñas (al menos 12 caracteres y sin claves comunes).
 
 | Variable | Valor por defecto | Descripción |
 |---|---|---|
+| `LMA_IMAGE` / `LMA_FRONTEND_IMAGE` | `registry.fi.uba.ar/lma/proyecto-lma[-frontend]:0.1.0` | Imágenes usadas por `docker-compose.yml` en test/producción (Swarm) |
+| `LMA_DOMAIN` | `lma.fi.uba.ar` | Dominio público usado en las reglas de Traefik |
 | `HOST` | `0.0.0.0` | Dirección en la que escucha el servidor |
 | `PORT` | `8080` | Puerto del servidor |
 | `DATABASE_URL` | `sqlite://lma.db` | Ubicación del archivo de la base |
@@ -394,9 +406,11 @@ El backend se configura con variables de entorno (o mediante un archivo `.env` l
 | `STATIC_DIR` | `frontend/dist` | Carpeta con la página compilada que sirve el backend (en Docker, `/app/static`) |
 | `CORS_ALLOWED_ORIGIN` | — (sin cabecera) | Origen permitido para CORS; vacío en despliegue de mismo origen |
 | `ADMIN_USERNAME` | `LMAFIUBA` | Usuario del superadmin inicial |
-| `ADMIN_EMAIL` | `lma@fi.uba.ar` | Email del superadmin inicial |
+| `ADMIN_EMAIL` | `lab.ma@fi.uba.ar` | Email del superadmin inicial |
 | `ADMIN_PASSWORD` | — (**obligatoria** en base nueva) | Contraseña del superadmin inicial (mínimo 12 caracteres, sin claves triviales) |
 | `SESSION_HOURS` | `8` | Cuántas horas dura una sesión |
+| `COOKIE_SECURE` | `true` si `PUBLIC_URL` es `https://`, si no `false` | Atributo `Secure` de la cookie de sesión. Se puede forzar con `true` o `false` |
+| `MAX_UPLOAD_BYTES` | `52428800` (50 MiB) | Tamaño máximo, en bytes, de cada archivo subido (STL, OBJ o G-code). Se valida al iniciar la subida y al recibir la petición |
 | `SMTP_HOST` | — (deshabilitado; `mailhog` en Docker) | Servidor SMTP (`mailhog` en Compose, `mock` para consola local) |
 | `SMTP_PORT` | `587` (`1025` en Docker) | Puerto del servidor SMTP |
 | `SMTP_TLS` | `starttls` (`none` en Docker) | Modo de cifrado SMTP (`starttls`, `tls` o `none`) |
@@ -419,8 +433,11 @@ Con Docker, el puerto publicado en la máquina se puede cambiar creando un archi
 ├── .env.example             Plantilla de variables de entorno (copiar a .env)
 ├── Cargo.toml               Dependencias del backend
 ├── build.rs                 Recompila el backend cuando cambian las migraciones
-├── Dockerfile               Imagen del backend
-├── docker-compose.yml       Backend + volumen para la base y los archivos
+├── Dockerfile               Imagen del backend (idéntica a `Dockerfile.backend`)
+├── Dockerfile.backend       Imagen de producción del backend (API + PrusaSlicer, no-root)
+├── Dockerfile.frontend      Imagen de producción del frontend (Nginx no-root en `:8080`)
+├── docker-compose.yml       Stack de referencia para Swarm + Traefik (`frontend` y `app`)
+├── docker-compose.override.yml Override local para desarrollo (builds, Nginx proxy `/api/`, MailHog)
 ├── scripts/                 Pruebas contra el servidor: subir una solicitud, carga y cliente lento
 ├── migrations/              Scripts SQL que crean y modifican las tablas
 ├── slicer/                  Perfil base (`config.ini`) y configuraciones rápidas (`presets/*.ini`)
@@ -434,7 +451,8 @@ Con Docker, el puerto publicado en la máquina se puede cambiar creando un archi
 │   │   ├── agenda.rs        Impresoras y turnos
 │   │   └── users.rs         Sesión, operadores y Mi cuenta
 │   ├── db/
-│   │   ├── database.rs      Conexión a SQLite y migraciones
+│   │   ├── types.rs         Alias de tipos de BD y formato UTC para portar a PostgreSQL
+│   │   ├── database.rs      Conexión a SQLite, migraciones y limitador de intentos de login
 │   │   ├── print_requests.rs Solicitudes, archivos y piezas
 │   │   ├── agenda.rs        Impresoras y turnos
 │   │   └── users.rs         Usuarios y sesiones
@@ -443,10 +461,12 @@ Con Docker, el puerto publicado en la máquina se puede cambiar creando un archi
 │   ├── slicer/              Validación de STL y generación del G-code con PrusaSlicer
 │   ├── protocol/            Transferencia de archivos por segmentos
 │   ├── server/              Servidor TCP, HTTP, multipart y archivos estáticos
-│   └── utils/               Errores y logger
+│   └── utils/               Errores, logger y rate limiter de autenticación
 └── frontend/                Frontend (proyecto independiente)
     ├── Cargo.toml
     ├── Trunk.toml           Puerto 3000 y reenvío de /api/ al backend
+    ├── nginx.conf           Configuración Nginx para producción/Swarm (puerto 8080)
+    ├── nginx.dev.conf       Configuración Nginx para Docker desarrollo (proxy `/api/` a `app:8080`)
     ├── index.html
     ├── tailwind.css         Utilidades CSS empaquetadas localmente (sin CDN)
     ├── style.css
@@ -474,13 +494,42 @@ Con Docker, el puerto publicado en la máquina se puede cambiar creando un archi
 
 | Crate | Dónde | Uso |
 |---|---|---|
-| `chrono` | Backend | Fechas del logger |
+| `chrono` | Backend | Fechas del logger y timestamps UTC |
+| `ctrlc` | Backend | Captura de `SIGTERM`/`SIGINT` para cierre ordenado en contenedores |
 | `sqlx` | Backend | Acceso a SQLite y migraciones |
 | `tokio` | Backend | Entorno para ejecutar las consultas de `sqlx` |
 | `leptos` | Frontend | Interfaz web |
 | `web-sys`, `wasm-bindgen`, `wasm-bindgen-futures` | Frontend | Acceso a `fetch` del navegador (dependencias de Leptos) |
 
-## 10. Problemas frecuentes
+## 10. Estimación de recursos
+
+Según el relevamiento realizado con el Laboratorio de Manufactura Aditiva (minuta del 6 de octubre de 2026), el volumen habitual de operación es de **10 a 20 pedidos por mes** (120 a 240 pedidos por año) sobre un parque de **10 impresoras** (9 operativas Kuttercraft PK3 y 1 destinada a investigación).
+
+### Volumen de correos electrónicos y justificación de cola
+
+Cada solicitud emite como máximo **2 correos** si se rechaza (`recibida` y `rechazada`) o **4 correos** en un ciclo completo (`recibida`, `aprobada`, `inicio` y `listo` o `cancelada`), deduplicados por `(print_request_id, kind)`:
+
+| Escenario | Pedidos | Correos generados | Promedio por día hábil |
+|---|---|---|---|
+| **Operación habitual** | 10 a 20 / mes | **40 a 80 / mes** (480 a 960 / año) | ~2 a 4 / día |
+| **Pico académico (3×)** | 30 a 60 / mes | **120 a 240 / mes** | ~6 a 12 / día |
+
+**Evaluación de arquitectura de cola:** con un caudal de ~2 a 12 correos diarios no se justifica incorporar un broker de mensajería externo (como RabbitMQ o Kafka). La **bandeja de salida transaccional en base de datos** (tabla `notifications` + hilo trabajador con reintentos cada 60 s) desacopla los pedidos HTTP del servidor SMTP, evita pérdida de avisos ante fallas transitorias y mantiene la operación simple. *(Al pasar a PostgreSQL con múltiples réplicas, basta usar un trabajador único o bloqueo SQL por fila).*
+
+### Almacenamiento de archivos y persistencia
+
+Suponiendo un promedio de **1 a 3 archivos por pedido** (120 a 720 modelos/año para 120–240 pedidos/año):
+
+| Tipo de archivo | Formato | Tamaño promedio | Máximo permitido | Cantidad anual estimada | Persistencia y retención |
+|---|---|---|---|---|---|
+| Modelos 3D subidos | STL / OBJ | ~1–10 MB | `50 MiB` (`MAX_UPLOAD_BYTES`, hasta 20 por pedido) | 120 a 720 / año | Persistente en volumen dedicado (`/app/data/files`); depurable/archivable tras finalizar o rechazar el pedido |
+| G-code automático | Texto plano (`.gcode`) | ~2–25 MB | Sin tope fijo (limitado por modelo) | 120 a 720 / año | Persistente durante ciclo activo; **regenerable** desde el modelo + preset si se archiva |
+| G-code de operador | Texto plano (`.gcode`) | ~2–25 MB | `50 MiB` (`MAX_UPLOAD_BYTES`) | Fracción menor de pedidos ajustados | Persistente (no regenerable automáticamente); igual retención que el pedido |
+| Reportes / exportaciones | — | No aplica hoy | No aplica | Bajo demanda | Efímeros (generados al vuelo sin persistir en disco) |
+
+- **Capacidad anual estimada:** entre **~0,4 GB y ~25 GB por año** en operación normal; asignar **20 a 50 GB** al volumen persistente `lma-files` (`/app/data/files` en `docker-compose.yml`) cubre 1 a 2 años completos con margen holgado antes de requerir purga o archivado.
+
+## 11. Problemas frecuentes
 
 **`address already in use` al iniciar el backend o Docker**
 Otro programa usa el puerto 8080; por ejemplo, un `cargo run` que quedó abierto. Detenerlo con `Ctrl+C`, o identificarlo con:

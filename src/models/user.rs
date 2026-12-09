@@ -254,7 +254,12 @@ mod tests {
         form.insert("password".to_string(), "a".repeat(MAX_PASSWORD + 1));
         assert!(NewOperator::from_form(&form).is_err());
 
-        for weak in ["123456789012", "password1234", "aaaaaaaaaaaa", "LmaFiuba1234"] {
+        for weak in [
+            "123456789012",
+            "password1234",
+            "aaaaaaaaaaaa",
+            "LmaFiuba1234",
+        ] {
             assert!(check_password(weak).is_err(), "debió rechazar '{weak}'");
         }
         assert!(check_password("MiClaveUnica!2026").is_ok());

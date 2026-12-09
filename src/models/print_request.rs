@@ -559,16 +559,12 @@ mod tests {
         assert_eq!(ok.parameters.quality.as_deref(), Some("vase"));
         assert_eq!(ok.parameters.supports, None);
 
-        let err = NewPrintRequest::from_form(&basic_form(&[
-            ("quality", "vase"),
-            ("supports", "si"),
-        ]));
+        let err =
+            NewPrintRequest::from_form(&basic_form(&[("quality", "vase"), ("supports", "si")]));
         assert!(err.is_err());
 
-        let updated_err = UpdatedParameters::from_form(&form(&[
-            ("quality", "vase"),
-            ("supports", "si"),
-        ]));
+        let updated_err =
+            UpdatedParameters::from_form(&form(&[("quality", "vase"), ("supports", "si")]));
         assert!(updated_err.is_err());
     }
 
