@@ -25,3 +25,6 @@ ejemplos/
 informes/
 examples/
 demo-lma/
+
+*.key
+*.pptx

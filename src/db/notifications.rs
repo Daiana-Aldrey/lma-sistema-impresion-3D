@@ -1,9 +1,8 @@
 //! Registro y lectura de correos pendientes en la tabla `notifications`,
 //! junto con la configuración del modo de remitente.
 
-use super::database::utc_timestamp;
+use crate::db::types::{DbConnection, format_db_timestamp};
 use chrono::Utc;
-use sqlx::PgConnection;
 
 use super::Database;
 use super::database::Transaction;
@@ -30,7 +29,7 @@ type NotificationListRow = (
 
 /// Guarda una notificación si todavía no existía una del mismo tipo para esa solicitud.
 pub(super) async fn insert_notification(
-    connection: &mut PgConnection,
+    connection: &mut DbConnection,
     print_request_id: i64,
     kind: &str,
     sender_email: Option<&str>,
@@ -150,9 +149,10 @@ impl Database {
     }
 
     pub(crate) fn mark_notification_sent(&self, id: i64) -> Result<(), ApplicationError> {
+        let now = format_db_timestamp(Utc::now());
         self.runtime.block_on(
             sqlx::query("UPDATE notifications SET sent_at = $1 WHERE id = $2")
-                .bind(utc_timestamp(Utc::now()))
+                .bind(now)
                 .bind(id)
                 .execute(&self.pool),
         )?;

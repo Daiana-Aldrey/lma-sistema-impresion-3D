@@ -6,11 +6,11 @@ use std::cmp::Ordering;
 use std::io::Cursor;
 use stl_io::IndexedMesh;
 
+use crate::config::max_upload_bytes;
 use crate::models::print_file::ModelFormat;
 use crate::utils::ApplicationError;
 
 const MAX_FILENAME_LENGTH: usize = 255;
-const MAX_STL_BYTES: usize = 50 * 1024 * 1024;
 const HEADER_SIZE: usize = 80;
 const TRIANGLE_COUNT_SIZE: usize = 4;
 const BYTES_PER_TRIANGLE: u64 = 50;
@@ -277,7 +277,8 @@ fn obj_bounds(bytes: &[u8]) -> Result<Bounds, StlError> {
 }
 
 pub(crate) fn check_model(file_name: &str, bytes: &[u8]) -> Result<(), ApplicationError> {
-    validate_stl(file_name, bytes, MAX_STL_BYTES)
+    let limit = usize::try_from(max_upload_bytes()).unwrap_or(usize::MAX);
+    validate_stl(file_name, bytes, limit)
         .map(|_| ())
         .map_err(|error| ApplicationError::BadRequest(error.to_string()))
 }

@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
+use crate::db::types::{DbArguments, DbConnection, DbDriver};
+use sqlx::AssertSqlSafe;
 use sqlx::query::QueryAs;
-use sqlx::postgres::PgArguments;
-use sqlx::{AssertSqlSafe, Postgres, PgConnection};
 
 use std::path::PathBuf;
 
@@ -95,9 +95,9 @@ fn row_to_print_request(row: PrintRequestRow) -> Result<PrintRequest, Applicatio
 /// Liga los campos de una solicitud nueva a los placeholders de `INSERT_COLUMNS`,
 /// en el mismo orden. Se usa en las dos variantes de inserción.
 fn bind_new_request<'q, O>(
-    query: QueryAs<'q, Postgres, O, PgArguments>,
+    query: QueryAs<'q, DbDriver, O, DbArguments>,
     new_request: &'q NewPrintRequest,
-) -> QueryAs<'q, Postgres, O, PgArguments> {
+) -> QueryAs<'q, DbDriver, O, DbArguments> {
     let parameters = &new_request.parameters;
     query
         .bind(&new_request.name)
@@ -159,7 +159,13 @@ const PIECE_COLUMNS: &str = "print_request_id, piece_number, file_number, status
 
 type PieceRow = (i64, i64, i64, String);
 
-type SlicingParametersRow = (Option<f64>, Option<i64>, Option<String>, Option<bool>);
+type SlicingParametersRow = (
+    Option<f64>,
+    Option<i64>,
+    Option<String>,
+    Option<bool>,
+    Option<String>,
+);
 
 fn row_to_piece(
     (_, piece_number, file_number, status): PieceRow,
@@ -269,7 +275,7 @@ impl Database {
     #[cfg(test)]
     async fn insert_test_file(
         &self,
-        connection: &mut PgConnection,
+        connection: &mut DbConnection,
         key: FileKey,
         file_name: &str,
         bytes: &[u8],
@@ -768,25 +774,27 @@ impl Transaction<'_> {
 }
 
 async fn slicing_parameters(
-    connection: &mut PgConnection,
+    connection: &mut DbConnection,
     print_request_id: i64,
 ) -> Result<Option<SlicingParameters>, sqlx::Error> {
     let row: Option<SlicingParametersRow> = sqlx::query_as(
         "SELECT COALESCE(layer_height_updated, layer_height), \
                 COALESCE(infill_percent_updated, infill_percent), \
                 COALESCE(infill_pattern_updated, infill_pattern), \
-                COALESCE(supports_updated, supports) \
+                COALESCE(supports_updated, supports), \
+                COALESCE(quality_updated, quality) \
          FROM print_requests WHERE id = $1",
     )
     .bind(print_request_id)
     .fetch_optional(connection)
     .await?;
     Ok(row.map(
-        |(layer_height, infill_percent, infill_pattern, supports)| SlicingParameters {
+        |(layer_height, infill_percent, infill_pattern, supports, quality)| SlicingParameters {
             layer_height,
             infill_percent,
             infill_pattern,
             supports,
+            quality,
         },
     ))
 }
@@ -1031,6 +1039,21 @@ mod tests {
             (parameters.infill_percent, parameters.supports),
             (Some(40), Some(true))
         );
+
+        // Cambiar la configuración rápida también vuelve a laminar el G-code automático.
+        let change_preset = UpdatedParameters {
+            quality: Some("resistente".to_string()),
+            ..UpdatedParameters::default()
+        };
+        assert_eq!(
+            print_requests_service::save_parameters(&database, request.id, &change_preset).unwrap(),
+            vec![auto]
+        );
+        let parameters = database
+            .get_slicing_parameters(request.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(parameters.quality.as_deref(), Some("resistente"));
     }
 
     #[test]
@@ -1349,7 +1372,7 @@ mod tests {
                     "SELECT column_name::text FROM information_schema.columns \
                      WHERE table_schema = current_schema() AND table_name = 'print_files'",
                 )
-                    .fetch_all(&database.pool),
+                .fetch_all(&database.pool),
             )
             .unwrap();
         let columns: Vec<&str> = columns.iter().map(|(name,)| name.as_str()).collect();

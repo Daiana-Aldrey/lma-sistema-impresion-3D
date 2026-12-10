@@ -1,59 +1,83 @@
 
 services:
+  frontend:
+    image: ${LMA_FRONTEND_IMAGE:-registry.fi.uba.ar/lma/proyecto-lma-frontend:0.1.0}
+    networks:
+      - traefik-public
+    deploy:
+      replicas: 1
+      update_config:
+        parallelism: 1
+        order: stop-first
+        failure_action: rollback
+      restart_policy:
+        condition: on-failure
+        delay: 5s
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=traefik-public
+      - traefik.http.routers.lma-frontend.rule=Host(`${LMA_DOMAIN:-lma.fi.uba.ar}`)
+      - traefik.http.routers.lma-frontend.entrypoints=websecure
+      - traefik.http.routers.lma-frontend.tls=true
+      - traefik.http.services.lma-frontend.loadbalancer.server.port=8080
+
   app:
-    build: .
-    container_name: lma-app
-    depends_on:
-      postgres:
-        condition: service_healthy
-      mailhog:
-        condition: service_started
+    image: ${LMA_IMAGE:-registry.fi.uba.ar/lma/proyecto-lma:0.1.0}
     environment:
-      HOST: 0.0.0.0
-      PORT: 8080
-      DATABASE_URL: ${DATABASE_URL:?Definí DATABASE_URL en .env}
+      HOST: "0.0.0.0"
+      PORT: "8080"
+      TZ: America/Argentina/Buenos_Aires
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      CORS_ALLOWED_ORIGIN: ${CORS_ALLOWED_ORIGIN:-}
+      DATABASE_URL: ${DATABASE_URL:-}
+      FILES_DIR: /app/data/files
       SLICER_PROGRAM: prusa-slicer
       SLICER_PROFILE: /app/slicer/config.ini
       ADMIN_USERNAME: ${ADMIN_USERNAME:-LMAFIUBA}
-      ADMIN_EMAIL: ${ADMIN_EMAIL:-lma@fi.uba.ar}
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-lab.ma@fi.uba.ar}
+      ADMIN_PASSWORD_FILE: /run/secrets/lma_admin_password
       SESSION_HOURS: ${SESSION_HOURS:-8}
-      SMTP_HOST: ${SMTP_HOST:-mailhog}
-      SMTP_PORT: ${SMTP_PORT:-1025}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-52428800}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_USER: ${SMTP_USER:-}
-      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_PASSWORD_FILE: /run/secrets/lma_smtp_password
       SMTP_FROM: ${SMTP_FROM:-lab.ma@fi.uba.ar}
-      SMTP_TLS: ${SMTP_TLS:-none}
-      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
-      TZ: America/Argentina/Buenos_Aires
-    ports:
-      - "${APP_PORT:-8080}:8080"
+      SMTP_TLS: ${SMTP_TLS:-starttls}
+    secrets:
+      - lma_admin_password
+      - lma_smtp_password
     volumes:
-      - lma-storage:/app/data
+      - lma-files:/app/data/files
+    networks:
+      - traefik-public
+    deploy:
+      replicas: 1
+      update_config:
+        parallelism: 1
+        order: stop-first
+        failure_action: rollback
+      restart_policy:
+        condition: on-failure
+        delay: 5s
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=traefik-public
+      - traefik.http.routers.lma-api.rule=Host(`${LMA_DOMAIN:-lma.fi.uba.ar}`) && PathPrefix(`/api`)
+      - traefik.http.routers.lma-api.entrypoints=websecure
+      - traefik.http.routers.lma-api.tls=true
+      - traefik.http.services.lma-api.loadbalancer.server.port=8080
 
-  postgres:
-    image: postgres:17-alpine
-    environment:
-      POSTGRES_DB: ${POSTGRES_DB:-lma}
-      POSTGRES_USER: ${POSTGRES_USER:-lma_admin}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Definí POSTGRES_PASSWORD en .env}
-    volumes:
-      - postgres-data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-      start_period: 10s
-    ports:
-      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+secrets:
+  lma_admin_password:
+    external: true
+  lma_smtp_password:
+    external: true
 
-  mailhog:
-    image: mailhog/mailhog:v1.0.1
-    ports:
-      - "${MAILHOG_SMTP_PORT:-1025}:1025"
-      - "${MAILHOG_UI_PORT:-8025}:8025"
+networks:
+  traefik-public:
+    external: true
 
 volumes:
-  lma-storage:
-  postgres-data:
+  lma-files:

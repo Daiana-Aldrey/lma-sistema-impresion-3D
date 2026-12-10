@@ -3,9 +3,8 @@
 //! están en `service::agenda_operations`, que usa estas operaciones dentro de una
 //! transacción.
 
-use super::database::utc_timestamp;
+use crate::db::types::{DbConnection, format_db_timestamp};
 use chrono::{DateTime, Utc};
-use sqlx::PgConnection;
 
 use super::Database;
 use super::database::Transaction;
@@ -117,9 +116,7 @@ fn row_to_waiting(
 
 /// Las impresoras activas como las usa el scheduler: con su estado (ocupada si está
 /// imprimiendo una pieza) y los turnos que ya tienen tomados.
-async fn load_printers(
-    connection: &mut PgConnection,
-) -> Result<Vec<Printer>, ApplicationError> {
+async fn load_printers(connection: &mut DbConnection) -> Result<Vec<Printer>, ApplicationError> {
     let query = format!(
         "SELECT id, name, status, max_capacity_mm3, {PRINTING_ON_PRINTER} \
          FROM printers WHERE active ORDER BY id"
@@ -277,9 +274,10 @@ impl Transaction<'_> {
     }
 
     pub(crate) fn mark_entry_confirmed(&mut self, id: i64) -> Result<(), ApplicationError> {
+        let now = format_db_timestamp(Utc::now());
         self.runtime.block_on(
             sqlx::query("UPDATE agenda_entries SET confirmed_at = $1 WHERE id = $2")
-                .bind(utc_timestamp(Utc::now()))
+                .bind(now)
                 .bind(id)
                 .execute(&mut *self.connection),
         )?;

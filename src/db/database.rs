@@ -1,27 +1,29 @@
 use std::path::Path;
 use std::str::FromStr;
+use std::sync::Mutex;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-use sqlx::{PgPool, Postgres};
 use tokio::runtime::{EnterGuard, Runtime};
 
 use super::file_store::FileStore;
+use crate::db::types::{DbDriver, DbPool};
 use crate::utils::error::ApplicationError;
-
-/// La hora en UTC con el formato que usa la base: "AAAA-MM-DD HH:MM:SS".
-pub(super) fn utc_timestamp(at: DateTime<Utc>) -> String {
-    at.format("%Y-%m-%d %H:%M:%S").to_string()
-}
+use crate::utils::rate_limit::AttemptLimiter;
 
 const MAX_CONNECTIONS: u32 = 5;
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(3);
+const LOGIN_MAX_FAILURES: u32 = 5;
+const LOGIN_FAILURE_WINDOW: Duration = Duration::from_secs(15 * 60);
+const LOGIN_LOCKOUT: Duration = Duration::from_secs(15 * 60);
 
 pub(crate) struct Database {
     pub(super) runtime: Runtime,
-    pub(super) pool: PgPool,
+    pub(super) pool: DbPool,
     pub(super) files: FileStore,
+    /// Intentos de inicio de sesión fallidos por usuario. Vive con la base porque es el estado
+    /// compartido del proceso, y así cada base de prueba arranca con su propio historial.
+    pub(crate) login_limiter: Mutex<AttemptLimiter>,
 }
 
 impl Database {
@@ -68,6 +70,11 @@ impl Database {
             runtime,
             pool,
             files,
+            login_limiter: Mutex::new(AttemptLimiter::new(
+                LOGIN_MAX_FAILURES,
+                LOGIN_FAILURE_WINDOW,
+                LOGIN_LOCKOUT,
+            )),
         })
     }
 
@@ -97,8 +104,8 @@ impl Database {
 /// todas las operaciones multi-paso. Evita carreras en secuencias que antes quedaban
 /// protegidas por el bloqueo de escritura exclusivo del motor anterior.
 pub(super) async fn begin_write(
-    pool: &PgPool,
-) -> Result<sqlx::Transaction<'static, Postgres>, sqlx::Error> {
+    pool: &DbPool,
+) -> Result<sqlx::Transaction<'static, DbDriver>, sqlx::Error> {
     let mut transaction = pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(1263359557, 1)")
         .execute(&mut *transaction)
@@ -110,7 +117,7 @@ pub(super) async fn begin_write(
 /// (y se deshace lo que no se confirmó) mientras el contexto del runtime sigue activo,
 /// que es lo que sqlx necesita para devolverla al pool.
 pub(crate) struct Transaction<'a> {
-    pub(super) connection: sqlx::Transaction<'static, Postgres>,
+    pub(super) connection: sqlx::Transaction<'static, DbDriver>,
     pub(super) runtime: &'a Runtime,
     pub(super) files: &'a FileStore,
     _context: EnterGuard<'a>,
@@ -134,10 +141,10 @@ pub(crate) mod test_support {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::Database;
-    use sqlx::postgres::PgPoolOptions;
-    use tokio::runtime::Runtime;
     use crate::models::print_request::{NewPrintRequest, PrintParameters, PrintRequest};
     use crate::models::user::{NewOperator, Role, User};
+    use sqlx::postgres::PgPoolOptions;
+    use tokio::runtime::Runtime;
 
     /// Parámetros vacíos marcados como desconocidos, para las solicitudes de prueba.
     pub(crate) fn unknown_parameters() -> PrintParameters {
@@ -161,15 +168,22 @@ pub(crate) mod test_support {
         let schema = format!("lma_test_{}_{}", std::process::id(), number);
         let setup_runtime = Runtime::new().unwrap();
         let admin_pool = setup_runtime
-            .block_on(PgPoolOptions::new().max_connections(1).connect(&database_url))
+            .block_on(
+                PgPoolOptions::new()
+                    .max_connections(1)
+                    .connect(&database_url),
+            )
             .unwrap();
         setup_runtime
-            .block_on(sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}"))).execute(&admin_pool))
+            .block_on(
+                sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+                    .execute(&admin_pool),
+            )
             .unwrap();
         setup_runtime.block_on(admin_pool.close());
 
-        let files_dir = std::env::temp_dir()
-            .join(format!("lma-test-{}-{}-files", std::process::id(), number));
+        let files_dir =
+            std::env::temp_dir().join(format!("lma-test-{}-{}-files", std::process::id(), number));
         let _ = std::fs::remove_dir_all(&files_dir);
         Database::connect_in_test_schema(&database_url, &files_dir, &schema).unwrap()
     }
@@ -211,10 +225,13 @@ mod tests {
         let database = test_database();
         assert!(database.is_healthy());
 
-        let migrations_applied: i64 = database.runtime.block_on(
-            sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations WHERE success")
-                .fetch_one(&database.pool),
-        ).unwrap();
+        let migrations_applied: i64 = database
+            .runtime
+            .block_on(
+                sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations WHERE success")
+                    .fetch_one(&database.pool),
+            )
+            .unwrap();
         assert_eq!(migrations_applied, 16);
 
         let table_exists: bool = database
@@ -232,8 +249,8 @@ mod tests {
 
     #[test]
     fn test_cancel_requests_migration_preserves_existing_rows() {
-        use std::str::FromStr;
         use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+        use std::str::FromStr;
         use tokio::runtime::Runtime;
 
         let database_url = std::env::var("TEST_DATABASE_URL")
@@ -241,12 +258,17 @@ mod tests {
         let schema = format!("lma_migration_test_{}_{}", std::process::id(), 1);
         let runtime = Runtime::new().unwrap();
         let admin_pool = runtime
-            .block_on(PgPoolOptions::new().max_connections(1).connect(&database_url))
+            .block_on(
+                PgPoolOptions::new()
+                    .max_connections(1)
+                    .connect(&database_url),
+            )
             .unwrap();
         runtime
             .block_on(
-    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}"))).execute(&admin_pool),
-)
+                sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+                    .execute(&admin_pool),
+            )
             .unwrap();
         runtime.block_on(admin_pool.close());
 
@@ -254,7 +276,11 @@ mod tests {
             .unwrap()
             .options([("search_path", schema.as_str())]);
         let pool = runtime
-            .block_on(PgPoolOptions::new().max_connections(1).connect_with(options))
+            .block_on(
+                PgPoolOptions::new()
+                    .max_connections(1)
+                    .connect_with(options),
+            )
             .unwrap();
         let migrator = sqlx::migrate!("./migrations");
 

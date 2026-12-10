@@ -1,6 +1,6 @@
 use std::sync::mpsc::Sender;
 
-use crate::constants::model_constants::MAX_GCODE_BYTES;
+use crate::config::max_upload_bytes;
 use crate::db::Database;
 use crate::models::print_file::{FileKey, StlFile};
 use crate::models::print_request::{
@@ -322,7 +322,11 @@ pub(super) fn upload_gcode(
 }
 
 fn validate_gcode(file_name: &str, bytes: Vec<u8>) -> Result<String, ApplicationError> {
-    validate_gcode_with_limit(file_name, bytes, MAX_GCODE_BYTES)
+    validate_gcode_with_limit(
+        file_name,
+        bytes,
+        usize::try_from(max_upload_bytes()).unwrap_or(usize::MAX),
+    )
 }
 
 fn validate_gcode_with_limit(

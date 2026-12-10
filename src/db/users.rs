@@ -1,5 +1,6 @@
 use super::Database;
-use super::database::{begin_write, utc_timestamp};
+use super::database::begin_write;
+use crate::db::types::format_db_timestamp;
 use crate::models::user::{NewOperator, OperatorChanges, Role, User};
 use crate::utils::error::ApplicationError;
 use chrono::{Duration, Utc};
@@ -270,17 +271,19 @@ impl Database {
         user_id: i64,
         hours: i64,
     ) -> Result<(), ApplicationError> {
+        let expires_at = format_db_timestamp(Utc::now() + Duration::hours(hours));
         self.runtime.block_on(
             sqlx::query("INSERT INTO sessions (token, user_id, expires_at) VALUES ($1, $2, $3)")
                 .bind(token)
                 .bind(user_id)
-                .bind(utc_timestamp(Utc::now() + Duration::hours(hours)))
+                .bind(expires_at)
                 .execute(&self.pool),
         )?;
         Ok(())
     }
 
     pub(crate) fn find_session_user(&self, token: &str) -> Result<Option<User>, ApplicationError> {
+        let now = format_db_timestamp(Utc::now());
         let row: Option<UserRow> = self.runtime.block_on(
             sqlx::query_as(
                 "SELECT id, username, email, first_name, last_name, role, active, created_at \
@@ -288,7 +291,7 @@ impl Database {
                      SELECT user_id FROM sessions WHERE token = $1 AND expires_at > $2)",
             )
             .bind(token)
-            .bind(utc_timestamp(Utc::now()))
+            .bind(now)
             .fetch_optional(&self.pool),
         )?;
         row.map(row_to_user).transpose()
@@ -304,9 +307,10 @@ impl Database {
     }
 
     pub(crate) fn delete_expired_sessions(&self) -> Result<(), ApplicationError> {
+        let now = format_db_timestamp(Utc::now());
         self.runtime.block_on(
             sqlx::query("DELETE FROM sessions WHERE expires_at <= $1")
-                .bind(utc_timestamp(Utc::now()))
+                .bind(now)
                 .execute(&self.pool),
         )?;
         Ok(())
@@ -317,6 +321,7 @@ impl Database {
 mod tests {
     use super::*;
     use crate::db::test_support::{create_test_user, test_database};
+    use chrono::TimeZone;
 
     fn session_count(database: &Database) -> i64 {
         let (count,): (i64,) = database
@@ -634,5 +639,61 @@ mod tests {
         database.delete_expired_sessions().unwrap();
         assert_eq!(session_count(&database), 1);
         assert!(database.find_session_user("vigente").unwrap().is_some());
+    }
+
+    #[test]
+    fn test_format_db_timestamp_uses_sqlite_compatible_format() {
+        // El formato debe ser "YYYY-MM-DD HH:MM:SS" (con espacio, sin T ni Z),
+        // igual que datetime('now') de SQLite, para que las comparaciones
+        // lexicográficas (expires_at <= ?, expires_at > ?) funcionen correctamente.
+        let dt = Utc
+            .with_ymd_and_hms(2026, 12, 7, 14, 30, 45)
+            .single()
+            .unwrap();
+        let formatted = format_db_timestamp(dt);
+        assert_eq!(formatted, "2026-12-07 14:30:45");
+        assert!(!formatted.contains('T'));
+        assert!(!formatted.contains('Z'));
+        assert!(formatted.contains(' '));
+    }
+
+    #[test]
+    fn test_session_expires_at_is_stored_in_sqlite_compatible_format() {
+        let database = test_database();
+        let operator = create_test_user(&database, Role::Operador, "jperez");
+        database.create_session("token-1", operator.id, 8).unwrap();
+
+        let (expires_at,): (String,) = database
+            .runtime
+            .block_on(
+                sqlx::query_as("SELECT expires_at FROM sessions WHERE token = ?")
+                    .bind("token-1")
+                    .fetch_one(&database.pool),
+            )
+            .unwrap();
+
+        // Debe tener el formato con espacio (no T ni Z) para comparar con <= / >
+        assert!(expires_at.contains(' '));
+        assert!(!expires_at.contains('T'));
+        assert!(!expires_at.contains('Z'));
+        // Debe ser aproximadamente ahora + 8 horas
+        let now = Utc::now();
+        let expected_min = now + Duration::hours(7);
+        let expected_max = now + Duration::hours(9);
+        let parsed = chrono::NaiveDateTime::parse_from_str(&expires_at, "%Y-%m-%d %H:%M:%S")
+            .unwrap()
+            .and_utc();
+        assert!(
+            parsed >= expected_min,
+            "esperado >= {}, got {}",
+            expected_min,
+            parsed
+        );
+        assert!(
+            parsed <= expected_max,
+            "esperado <= {}, got {}",
+            expected_max,
+            parsed
+        );
     }
 }

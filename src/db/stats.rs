@@ -65,7 +65,7 @@ fn agenda_time(text: &str) -> Result<DateTime<Utc>, ApplicationError> {
     parse_agenda_date_time(text).ok_or_else(|| invalid_date(text))
 }
 
-/// La base guarda `created_at` en UTC (`datetime('now')`) y la agenda en la hora del
+/// La base guarda `created_at` en UTC ("YYYY-MM-DD HH:MM:SS") y la agenda en la hora del
 /// laboratorio: se pasa de una a la otra para poder compararlas.
 fn utc_to_lab_time(text: &str) -> Result<DateTime<Utc>, ApplicationError> {
     let naive =
