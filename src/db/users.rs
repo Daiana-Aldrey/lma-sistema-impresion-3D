@@ -530,13 +530,24 @@ mod tests {
         assert!(database.find_session_user("de-otro").unwrap().is_some());
     }
 
+    /// En PostgreSQL un trigger llama a una función, así que primero se crea la función que falla.
     fn make_session_deletes_fail(database: &Database) {
         database
             .runtime
             .block_on(
                 sqlx::query(
-                    "CREATE TRIGGER fail_session_deletes BEFORE DELETE ON sessions \
-                     BEGIN SELECT RAISE(ABORT, 'falla de prueba'); END",
+                    "CREATE FUNCTION fail_for_test() RETURNS trigger LANGUAGE plpgsql \
+                     AS $$ BEGIN RAISE EXCEPTION 'falla de prueba'; END $$",
+                )
+                .execute(&database.pool),
+            )
+            .unwrap();
+        database
+            .runtime
+            .block_on(
+                sqlx::query(
+                    "CREATE TRIGGER fail_session_deletes BEFORE DELETE ON sessions FOR EACH ROW \
+                     EXECUTE FUNCTION fail_for_test()",
                 )
                 .execute(&database.pool),
             )

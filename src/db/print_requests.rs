@@ -1037,12 +1037,23 @@ mod tests {
     fn test_create_print_request_with_files_is_all_or_nothing() {
         let database = test_database();
         // Falla al guardar la segunda pieza: no tiene que quedar ni la solicitud ni los archivos.
+        // En PostgreSQL un trigger llama a una función, así que primero se crea la función que falla.
         database
             .runtime
             .block_on(
                 sqlx::query(
-                    "CREATE TRIGGER fail_pieces BEFORE INSERT ON pieces WHEN NEW.piece_number = 2 \
-                     BEGIN SELECT RAISE(ABORT, 'falla de prueba'); END",
+                    "CREATE FUNCTION fail_for_test() RETURNS trigger LANGUAGE plpgsql \
+                     AS $$ BEGIN RAISE EXCEPTION 'falla de prueba'; END $$",
+                )
+                .execute(&database.pool),
+            )
+            .unwrap();
+        database
+            .runtime
+            .block_on(
+                sqlx::query(
+                    "CREATE TRIGGER fail_pieces BEFORE INSERT ON pieces FOR EACH ROW \
+                     WHEN (NEW.piece_number = 2) EXECUTE FUNCTION fail_for_test()",
                 )
                 .execute(&database.pool),
             )
@@ -1334,7 +1345,10 @@ mod tests {
         let columns: Vec<(String,)> = database
             .runtime
             .block_on(
-                sqlx::query_as("SELECT name FROM pragma_table_info('print_files')")
+                sqlx::query_as(
+                    "SELECT column_name::text FROM information_schema.columns \
+                     WHERE table_schema = current_schema() AND table_name = 'print_files'",
+                )
                     .fetch_all(&database.pool),
             )
             .unwrap();
