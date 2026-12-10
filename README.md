@@ -10,10 +10,10 @@ A continuacion se detallan los pasos para compilar y ejecutar el programa.
 
 Sistema para el **Laboratorio de Manufactura Aditiva (LMA)** de la FIUBA, desarrollado por el equipo **Rust Enjoyers** para Taller de Programación I.
 
-Esta versión es el **esqueleto funcional** del sistema: permite crear y listar solicitudes de impresión desde el navegador, conectando las tres capas de la aplicación.
+Permite enviar solicitudes de impresión con sus modelos 3D, generar el G-code con PrusaSlicer, organizar los turnos en la agenda de impresoras, enviar correos y consultar estadísticas.
 
 ```
-Navegador (Leptos, puerto 3000) ──HTTP──► Backend (Rust, puerto 8080) ──► SQLite (lma.db)
+Navegador (Leptos, puerto 3000) ──HTTP──► Backend (Rust, puerto 8080) ──► PostgreSQL (puerto 5432)
 ```
 
 ---
@@ -43,8 +43,7 @@ Probado en **Ubuntu 24.04**.
 | Target `wasm32-unknown-unknown` | Compilar el frontend para el navegador | Sí |
 | Trunk | Compilar y servir el frontend | Sí |
 | PrusaSlicer | Generar el G-code a partir de los archivos STL | Sí, si el backend se ejecuta con `cargo run` (la imagen de Docker ya lo incluye) |
-| Docker y Docker Compose | Ejecutar el backend en un contenedor | No (alternativa a `cargo run`) |
-| `sqlite3` | Consultar la base de datos a mano | No |
+| Docker y Docker Compose | Ejecutar PostgreSQL y MailHog (y, si se quiere, también el backend) | Sí |
 
 ## 2. Instalación
 
@@ -104,9 +103,9 @@ prusa-slicer --export-gcode --load slicer/config.ini --output /tmp/prueba.gcode 
 >
 > Con Docker no hace falta instalarlo: la imagen ya lo trae.
 
-### Docker (opcional)
+### Docker
 
-Solo hace falta para ejecutar el backend dentro de un contenedor.
+Hace falta para ejecutar la base de datos PostgreSQL y MailHog, y opcionalmente el backend.
 
 ```bash
 curl -fsSL https://get.docker.com | sh
@@ -122,17 +121,17 @@ docker compose version
 
 > Si Docker se instaló desde los repositorios de Ubuntu y `docker compose version` dice que el comando no existe, instalar el plugin con `sudo apt install docker-compose-v2`.
 
-### SQLite (opcional)
+### PostgreSQL
 
-Para consultar la base de datos desde la terminal:
+No hace falta instalarlo: corre en el contenedor `postgres` de Docker Compose. Para consultar la base desde la terminal se usa el `psql` que trae ese contenedor:
 
 ```bash
-sudo apt install sqlite3
+docker compose exec postgres psql -U lma_admin -d lma
 ```
 
 ## 3. Ejecutar el sistema
 
-Se necesitan **dos terminales**: una para el backend y otra para el frontend.
+Se necesitan **dos terminales**: una para el backend y otra para el frontend. Antes, hay que levantar la base de datos.
 
 ### Preparar variables de entorno
 
@@ -142,17 +141,27 @@ Antes de iniciar por primera vez sobre una base vacía, copiar la plantilla de e
 cp .env.example .env
 ```
 
-Revisar `ADMIN_PASSWORD` (obligatoria si todavía no existe el superadministrador en la base; debe tener al menos **12 caracteres** y no ser una clave común). En desarrollo local con Docker Compose se levanta automáticamente **MailHog** (`http://localhost:8025`) para capturar y consultar todos los correos sin enviarlos a destinatarios reales; al correr con `cargo run` sin Docker se puede usar `SMTP_HOST=mock` para verlos en consola.
+Completar `POSTGRES_PASSWORD` y poner esa misma contraseña en `DATABASE_URL`: las dos describen la misma base y **tienen que coincidir**. Revisar también `ADMIN_PASSWORD` (obligatoria si todavía no existe el superadministrador en la base; debe tener al menos **12 caracteres** y no ser una clave común). En desarrollo local con Docker Compose se levanta automáticamente **MailHog** (`http://localhost:8025`) para capturar y consultar todos los correos sin enviarlos a destinatarios reales; al correr con `cargo run` sin Docker se puede usar `SMTP_HOST=mock` para verlos en consola.
+
+### Base de datos y MailHog
+
+```bash
+docker compose up -d postgres mailhog
+```
+
+> PostgreSQL crea el usuario y la contraseña **solo la primera vez**, cuando el volumen `postgres-data` está vacío. Si después se cambia `POSTGRES_PASSWORD`, la base sigue con la contraseña vieja y el backend falla con `password authentication failed`. En desarrollo se soluciona con `docker compose down -v` (borra los datos).
 
 ### Terminal 1: backend
 
-Desde la raíz del proyecto:
+Desde la raíz del proyecto. En `.env`, el host de `DATABASE_URL` es `postgres`, el nombre del contenedor, que solo existe dentro de Docker. Desde la máquina hay que usar `localhost`; las variables definidas en la terminal tienen prioridad sobre `.env`:
 
 ```bash
+export DATABASE_URL=postgres://lma_admin:<POSTGRES_PASSWORD>@localhost:5432/lma
+export SMTP_HOST=127.0.0.1 SMTP_PORT=1025 SMTP_TLS=none   # correos a MailHog
 cargo run
 ```
 
-Al arrancar, el backend crea el archivo de la base (`lma.db`) si no existe y aplica las migraciones. Cuando está listo, muestra:
+Al arrancar, el backend se conecta a PostgreSQL y aplica las migraciones que falten. Cuando está listo, muestra:
 
 ```
 [INFO] Connected to the database and migrations applied
@@ -168,12 +177,12 @@ docker compose up --build
 
 La imagen compila también el frontend, y el backend sirve la página: se abre en **http://localhost:8080** y no hace falta la terminal 2. Además, levanta **MailHog** en **http://localhost:8025** para inspeccionar todos los correos enviados desde `lab.ma@fi.uba.ar`. La primera vez tarda bastante (instala Trunk y compila las dos partes); después se reutiliza lo ya compilado.
 
-La base y los archivos se guardan en el volumen `lma-storage` de Docker, por lo que los datos se conservan al apagar el contenedor. Están separados de los de `cargo run` (`lma.db` y `data/files/`).
+La base se guarda en el volumen `postgres-data` y los archivos en `lma-storage`, por lo que los datos se conservan al apagar los contenedores. `cargo run` usa la misma base, pero guarda los archivos en `data/files/` de la máquina.
 
 - Apagar: `docker compose down`
-- Apagar y **borrar todos los datos de Docker**: `docker compose down -v`. No borra los de `cargo run`.
+- Apagar y **borrar todos los datos de Docker** (base y archivos del contenedor): `docker compose down -v`. No borra `data/files/`.
 
-> Usar `cargo run` **o** Docker, no los dos a la vez: ambos usan el puerto 8080.
+> Usar `cargo run` **o** el contenedor `app`, no los dos a la vez: ambos usan el puerto 8080. Para frenar solo el contenedor: `docker compose stop app`.
 
 </details>
 
@@ -212,21 +221,22 @@ cargo run
 ### Verificar que los datos están en la base
 
 ```bash
-sqlite3 -header -column lma.db "SELECT * FROM print_requests;"
+docker compose exec postgres psql -U lma_admin -d lma -c "SELECT * FROM print_requests;"
 ```
 
 ### Usar una base temporal para las pruebas (opcional)
 
-`subir_solicitud.sh` y `carga_concurrente.sh` guardan solicitudes en la base. Para no mezclarlas con los datos de `lma.db`, apagar el backend (Ctrl + C) y volver a levantarlo desde la raíz con una base y una carpeta de archivos temporales:
+`subir_solicitud.sh` y `carga_concurrente.sh` guardan solicitudes en la base. Para no mezclarlas con los datos de desarrollo, apagar el backend (Ctrl + C), crear otra base en el mismo contenedor y volver a levantarlo desde la raíz apuntando a ella, con una carpeta de archivos temporal:
 
 ```bash
-mkdir -p /tmp/lma-demo/files
-DATABASE_URL=sqlite:///tmp/lma-demo/lma.db FILES_DIR=/tmp/lma-demo/files cargo run
+docker compose exec postgres createdb -U lma_admin lma_demo
+DATABASE_URL=postgres://lma_admin:<POSTGRES_PASSWORD>@localhost:5432/lma_demo \
+  FILES_DIR=/tmp/lma-demo/files cargo run
 ```
 
 Con el backend corriendo, ejecutar los comandos y scripts de las secciones siguientes en otra terminal, también desde la raíz.
 
-Para borrar los datos de prueba, apagar el backend y ejecutar `rm -rf /tmp/lma-demo`.
+Para borrar los datos de prueba, apagar el backend y ejecutar `docker compose exec postgres dropdb -U lma_admin lma_demo` y `rm -rf /tmp/lma-demo`.
 
 ### Verificar el backend con `curl`
 
@@ -248,7 +258,7 @@ curl -i -X POST http://localhost:8080/api/v1/print-requests \
 
 # Listar las solicitudes: hace falta iniciar sesión. La cookie se guarda en cookies.txt.
 # (Reemplazar la contraseña por la configurada en ADMIN_PASSWORD)
-curl -c cookies.txt -d "login=LMAFIUBA&password=***" http://localhost:8080/api/v1/auth/login
+curl -c cookies.txt -d "login=LMAFIUBA" --data-urlencode "password=<ADMIN_PASSWORD>" http://localhost:8080/api/v1/auth/login
 curl -b cookies.txt http://localhost:8080/api/v1/print-requests
 ```
 
@@ -286,7 +296,13 @@ curl http://localhost:8080/api/v1/health
 
 ## 5. Tests automatizados
 
+Los tests del backend que usan la base necesitan un PostgreSQL **exclusivo para tests**, indicado en `TEST_DATABASE_URL`. Cada test crea su propio esquema dentro de esa base; esos esquemas no se borran solos (para limpiar, borrar la base y crearla de nuevo).
+
 ```bash
+# Una sola vez: crear la base de tests en el contenedor
+docker compose exec postgres createdb -U lma_admin lma_test
+export TEST_DATABASE_URL=postgres://lma_admin:<POSTGRES_PASSWORD>@localhost:5432/lma_test
+
 # Backend (desde la raíz)
 cargo test
 
@@ -381,13 +397,16 @@ Todos los errores responden con el formato `{"error": "mensaje"}`:
 
 ## 7. Configuración
 
-El backend se configura con variables de entorno (o mediante un archivo `.env` local basado en `.env.example`). Casi todas tienen valor por defecto para desarrollo, **excepto `ADMIN_PASSWORD`**, que es obligatoria al inicializar una base nueva sin superadministrador y debe cumplir la política de contraseñas (al menos 12 caracteres y sin claves comunes).
+El backend se configura con variables de entorno (o mediante un archivo `.env` local basado en `.env.example`). Casi todas tienen valor por defecto para desarrollo, **excepto `DATABASE_URL`**, que siempre es obligatoria, y **`ADMIN_PASSWORD`**, que es obligatoria al inicializar una base nueva sin superadministrador y debe cumplir la política de contraseñas (al menos 12 caracteres y sin claves comunes).
 
 | Variable | Valor por defecto | Descripción |
 |---|---|---|
 | `HOST` | `0.0.0.0` | Dirección en la que escucha el servidor |
 | `PORT` | `8080` | Puerto del servidor |
-| `DATABASE_URL` | `sqlite://lma.db` | Ubicación del archivo de la base |
+| `DATABASE_URL` | — (**obligatoria**) | Conexión a PostgreSQL: `postgres://usuario:clave@host:puerto/base`. En Docker el host es `postgres`; con `cargo run`, `localhost` |
+| `TEST_DATABASE_URL` | — | Base exclusiva para `cargo test` |
+| `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` | `lma` / `lma_admin` / — (**obligatoria**) | Base, usuario y contraseña que crea el contenedor `postgres` (solo con el volumen vacío) |
+| `POSTGRES_PORT` | `5432` | Puerto de PostgreSQL publicado en `127.0.0.1` |
 | `FILES_DIR` | `data/files` | Carpeta donde se guardan modelos 3D y G-code |
 | `SLICER_PROGRAM` | `prusa-slicer` | Programa que se ejecuta para generar el G-code |
 | `SLICER_PROFILE` | `slicer/config.ini` | Perfil de impresión que se le pasa al slicer |
@@ -420,7 +439,7 @@ Con Docker, el puerto publicado en la máquina se puede cambiar creando un archi
 ├── Cargo.toml               Dependencias del backend
 ├── build.rs                 Recompila el backend cuando cambian las migraciones
 ├── Dockerfile               Imagen del backend
-├── docker-compose.yml       Backend + volumen para la base y los archivos
+├── docker-compose.yml       Backend, PostgreSQL y MailHog, con volúmenes para la base y los archivos
 ├── scripts/                 Pruebas contra el servidor: subir una solicitud, carga y cliente lento
 ├── migrations/              Scripts SQL que crean y modifican las tablas
 ├── src/                     Backend
@@ -433,7 +452,7 @@ Con Docker, el puerto publicado en la máquina se puede cambiar creando un archi
 │   │   ├── agenda.rs        Impresoras y turnos
 │   │   └── users.rs         Sesión, operadores y Mi cuenta
 │   ├── db/
-│   │   ├── database.rs      Conexión a SQLite y migraciones
+│   │   ├── database.rs      Conexión a PostgreSQL, migraciones y transacciones
 │   │   ├── print_requests.rs Solicitudes, archivos y piezas
 │   │   ├── agenda.rs        Impresoras y turnos
 │   │   └── users.rs         Usuarios y sesiones
@@ -463,7 +482,7 @@ Con Docker, el puerto publicado en la máquina se puede cambiar creando un archi
 ## 9. Decisiones técnicas
 
 - **Servidor HTTP propio:** implementado con `std::net`, sin frameworks, según los lineamientos de la cátedra. Un hilo acepta las conexiones y **4 workers** (`std::thread`) las atienden desde una cola compartida. Los sockets son no bloqueantes, así que un worker no se queda esperando los datos de un cliente lento. Hay un límite de tamaño por pedido, y una conexión que pasa 45 s sin mandar nada se cierra.
-- **Base de datos SQLite:** se guarda en un único archivo, sin servidor aparte. Usa el modo **WAL**, que permite lecturas concurrentes mientras se escribe; las escrituras se ejecutan de a una, lo que resulta suficiente para el volumen del laboratorio.
+- **Base de datos PostgreSQL:** reemplazó a SQLite por requisito de la infraestructura de FIUBA. Corre como un servicio aparte y el backend se conecta con `DATABASE_URL`, así el mismo binario sirve en desarrollo, test y producción. Las migraciones se aplican al arrancar. Para conservar el comportamiento que tenía SQLite, las transacciones de escritura se ejecutan de a una con un bloqueo asesor (`pg_advisory_xact_lock`); las lecturas siguen siendo concurrentes.
 - **`sqlx` y `tokio`:** `sqlx` es asíncrono, por lo que el backend usa un entorno de `tokio` **únicamente para ejecutar las consultas a la base**. El servidor y los hilos son propios.
 - **Sin `serde`:** la lectura de formularios, la generación de JSON (backend) y la lectura de JSON (frontend) están implementadas con la biblioteca estándar.
 - **Formato de los datos:** el frontend envía los datos como formulario web (`clave=valor&...`) y el backend responde en JSON.
@@ -474,7 +493,7 @@ Con Docker, el puerto publicado en la máquina se puede cambiar creando un archi
 | Crate | Dónde | Uso |
 |---|---|---|
 | `chrono` | Backend | Fechas del logger |
-| `sqlx` | Backend | Acceso a SQLite y migraciones |
+| `sqlx` | Backend | Acceso a PostgreSQL y migraciones |
 | `tokio` | Backend | Entorno para ejecutar las consultas de `sqlx` |
 | `leptos` | Frontend | Interfaz web |
 | `web-sys`, `wasm-bindgen`, `wasm-bindgen-futures` | Frontend | Acceso a `fetch` del navegador (dependencias de Leptos) |
@@ -494,12 +513,26 @@ PrusaSlicer no está instalado o no está en el `PATH`. Instalarlo con `sudo apt
 **La página muestra "no se pudo conectar con el servidor"**
 El backend no está corriendo. Iniciarlo con `cargo run` en la raíz del proyecto.
 
-**Los tests fallan con `no such table`, o el backend no arranca después de cambiar una migración**
-Una base creada con una versión anterior de las migraciones no es compatible. Borrarla y volver a intentar:
+**El backend no arranca: `password authentication failed`**
+`DATABASE_URL` no coincide con `POSTGRES_PASSWORD`, o se cambió la contraseña después de crear el volumen. En desarrollo: `docker compose down -v` y volver a levantar.
+
+**`cargo run` no encuentra la base (`failed to lookup address information`)**
+`DATABASE_URL` tiene el host `postgres`, que solo existe dentro de Docker. Con `cargo run`, usar `localhost`.
+
+**`address already in use` en el puerto 5432**
+Hay un PostgreSQL instalado en la máquina. Cambiar `POSTGRES_PORT` en `.env` (por ejemplo, `5433`) y usar ese puerto en `DATABASE_URL`.
+
+**Una página muestra "error interno del servidor"**
+El detalle está en el log del backend (la terminal de `cargo run` o `docker compose logs -f app`). Las líneas `response failed ... 500` que muestra `trunk serve` solo indican que el backend respondió con error.
+
+**Los tests fallan con `TEST_DATABASE_URL debe apuntar a una base PostgreSQL...`**
+Falta exportar `TEST_DATABASE_URL` (ver [Tests automatizados](#5-tests-automatizados)).
+
+**El backend no arranca después de cambiar una migración**
+`sqlx` detecta que una migración ya aplicada fue modificada. Volver a dejarla como estaba, o en desarrollo borrar la base y volver a intentar:
 
 ```bash
-rm -f lma.db*
-docker compose down -v   # si se usó Docker
+docker compose down -v
 ```
 
 > Las migraciones que ya están en `main` **no se modifican**: para cambiar la estructura de la base, se agrega una migración nueva (`0002_...sql`, `0003_...sql`).
