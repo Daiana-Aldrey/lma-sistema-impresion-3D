@@ -50,7 +50,7 @@ const RUNS_SQL: &str = "SELECT e.id, e.print_request_id, e.piece_number, e.print
 
 const BUSY_SQL: &str = "SELECT e.printer_id, COALESCE(e.started_at, e.start_at), \
         CASE WHEN e.result IS NULL THEN NULL ELSE COALESCE(e.finished_at, e.end_at) END, \
-        e.result IS 'fallida' \
+        e.result IS NOT DISTINCT FROM 'fallida' \
      FROM agenda_entries e \
      JOIN pieces p ON p.print_request_id = e.print_request_id AND p.piece_number = e.piece_number \
      WHERE (e.result IN ('finalizada', 'fallida') OR (e.result IS NULL AND p.status = 'en_ejecucion')) \
