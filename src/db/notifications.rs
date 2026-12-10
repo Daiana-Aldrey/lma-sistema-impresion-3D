@@ -39,7 +39,7 @@ pub(super) async fn insert_notification(
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO notifications (print_request_id, kind, sender_email, email, subject, body) \
-         VALUES (?, ?, ?, ?, ?, ?) \
+         VALUES ($1, $2, $3, $4, $5, $6) \
          ON CONFLICT (print_request_id, kind) DO NOTHING",
     )
     .bind(print_request_id)
@@ -64,7 +64,7 @@ impl Transaction<'_> {
 
     pub(crate) fn user_email(&mut self, user_id: i64) -> Result<Option<String>, ApplicationError> {
         let row: Option<(String,)> = self.runtime.block_on(
-            sqlx::query_as("SELECT email FROM users WHERE id = ?")
+            sqlx::query_as("SELECT email FROM users WHERE id = $1")
                 .bind(user_id)
                 .fetch_optional(&mut *self.connection),
         )?;
@@ -112,7 +112,7 @@ impl Database {
         mode: EmailSenderMode,
     ) -> Result<(), ApplicationError> {
         self.runtime.block_on(
-            sqlx::query("UPDATE email_settings SET sender_mode = ? WHERE id = 1")
+            sqlx::query("UPDATE email_settings SET sender_mode = $1 WHERE id = 1")
                 .bind(mode.as_str())
                 .execute(&self.pool),
         )?;
@@ -151,7 +151,7 @@ impl Database {
     pub(crate) fn mark_notification_sent(&self, id: i64) -> Result<(), ApplicationError> {
         let now = format_db_timestamp(Utc::now());
         self.runtime.block_on(
-            sqlx::query("UPDATE notifications SET sent_at = ? WHERE id = ?")
+            sqlx::query("UPDATE notifications SET sent_at = $1 WHERE id = $2")
                 .bind(now)
                 .bind(id)
                 .execute(&self.pool),
@@ -209,9 +209,11 @@ impl Database {
         print_request_id: i64,
     ) -> Result<Vec<String>, ApplicationError> {
         let rows: Vec<(String,)> = self.runtime.block_on(
-            sqlx::query_as("SELECT kind FROM notifications WHERE print_request_id = ? ORDER BY id")
-                .bind(print_request_id)
-                .fetch_all(&self.pool),
+            sqlx::query_as(
+                "SELECT kind FROM notifications WHERE print_request_id = $1 ORDER BY id",
+            )
+            .bind(print_request_id)
+            .fetch_all(&self.pool),
         )?;
         Ok(rows.into_iter().map(|(kind,)| kind).collect())
     }

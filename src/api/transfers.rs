@@ -336,15 +336,15 @@ mod tests {
 
         let mut stl_data = vec![0x00; 80];
         stl_data.extend((0..(FILE_SEGMENT_BYTES + 15)).map(|i| (i % 199) as u8));
-        let (id, key) = database
+        let key = database
             .create_empty_stl_file(req.id, "engranaje.stl", stl_data.len() as u32, 1)
             .unwrap();
         database
-            .append_stl_chunk(id, 0, &stl_data[..FILE_SEGMENT_BYTES])
+            .append_stl_chunk(key, 0, &stl_data[..FILE_SEGMENT_BYTES])
             .unwrap();
         database
             .append_stl_chunk(
-                id,
+                key,
                 FILE_SEGMENT_BYTES as u64,
                 &stl_data[FILE_SEGMENT_BYTES..],
             )
@@ -517,7 +517,7 @@ mod tests {
             },
         )
         .unwrap();
-        let (_, key) = database
+        let key = database
             .create_empty_stl_file(req.id, "pieza.stl", 10, 1)
             .unwrap();
         let start = |file_number: i64, kind: &str| {

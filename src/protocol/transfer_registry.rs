@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use super::file_handler::FileHandler;
 use super::initial_header::InitialHeader;
-use super::transfer_session::{Direction, TransferSession};
+use super::transfer_session::{Direction, TransferFile, TransferSession};
 use crate::utils::error::ApplicationError;
 
 // Mutex simple: cada operación toca una sola sesión y no hay lecturas dominantes,
@@ -24,7 +24,7 @@ pub(crate) struct TransferStarted {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct UploadProgress {
-    pub(crate) db_file_id: i64,
+    pub(crate) file: TransferFile,
     pub(crate) received_segments: u16,
     pub(crate) total_segments: u16,
     pub(crate) finished: bool,
@@ -46,11 +46,11 @@ impl TransferRegistry {
     pub(crate) fn start(
         &self,
         direction: Direction,
-        db_file_id: i64,
+        file: TransferFile,
         header: &InitialHeader,
     ) -> TransferStarted {
         let transfer_id = Uuid::new_v4().to_string();
-        let session = TransferSession::new(direction, db_file_id, header);
+        let session = TransferSession::new(direction, file, header);
         let started = TransferStarted {
             transfer_id: transfer_id.clone(),
             total_segments: session.total_segments,
@@ -67,9 +67,9 @@ impl TransferRegistry {
         write_chunk: F,
     ) -> Result<UploadProgress, ApplicationError>
     where
-        F: FnOnce(i64, u64, &[u8]) -> Result<(), ApplicationError>,
+        F: FnOnce(TransferFile, u64, &[u8]) -> Result<(), ApplicationError>,
     {
-        let (db_file_id, offset, finished, total_segments) = {
+        let (file, offset, finished, total_segments) = {
             let sessions = self.sessions.lock().unwrap();
             let s = sessions
                 .get(&segment.transfer_id)
@@ -99,10 +99,10 @@ impl TransferRegistry {
                 )));
             }
             let finished = segment.sqn + 1 >= s.total_segments;
-            (s.db_file_id, offset, finished, s.total_segments)
+            (s.file, offset, finished, s.total_segments)
         };
 
-        write_chunk(db_file_id, offset, &segment.file)?;
+        write_chunk(file, offset, &segment.file)?;
 
         let mut sessions = self.sessions.lock().unwrap();
         if finished {
@@ -113,7 +113,7 @@ impl TransferRegistry {
         }
 
         Ok(UploadProgress {
-            db_file_id,
+            file,
             received_segments: segment.sqn + 1,
             total_segments,
             finished,
@@ -127,9 +127,9 @@ impl TransferRegistry {
         read_chunk: F,
     ) -> Result<FileHandler, ApplicationError>
     where
-        F: FnOnce(i64, u64, usize) -> Result<Vec<u8>, ApplicationError>,
+        F: FnOnce(TransferFile, u64, usize) -> Result<Vec<u8>, ApplicationError>,
     {
-        let (db_file_id, sqn, offset, len, finished) = {
+        let (file, sqn, offset, len, finished) = {
             let sessions = self.sessions.lock().unwrap();
             let s = sessions
                 .get(transfer_id)
@@ -147,10 +147,10 @@ impl TransferRegistry {
             let sqn = s.next_sqn;
             let (offset, len) = s.range_for(sqn);
             let finished = sqn + 1 >= s.total_segments;
-            (s.db_file_id, sqn, offset, len, finished)
+            (s.file, sqn, offset, len, finished)
         };
 
-        let chunk = read_chunk(db_file_id, offset, len)?;
+        let chunk = read_chunk(file, offset, len)?;
         if chunk.len() != len {
             return Err(ApplicationError::InternalServerError(format!(
                 "se leyeron {} B, se esperaban {} B",
@@ -212,13 +212,20 @@ mod tests {
         }
     }
 
+    fn file(number: i64) -> TransferFile {
+        TransferFile::model(crate::models::print_file::FileKey {
+            print_request_id: 1,
+            file_number: number,
+        })
+    }
+
     #[test]
     fn upload_full_flow_writes_chunks_at_exact_offsets() {
         let reg = TransferRegistry::new();
         let total_size = FILE_SEGMENT_BYTES + 50;
         let started = reg.start(
             Direction::Upload,
-            42,
+            file(42),
             &header("modelo.stl", total_size, "tok-user"),
         );
         assert_eq!(started.total_segments, 2);
@@ -230,7 +237,7 @@ mod tests {
                 &segment(0, &started.transfer_id, vec![0xAA; FILE_SEGMENT_BYTES]),
                 "tok-user",
                 |id, off, data| {
-                    assert_eq!((id, off), (42, 0));
+                    assert_eq!((id, off), (file(42), 0));
                     stored[..data.len()].copy_from_slice(data);
                     Ok(())
                 },
@@ -239,7 +246,7 @@ mod tests {
         assert_eq!(
             first,
             UploadProgress {
-                db_file_id: 42,
+                file: file(42),
                 received_segments: 1,
                 total_segments: 2,
                 finished: false
@@ -251,7 +258,7 @@ mod tests {
                 &segment(1, &started.transfer_id, vec![0xBB; 50]),
                 "tok-user",
                 |id, off, data| {
-                    assert_eq!((id, off), (42, FILE_SEGMENT_BYTES as u64));
+                    assert_eq!((id, off), (file(42), FILE_SEGMENT_BYTES as u64));
                     stored[off as usize..].copy_from_slice(data);
                     Ok(())
                 },
@@ -277,7 +284,7 @@ mod tests {
         let reg = TransferRegistry::new();
         let started = reg.start(
             Direction::Upload,
-            1,
+            file(1),
             &header("test.stl", FILE_SEGMENT_BYTES + 10, "owner-tok"),
         );
         let id = started.transfer_id;
@@ -309,13 +316,13 @@ mod tests {
             .collect();
         let started = reg.start(
             Direction::Download,
-            99,
+            file(99),
             &header("pieza.gcode", original.len(), "admin-tok"),
         );
 
         let first = reg
             .next_segment(&started.transfer_id, "admin-tok", |db_id, off, len| {
-                assert_eq!((db_id, off, len), (99, 0, FILE_SEGMENT_BYTES));
+                assert_eq!((db_id, off, len), (file(99), 0, FILE_SEGMENT_BYTES));
                 Ok(original[off as usize..off as usize + len].to_vec())
             })
             .unwrap();
@@ -325,7 +332,7 @@ mod tests {
 
         let second = reg
             .next_segment(&started.transfer_id, "admin-tok", |db_id, off, len| {
-                assert_eq!((db_id, off, len), (99, FILE_SEGMENT_BYTES as u64, 25));
+                assert_eq!((db_id, off, len), (file(99), FILE_SEGMENT_BYTES as u64, 25));
                 Ok(original[off as usize..off as usize + len].to_vec())
             })
             .unwrap();
@@ -339,7 +346,7 @@ mod tests {
     #[test]
     fn download_errors_and_reap_dead() {
         let reg = TransferRegistry::new();
-        let started = reg.start(Direction::Download, 7, &header("x.stl", 100, "tok-a"));
+        let started = reg.start(Direction::Download, file(7), &header("x.stl", 100, "tok-a"));
         let id = started.transfer_id;
 
         let other_token = reg.next_segment(&id, "tok-b", |_, _, _| Ok(vec![0; 100]));
