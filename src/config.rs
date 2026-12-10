@@ -82,7 +82,7 @@ impl ServerConfiguration {
             .parse::<u16>()
             .unwrap_or(8080);
 
-        let database_url = get("DATABASE_URL").unwrap_or_else(|| "sqlite://lma.db".to_string());
+        let database_url = get("DATABASE_URL").unwrap_or_default();
 
         let static_dir = get("STATIC_DIR").unwrap_or_else(|| "frontend/dist".to_string());
 
@@ -269,7 +269,7 @@ mod tests {
         let config = ServerConfiguration::load_from_environment_variables();
         assert_eq!(config.host, "0.0.0.0");
         assert_eq!(config.port, 8080);
-        assert_eq!(config.database_url, "sqlite://lma.db");
+        assert_eq!(config.database_url, "");
         assert_eq!(config.static_dir, PathBuf::from("frontend/dist"));
         assert_eq!(config.files_dir, PathBuf::from("data/files"));
         assert_eq!(config.cors_allowed_origin, None);
@@ -334,7 +334,7 @@ mod tests {
         let config = ServerConfiguration {
             host: "127.0.0.1".to_string(),
             port: 3000,
-            database_url: "sqlite://test.db".to_string(),
+            database_url: "postgres://lma_user:test_password@localhost:5432/lma_test".to_string(),
             static_dir: PathBuf::from("frontend/dist"),
             files_dir: PathBuf::from("data/files"),
             cors_allowed_origin: None,

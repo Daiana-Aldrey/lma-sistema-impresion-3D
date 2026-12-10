@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 
 use sqlx::query::QueryAs;
-use sqlx::sqlite::SqliteArguments;
-use sqlx::{AssertSqlSafe, Sqlite, SqliteConnection};
+use sqlx::postgres::PgArguments;
+use sqlx::{AssertSqlSafe, Postgres, PgConnection};
 
 use std::path::PathBuf;
 
 use super::Database;
-use super::database::Transaction;
+use super::database::{Transaction, begin_write};
 use super::file_store::FileStore;
 #[cfg(test)]
 use super::notifications::insert_notification;
@@ -23,7 +23,7 @@ use crate::models::status::{GcodeOrigin, PieceStatus, PrintRequestStatus, Slicin
 use crate::models::print_request::NewPrintFile;
 use crate::utils::error::ApplicationError;
 
-/// Columnas que se insertan al crear una solicitud (sin id ni created_at, que los pone SQLite).
+/// Columnas que se insertan al crear una solicitud (sin id ni created_at, que genera la base).
 const INSERT_COLUMNS: &str = "name, email, description, material, layer_height, \
      infill_percent, infill_pattern, supports, orientation, quality, params_unknown";
 const INSERT_PLACEHOLDERS: &str = "$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11";
@@ -95,9 +95,9 @@ fn row_to_print_request(row: PrintRequestRow) -> Result<PrintRequest, Applicatio
 /// Liga los campos de una solicitud nueva a los placeholders de `INSERT_COLUMNS`,
 /// en el mismo orden. Se usa en las dos variantes de inserción.
 fn bind_new_request<'q, O>(
-    query: QueryAs<'q, Sqlite, O, SqliteArguments>,
+    query: QueryAs<'q, Postgres, O, PgArguments>,
     new_request: &'q NewPrintRequest,
-) -> QueryAs<'q, Sqlite, O, SqliteArguments> {
+) -> QueryAs<'q, Postgres, O, PgArguments> {
     let parameters = &new_request.parameters;
     query
         .bind(&new_request.name)
@@ -252,7 +252,7 @@ impl Database {
         bytes: &[u8],
     ) -> Result<StlFile, ApplicationError> {
         self.runtime.block_on(async {
-            let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+            let mut transaction = begin_write(&self.pool).await?;
             let (file_number,): (i64,) = sqlx::query_as(
                 "SELECT COALESCE(MAX(file_number), 0) + 1 FROM print_files WHERE print_request_id = $1",
             )
@@ -269,7 +269,7 @@ impl Database {
     #[cfg(test)]
     async fn insert_test_file(
         &self,
-        connection: &mut SqliteConnection,
+        connection: &mut PgConnection,
         key: FileKey,
         file_name: &str,
         bytes: &[u8],
@@ -387,7 +387,7 @@ impl Database {
         copies: u32,
     ) -> Result<FileKey, ApplicationError> {
         self.runtime.block_on(async {
-            let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+            let mut tx = begin_write(&self.pool).await?;
 
             let next: Option<(i64,)> = sqlx::query_as(
                 "SELECT COALESCE((SELECT MAX(file_number) FROM print_files WHERE print_request_id = $1), 0) + 1 \
@@ -552,7 +552,7 @@ impl Database {
         files: &[NewPrintFile],
     ) -> Result<PrintRequestDetail, ApplicationError> {
         let (request_row, file_rows, piece_rows) = self.runtime.block_on(async {
-            let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+            let mut transaction = begin_write(&self.pool).await?;
 
             let insert_request = format!(
                 "INSERT INTO print_requests ({INSERT_COLUMNS}) VALUES ({INSERT_PLACEHOLDERS}) \
@@ -768,7 +768,7 @@ impl Transaction<'_> {
 }
 
 async fn slicing_parameters(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     print_request_id: i64,
 ) -> Result<Option<SlicingParameters>, sqlx::Error> {
     let row: Option<SlicingParametersRow> = sqlx::query_as(

@@ -3,7 +3,7 @@
 
 use super::database::utc_timestamp;
 use chrono::Utc;
-use sqlx::SqliteConnection;
+use sqlx::PgConnection;
 
 use super::Database;
 use super::database::Transaction;
@@ -30,7 +30,7 @@ type NotificationListRow = (
 
 /// Guarda una notificación si todavía no existía una del mismo tipo para esa solicitud.
 pub(super) async fn insert_notification(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     print_request_id: i64,
     kind: &str,
     sender_email: Option<&str>,

@@ -5,7 +5,7 @@
 
 use super::database::utc_timestamp;
 use chrono::{DateTime, Utc};
-use sqlx::SqliteConnection;
+use sqlx::PgConnection;
 
 use super::Database;
 use super::database::Transaction;
@@ -118,7 +118,7 @@ fn row_to_waiting(
 /// Las impresoras activas como las usa el scheduler: con su estado (ocupada si está
 /// imprimiendo una pieza) y los turnos que ya tienen tomados.
 async fn load_printers(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
 ) -> Result<Vec<Printer>, ApplicationError> {
     let query = format!(
         "SELECT id, name, status, max_capacity_mm3, {PRINTING_ON_PRINTER} \

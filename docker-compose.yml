@@ -1,13 +1,17 @@
+
 services:
   app:
     build: .
     container_name: lma-app
     depends_on:
-      - mailhog
+      postgres:
+        condition: service_healthy
+      mailhog:
+        condition: service_started
     environment:
       HOST: 0.0.0.0
       PORT: 8080
-      DATABASE_URL: sqlite:///app/data/lma.db
+      DATABASE_URL: ${DATABASE_URL:?Definí DATABASE_URL en .env}
       SLICER_PROGRAM: prusa-slicer
       SLICER_PROFILE: /app/slicer/config.ini
       ADMIN_USERNAME: ${ADMIN_USERNAME:-LMAFIUBA}
@@ -27,6 +31,23 @@ services:
     volumes:
       - lma-storage:/app/data
 
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-lma}
+      POSTGRES_USER: ${POSTGRES_USER:-lma_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Definí POSTGRES_PASSWORD en .env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+
   mailhog:
     image: mailhog/mailhog:v1.0.1
     ports:
@@ -35,3 +56,4 @@ services:
 
 volumes:
   lma-storage:
+  postgres-data:

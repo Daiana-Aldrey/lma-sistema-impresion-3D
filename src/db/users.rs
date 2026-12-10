@@ -1,5 +1,5 @@
 use super::Database;
-use super::database::utc_timestamp;
+use super::database::{begin_write, utc_timestamp};
 use crate::models::user::{NewOperator, OperatorChanges, Role, User};
 use crate::utils::error::ApplicationError;
 use chrono::{Duration, Utc};
@@ -52,15 +52,13 @@ fn unique_violation_to_conflict(error: sqlx::Error) -> ApplicationError {
     if let sqlx::Error::Database(database_error) = &error
         && database_error.is_unique_violation()
     {
-        let message = database_error.message();
-        let reason = if message.contains("users.email") {
-            "ya existe un usuario con ese email"
-        } else if message.contains("users.username") {
-            "ya existe un usuario con ese nombre de usuario"
-        } else if message.contains("users.role") {
-            "ya existe un superadmin"
-        } else {
-            "el usuario ya existe"
+        // PostgreSQL informa el nombre de la restricción violada; no se debe
+        // depender del texto localizado/detallado del mensaje del motor.
+        let reason = match database_error.constraint() {
+            Some("users_email_key") => "ya existe un usuario con ese email",
+            Some("users_username_key") => "ya existe un usuario con ese nombre de usuario",
+            Some("one_superadmin") => "ya existe un superadmin",
+            _ => "el usuario ya existe",
         };
         return ApplicationError::Conflict(reason.to_string());
     }
@@ -147,7 +145,7 @@ impl Database {
         let row: Option<UserRow> = self
             .runtime
             .block_on(async {
-                let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+                let mut transaction = begin_write(&self.pool).await?;
 
                 let row: Option<UserRow> = sqlx::query_as(
                     "UPDATE users SET \
@@ -188,7 +186,7 @@ impl Database {
         active: bool,
     ) -> Result<Option<User>, ApplicationError> {
         let row: Option<UserRow> = self.runtime.block_on(async {
-            let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+            let mut transaction = begin_write(&self.pool).await?;
 
             let row: Option<UserRow> = sqlx::query_as(
                 "UPDATE users SET active = $1 WHERE id = $2 AND role = 'operador' \
@@ -231,7 +229,7 @@ impl Database {
         keep_token: &str,
     ) -> Result<(), ApplicationError> {
         self.runtime.block_on(async {
-            let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+            let mut transaction = begin_write(&self.pool).await?;
 
             sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2")
                 .bind(password_hash)
