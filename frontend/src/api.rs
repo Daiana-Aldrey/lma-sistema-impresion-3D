@@ -3,8 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use js_sys::{Array, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{Blob, HtmlAnchorElement, Url};
-use web_sys::{File, FormData, Request, RequestInit, Response};
+use web_sys::{Blob, File, HtmlAnchorElement, Url};
 
 use crate::json::{self, JsonValue};
 const CHUNK_SIZE: usize = 64 * 1024; // 64 KB, igual que FILE_SEGMENT_BYTES en el back
@@ -511,19 +510,11 @@ pub async fn upload_gcode(
     file_number: i64,
     file: &File,
 ) -> Result<(), String> {
-    let form = FormData::new().map_err(js_error)?;
-    form.append_with_blob_and_filename("gcode", file, &file.name())
-        .map_err(js_error)?;
-    let body = Body {
-        content: form.into(),
-        content_type: None,
-    };
-    let (status, body) = send(
-        "POST",
-        &gcode_url(print_request_id, file_number),
-        Some(body),
-    )
-    .await?;
+    let buf = JsFuture::from(file.array_buffer()).await.map_err(js_error)?;
+    let bytes = Uint8Array::new(&buf).to_vec();
+    let part = reqwest::multipart::Part::bytes(bytes).file_name(file.name());
+    let form = reqwest::multipart::Form::new().part("gcode", part);
+    let (status, body) = send_multipart(&gcode_url(print_request_id, file_number), form).await?;
     if status != 200 {
         return Err(error_message(status, &body));
     }
@@ -968,59 +959,99 @@ fn expire_session() {
     }
 }
 
-fn form_body(form: String) -> Body {
-    Body {
-        content: JsValue::from_str(&form),
-        content_type: Some("application/x-www-form-urlencoded"),
+pub(crate) fn form_body(form: String) -> HttpBody {
+    HttpBody {
+        content: form.into_bytes(),
+        content_type: "application/x-www-form-urlencoded",
     }
 }
 
-struct Body {
-    content: JsValue,
-    /// None cuando el navegador lo arma solo (un FormData).
-    content_type: Option<&'static str>,
+pub(crate) struct HttpBody {
+    content: Vec<u8>,
+    content_type: &'static str,
 }
 
-/// Hace el pedido y devuelve el código y el cuerpo. La cookie de sesión la agrega el
-/// navegador, porque el pedido va al mismo sitio. Un 401 con la sesión abierta significa
-/// que venció.
-async fn send(method: &str, url: &str, body: Option<Body>) -> Result<(u16, String), String> {
+fn resolve_url(origin: &str, url: &str) -> String {
+    if url.starts_with("http://") || url.starts_with("https://") {
+        return url.to_string();
+    }
+    let clean_origin = origin.trim_end_matches('/');
+    if url.starts_with('/') {
+        format!("{clean_origin}{url}")
+    } else {
+        format!("{clean_origin}/{url}")
+    }
+}
+
+fn absolute_url(url: &str) -> Result<String, String> {
+    if url.starts_with("http://") || url.starts_with("https://") {
+        return Ok(url.to_string());
+    }
     let window = web_sys::window().ok_or("no hay ventana del navegador")?;
+    let origin = window.location().origin().map_err(js_error)?;
+    Ok(resolve_url(&origin, url))
+}
 
-    let init = RequestInit::new();
-    init.set_method(method);
-    if let Some(body) = &body {
-        init.set_body(&body.content);
-    }
+fn parse_method(method: &str) -> Result<reqwest::Method, String> {
+    method
+        .parse::<reqwest::Method>()
+        .map_err(|err| format!("método HTTP inválido: {err}"))
+}
 
-    let request = Request::new_with_str_and_init(url, &init).map_err(js_error)?;
-    if let Some(content_type) = body.as_ref().and_then(|body| body.content_type) {
-        request
-            .headers()
-            .set("Content-Type", content_type)
-            .map_err(js_error)?;
-    }
+fn build_request(method: &str, url: &str) -> Result<reqwest::RequestBuilder, String> {
+    let parsed_method = parse_method(method)?;
+    let full_url = absolute_url(url)?;
+    Ok(reqwest::Client::new().request(parsed_method, full_url))
+}
 
-    let response: Response = JsFuture::from(window.fetch_with_request(&request))
+async fn execute_request(builder: reqwest::RequestBuilder) -> Result<reqwest::Response, String> {
+    #[cfg(target_arch = "wasm32")]
+    let builder = builder.fetch_credentials_same_origin();
+
+    let response = builder
+        .send()
         .await
-        .map_err(|_| "no se pudo conectar con el servidor".to_string())?
-        .dyn_into()
-        .map_err(js_error)?;
+        .map_err(|_| "no se pudo conectar con el servidor".to_string())?;
 
-    if response.status() == 401 && LOGGED_IN.load(Ordering::Relaxed) {
+    if response.status().as_u16() == 401 && LOGGED_IN.load(Ordering::Relaxed) {
         expire_session();
         return Err("la sesión venció".to_string());
     }
-
-    let body = JsFuture::from(response.text().map_err(js_error)?)
-        .await
-        .map_err(js_error)?
-        .as_string()
-        .unwrap_or_default();
-    Ok((response.status(), body))
+    Ok(response)
 }
 
-fn error_message(status: u16, body: &str) -> String {
+async fn read_text_response(builder: reqwest::RequestBuilder) -> Result<(u16, String), String> {
+    let response = execute_request(builder).await?;
+    let status = response.status().as_u16();
+    let text = response
+        .text()
+        .await
+        .map_err(|err| format!("error al leer respuesta: {err}"))?;
+    Ok((status, text))
+}
+
+/// Hace el pedido con reqwest y devuelve el código y el cuerpo. La cookie de sesión la
+/// adjunta el navegador porque el pedido va al mismo origen
+pub(crate) async fn send(
+    method: &str,
+    url: &str,
+    body: Option<HttpBody>,
+) -> Result<(u16, String), String> {
+    let mut builder = build_request(method, url)?;
+    if let Some(body) = body {
+        builder = builder
+            .header("Content-Type", body.content_type)
+            .body(body.content);
+    }
+    read_text_response(builder).await
+}
+
+async fn send_multipart(url: &str, form: reqwest::multipart::Form) -> Result<(u16, String), String> {
+    let builder = build_request("POST", url)?.multipart(form);
+    read_text_response(builder).await
+}
+
+pub(crate) fn error_message(status: u16, body: &str) -> String {
     json::parse(body)
         .ok()
         .and_then(|value| {
@@ -1079,46 +1110,28 @@ fn unpack_file_handler(data: &[u8]) -> Result<(u16, String, Vec<u8>), String> {
     Ok((sqn, transfer_id, file_bytes))
 }
 
-/// Variante binaria de `send()` que devuelve los bytes crudos (`ArrayBuffer` -> `Vec<u8>`).
+/// Variante binaria de send() que devuelve los bytes crudos (`Bytes` -> `Vec<u8>`).
 async fn send_bytes(
     method: &str,
     url: &str,
     body: Option<&[u8]>,
     content_type: Option<&str>,
 ) -> Result<(u16, Vec<u8>), String> {
-    let window = web_sys::window().ok_or("no hay ventana del navegador")?;
-    let init = RequestInit::new();
-    init.set_method(method);
-
-    if let Some(bytes) = body {
-        let array = Uint8Array::from(bytes);
-        init.set_body(&array.into());
-    }
-
-    let request = Request::new_with_str_and_init(url, &init).map_err(js_error)?;
+    let mut builder = build_request(method, url)?;
     if let Some(ct) = content_type {
-        request
-            .headers()
-            .set("Content-Type", ct)
-            .map_err(js_error)?;
+        builder = builder.header("Content-Type", ct);
     }
-
-    let response: Response = JsFuture::from(window.fetch_with_request(&request))
-        .await
-        .map_err(|_| "no se pudo conectar con el servidor".to_string())?
-        .dyn_into()
-        .map_err(js_error)?;
-
-    if response.status() == 401 && LOGGED_IN.load(Ordering::Relaxed) {
-        expire_session();
-        return Err("la sesión venció".to_string());
+    if let Some(bytes) = body {
+        builder = builder.body(bytes.to_vec());
     }
-
-    let buf = JsFuture::from(response.array_buffer().map_err(js_error)?)
+    let response = execute_request(builder).await?;
+    let status = response.status().as_u16();
+    let bytes = response
+        .bytes()
         .await
-        .map_err(js_error)?;
-    let bytes = Uint8Array::new(&buf).to_vec();
-    Ok((response.status(), bytes))
+        .map_err(|err| format!("error al leer bytes: {err}"))?
+        .to_vec();
+    Ok((status, bytes))
 }
 
 /// UPLOAD EN SEGUNDO PLANO:
@@ -1556,5 +1569,28 @@ mod tests {
         assert_eq!(pending.reply_to, None);
         assert_eq!(pending.sent_at, None);
         assert!(!pending.is_operator_sender);
+    }
+
+    #[test]
+    fn test_resolve_url_preserves_origin_for_relative_paths() {
+        assert_eq!(
+            resolve_url("https://lma.fi.uba.ar/", "/api/v1/printers"),
+            "https://lma.fi.uba.ar/api/v1/printers"
+        );
+        assert_eq!(
+            resolve_url("http://localhost:8080", "api/v1/health"),
+            "http://localhost:8080/api/v1/health"
+        );
+        assert_eq!(
+            resolve_url("https://lma.fi.uba.ar", "https://otro.ejemplo/api"),
+            "https://otro.ejemplo/api"
+        );
+    }
+
+    #[test]
+    fn test_parse_method_accepts_standard_verbs() {
+        assert_eq!(parse_method("GET").unwrap(), reqwest::Method::GET);
+        assert_eq!(parse_method("PATCH").unwrap(), reqwest::Method::PATCH);
+        assert!(parse_method("BAD METHOD").is_err());
     }
 }

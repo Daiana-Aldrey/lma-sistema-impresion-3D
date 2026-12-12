@@ -1,65 +1,7 @@
-use wasm_bindgen::JsCast;
-use wasm_bindgen::JsValue;
-use wasm_bindgen_futures::JsFuture;
-use web_sys::{Request, RequestInit, Response};
-
 use super::types::{AgendaEntry, Printer};
-use crate::api::url_encode;
+use crate::api::{error_message, form_body, send, url_encode};
 use crate::calendar::{CalendarDate, parse_date_time};
 use crate::json::{self, JsonValue};
-
-struct Body {
-    content: JsValue,
-    content_type: &'static str,
-}
-
-async fn send(method: &str, url: &str, body: Option<Body>) -> Result<(u16, String), String> {
-    let window = web_sys::window().ok_or("no hay ventana del navegador")?;
-
-    let init = RequestInit::new();
-    init.set_method(method);
-    if let Some(body) = &body {
-        init.set_body(&body.content);
-    }
-
-    let request = Request::new_with_str_and_init(url, &init).map_err(js_error)?;
-    if let Some(body) = &body {
-        request
-            .headers()
-            .set("Content-Type", body.content_type)
-            .map_err(js_error)?;
-    }
-
-    let response: Response = JsFuture::from(window.fetch_with_request(&request))
-        .await
-        .map_err(|_| "no se pudo conectar con el servidor".to_string())?
-        .dyn_into()
-        .map_err(js_error)?;
-
-    let body = JsFuture::from(response.text().map_err(js_error)?)
-        .await
-        .map_err(js_error)?
-        .as_string()
-        .unwrap_or_default();
-
-    Ok((response.status(), body))
-}
-
-fn error_message(status: u16, body: &str) -> String {
-    json::parse(body)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("error")
-                .and_then(JsonValue::as_str)
-                .map(str::to_string)
-        })
-        .unwrap_or_else(|| format!("error del servidor (código {})", status))
-}
-
-fn js_error(error: JsValue) -> String {
-    format!("error del navegador: {:?}", error)
-}
 
 pub async fn fetch_backend_printers() -> Result<Vec<Printer>, String> {
     let (status, body) = send("GET", "/api/v1/printers", None).await?;
@@ -160,10 +102,7 @@ fn parse_entry(item: &JsonValue) -> Result<AgendaEntry, String> {
 
 /// Las acciones sobre un turno: "confirm", "start", "finish", "fail" o "cancel".
 pub async fn send_entry_action(entry_id: i64, action: &str, notes: &str) -> Result<(), String> {
-    let body = (!notes.trim().is_empty()).then(|| Body {
-        content: JsValue::from_str(&format!("notes={}", url_encode(notes))),
-        content_type: "application/x-www-form-urlencoded",
-    });
+    let body = (!notes.trim().is_empty()).then(|| form_body(format!("notes={}", url_encode(notes))));
     let (status, resp) = send("POST", &format!("/api/v1/agenda/{entry_id}/{action}"), body).await?;
     if status == 200 {
         Ok(())
@@ -195,13 +134,13 @@ pub async fn send_move_entry(
     if outside_hours {
         form.push_str("&outside_hours=1");
     }
-    let body = Body {
-        content: JsValue::from_str(&form),
-        content_type: "application/x-www-form-urlencoded",
-    };
-    let (status, resp) = send("PATCH", &format!("/api/v1/agenda/{entry_id}"), Some(body))
-        .await
-        .map_err(MoveError::Other)?;
+    let (status, resp) = send(
+        "PATCH",
+        &format!("/api/v1/agenda/{entry_id}"),
+        Some(form_body(form)),
+    )
+    .await
+    .map_err(MoveError::Other)?;
     match status {
         200 => Ok(()),
         _ => match error_message(status, &resp) {
@@ -224,14 +163,10 @@ pub async fn send_delete_printer(printer_id: i64) -> Result<(), String> {
 
 pub async fn send_printer_status(printer_id: i64, new_status: &str) -> Result<(), String> {
     let form = format!("status={}", url_encode(new_status));
-    let body = Body {
-        content: JsValue::from_str(&form),
-        content_type: "application/x-www-form-urlencoded",
-    };
     let (status, resp) = send(
         "PATCH",
         &format!("/api/v1/printers/{printer_id}/status"),
-        Some(body),
+        Some(form_body(form)),
     )
     .await?;
     if status == 200 || status == 201 {
@@ -246,11 +181,7 @@ pub async fn send_create_printer(name: &str, max_capacity_mm3: Option<i64>) -> R
         .map(|c| format!("&max_capacity_mm3={c}"))
         .unwrap_or_default();
     let form = format!("name={}{}", url_encode(name), cap_param);
-    let body = Body {
-        content: JsValue::from_str(&form),
-        content_type: "application/x-www-form-urlencoded",
-    };
-    let (status, resp) = send("POST", "/api/v1/printers", Some(body)).await?;
+    let (status, resp) = send("POST", "/api/v1/printers", Some(form_body(form))).await?;
     if status == 200 || status == 201 {
         Ok(())
     } else {

@@ -13,6 +13,30 @@ pub(crate) struct Request {
 }
 
 impl Request {
+    pub(crate) fn from_parts(
+        method: &str,
+        target: &str,
+        headers: HashMap<String, String>,
+        body: Vec<u8>,
+    ) -> Result<Self, ApplicationError> {
+        if method.is_empty() || !target.starts_with('/') {
+            return Err(ApplicationError::BadRequest(
+                "malformed request line".to_string(),
+            ));
+        }
+
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
+
+        Ok(Self {
+            method: method.to_string(),
+            path: path.to_string(),
+            query: query.to_string(),
+            headers,
+            body,
+        })
+    }
+
+    #[cfg(test)]
     pub(crate) fn parse(raw_request: &[u8]) -> Result<Self, ApplicationError> {
         let header_end = raw_request
             .windows(4)
@@ -29,26 +53,12 @@ impl Request {
         let method = parts.next().unwrap_or("");
         let target = parts.next().unwrap_or("");
 
-        if method.is_empty() || !target.starts_with('/') {
-            return Err(ApplicationError::BadRequest(
-                "malformed request line".to_string(),
-            ));
-        }
-
-        let (path, query) = target.split_once('?').unwrap_or((target, ""));
-
         let headers = lines
             .filter_map(|line| line.split_once(':'))
             .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_string()))
             .collect();
 
-        Ok(Self {
-            method: method.to_string(),
-            path: path.to_string(),
-            query: query.to_string(),
-            headers,
-            body: body.to_vec(),
-        })
+        Self::from_parts(method, target, headers, body.to_vec())
     }
 
     pub(crate) fn cookie(&self, name: &str) -> Option<&str> {

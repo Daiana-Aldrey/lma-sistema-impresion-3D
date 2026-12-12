@@ -24,6 +24,8 @@ uuid = { version = "1.29.3", features = ["v4"] }
 # Captura de SIGTERM/SIGINT para cerrar el servidor ordenadamente. Docker Swarm envía SIGTERM
 # al detener una tarea; sin esto el proceso muere con conexiones y transferencias a medias.
 ctrlc = { version = "3", features = ["termination"] }
+# Servidor HTTP/1.1 síncrono ligero para recibir conexiones detrás del proxy reverso.
+tiny_http = "0.12"
 
 # Argon2 es lento a propósito; sin optimizar, los tests y el login en desarrollo tardan mucho más.
 [profile.dev.package.argon2]

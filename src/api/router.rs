@@ -22,6 +22,7 @@ use crate::service::health_service;
 use crate::utils::error::ApplicationError;
 use crate::utils::logger::log_error;
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_request(
     raw_request: &[u8],
@@ -37,38 +38,60 @@ pub(crate) fn handle_request(
         Ok(request) => request,
         Err(err) => return error_response(&err).into_bytes(),
     };
+    handle_http_request(
+        &request,
+        database,
+        slicer_queue,
+        email_notifier,
+        auth_config,
+        static_dir,
+        transfers,
+        cors_allowed_origin,
+    )
+}
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn handle_http_request(
+    request: &Request,
+    database: &Database,
+    slicer_queue: &Sender<FileKey>,
+    email_notifier: &EmailNotifier,
+    auth_config: &AuthConfig,
+    static_dir: &Path,
+    transfers: &TransferRegistry,
+    cors_allowed_origin: Option<&str>,
+) -> Vec<u8> {
     if request.method == "OPTIONS" && request.path.starts_with("/api/") {
-        return cors_preflight_response(&request, cors_allowed_origin);
+        return cors_preflight_response(request, cors_allowed_origin);
     }
 
     let result = match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/api/v1/health") => {
-            let raw_str = std::str::from_utf8(raw_request).unwrap_or("");
-            return handle_health_check_request(raw_str, || {
+            let line = format!("{} {} HTTP/1.1", request.method, request.path);
+            return handle_health_check_request(&line, || {
                 health_service::database_is_healthy(database)
             })
             .into_bytes();
         }
         ("POST", "/api/v1/print-requests") => {
-            print_requests::create_print_requests(&request, database).map(String::into_bytes)
+            print_requests::create_print_requests(request, database).map(String::into_bytes)
         }
         ("POST", "/api/v1/print-requests/status") => {
-            print_requests::get_request_progress(&request, database).map(String::into_bytes)
+            print_requests::get_request_progress(request, database).map(String::into_bytes)
         }
-        ("GET", "/api/v1/print-requests") => authorize(&request, database, STAFF)
+        ("GET", "/api/v1/print-requests") => authorize(request, database, STAFF)
             .and_then(|_| print_requests::list_print_requests(database))
             .map(String::into_bytes),
         ("POST", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/gcode") => {
-            authorize(&request, database, STAFF)
-                .and_then(|_| print_requests::upload_gcode(&request, database))
+            authorize(request, database, STAFF)
+                .and_then(|_| print_requests::upload_gcode(request, database))
                 .map(String::into_bytes)
         }
         ("POST", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/approve") => {
-            authorize(&request, database, STAFF)
+            authorize(request, database, STAFF)
                 .and_then(|user| {
                     print_requests::approve_print_request(
-                        &request,
+                        request,
                         database,
                         user.id,
                         email_notifier,
@@ -77,95 +100,90 @@ pub(crate) fn handle_request(
                 .map(String::into_bytes)
         }
         ("POST", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/reject") => {
-            authorize(&request, database, STAFF)
+            authorize(request, database, STAFF)
                 .and_then(|user| {
-                    print_requests::reject_print_request(
-                        &request,
-                        database,
-                        user.id,
-                        email_notifier,
-                    )
+                    print_requests::reject_print_request(request, database, user.id, email_notifier)
                 })
                 .map(String::into_bytes)
         }
         ("POST", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/cancel") => {
-            authorize(&request, database, STAFF)
+            authorize(request, database, STAFF)
                 .and_then(|_| {
-                    print_requests::cancel_print_request(&request, database, email_notifier)
+                    print_requests::cancel_print_request(request, database, email_notifier)
                 })
                 .map(String::into_bytes)
         }
         ("POST", path)
             if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/submitted") =>
         {
-            print_requests::confirm_print_request_received(&request, database, email_notifier)
+            print_requests::confirm_print_request_received(request, database, email_notifier)
                 .map(String::into_bytes)
         }
         ("PATCH", path)
             if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/parameters") =>
         {
-            authorize(&request, database, STAFF)
+            authorize(request, database, STAFF)
                 .and_then(|_| {
-                    print_requests::update_print_parameters(&request, database, slicer_queue)
+                    print_requests::update_print_parameters(request, database, slicer_queue)
                 })
                 .map(String::into_bytes)
         }
-        ("GET", STATS_PATH) => authorize(&request, database, STAFF)
-            .and_then(|_| stats::get_stats(&request, database))
+        ("GET", STATS_PATH) => authorize(request, database, STAFF)
+            .and_then(|_| stats::get_stats(request, database))
             .map(String::into_bytes),
         ("POST", "/api/v1/auth/login") => {
-            users::handle_login(&request, database, auth_config).map(String::into_bytes)
+            users::handle_login(request, database, auth_config).map(String::into_bytes)
         }
         ("POST", "/api/v1/auth/logout") => {
-            users::handle_logout(&request, database, auth_config).map(String::into_bytes)
+            users::handle_logout(request, database, auth_config).map(String::into_bytes)
         }
         ("GET", "/api/v1/auth/me") => {
-            users::current_user(&request, database).map(String::into_bytes)
+            users::current_user(request, database).map(String::into_bytes)
         }
         ("PATCH", "/api/v1/auth/password") => {
-            users::update_own_password(&request, database).map(String::into_bytes)
+            users::update_own_password(request, database).map(String::into_bytes)
         }
         ("GET", "/api/v1/operators") => {
-            users::list_operators(&request, database).map(String::into_bytes)
+            users::list_operators(request, database).map(String::into_bytes)
         }
         ("POST", "/api/v1/operators") => {
-            users::create_operator(&request, database).map(String::into_bytes)
+            users::create_operator(request, database).map(String::into_bytes)
         }
         ("PATCH", path) if path.starts_with(OPERATORS_PREFIX) && path.ends_with("/active") => {
-            users::set_operator_active(&request, database).map(String::into_bytes)
+            users::set_operator_active(request, database).map(String::into_bytes)
         }
         ("PATCH", path) if path.starts_with(OPERATORS_PREFIX) => {
-            users::update_operator(&request, database).map(String::into_bytes)
+            users::update_operator(request, database).map(String::into_bytes)
         }
         ("GET", "/api/v1/email-settings") => {
-            users::get_email_settings(&request, database, email_notifier).map(String::into_bytes)
+            users::get_email_settings(request, database, email_notifier).map(String::into_bytes)
         }
         ("PATCH", "/api/v1/email-settings") => {
-            users::update_email_settings(&request, database, email_notifier).map(String::into_bytes)
+            users::update_email_settings(request, database, email_notifier).map(String::into_bytes)
         }
         ("GET", "/api/v1/notifications") => {
-            notifications::list_notifications(&request, database, email_notifier)
+            notifications::list_notifications(request, database, email_notifier)
                 .map(String::into_bytes)
         }
 
         // Las atiende agenda.rs; acá solo se controla quién puede usarlas.
         ("POST", path) if path.starts_with(TRANSFERS_PREFIX) && path.ends_with("/upload") => {
-            transfers::start_upload(&request, database, transfers)
+            transfers::start_upload(request, database, transfers)
         }
         ("POST", path) if path.starts_with(TRANSFERS_PREFIX) && path.ends_with("/upload/chunk") => {
-            transfers::upload_chunk(&request, database, slicer_queue, transfers)
+            transfers::upload_chunk(request, database, slicer_queue, transfers)
         }
         ("POST", path) if path.starts_with(TRANSFERS_PREFIX) && path.ends_with("/download") => {
-            authorize(&request, database, STAFF)
-                .and_then(|_| transfers::start_download(&request, database, transfers))
+            authorize(request, database, STAFF)
+                .and_then(|_| transfers::start_download(request, database, transfers))
         }
         ("GET", path) if path.starts_with(TRANSFERS_PREFIX) && path.ends_with("/next") => {
-            authorize(&request, database, STAFF)
-                .and_then(|_| transfers::download_next(&request, database, transfers))
+            authorize(request, database, STAFF)
+                .and_then(|_| transfers::download_next(request, database, transfers))
         }
         (method, path) if is_agenda_path(path) => {
-            authorize(&request, database, agenda_roles(method, path))
-                .and_then(|_| handle_agenda_request(&request, database, email_notifier))
+            authorize(request, database, agenda_roles(method, path))
+                .and_then(|_| handle_agenda_request(request, database, email_notifier))
                 .map(String::into_bytes)
         }
         ("GET", path) if !path.starts_with("/api/") => {
@@ -175,7 +193,7 @@ pub(crate) fn handle_request(
     };
 
     let response = result.unwrap_or_else(|err| error_response(&err).into_bytes());
-    apply_cors(response, &request, cors_allowed_origin)
+    apply_cors(response, request, cors_allowed_origin)
 }
 
 fn error_response(error: &ApplicationError) -> String {

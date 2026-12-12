@@ -7,4 +7,4 @@ mod stats;
 mod transfers;
 mod users;
 
-pub(crate) use router::handle_request;
+pub(crate) use router::handle_http_request;
