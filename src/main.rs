@@ -72,7 +72,7 @@ fn main() -> Result<(), ApplicationError> {
         log_info("Loaded configuration from .env");
     }
 
-    let configuration = ServerConfiguration::load_from_dotenv(&dotenv);
+    let configuration = ServerConfiguration::load_from_dotenv(&dotenv)?;
     config::set_max_upload_bytes(configuration.max_upload_bytes);
     log_info(&format!(
         "Tamaño máximo de cada archivo subido: {} bytes",
