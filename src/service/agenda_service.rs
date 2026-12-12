@@ -19,6 +19,17 @@ use crate::slicer::gcode_info::read_gcode;
 use crate::utils::error::ApplicationError;
 use crate::utils::logger::log_info;
 
+/// Bloqueo de proceso para la planificación de la agenda.
+///
+/// Bajo la restricción operativa de despliegue con `replicas: 1` y
+/// `update_config.order: stop-first` en Docker Swarm, este `Mutex` de proceso es suficiente
+/// para evitar que dos pedidos concurrentes propongan el mismo horario en la misma
+/// impresora dentro de una misma réplica.
+///
+/// Para operaciones que modifican la agenda, el código de acceso a datos (`db::database::begin_write`)
+/// además adquiere un bloqueo asesor transaccional de PostgreSQL
+/// (`pg_advisory_xact_lock`), que protege entre transacciones y sobreviviría a un futuro
+/// escalado a múltiples réplicas si se elimina este `Mutex` de proceso.
 static AGENDA_LOCK: Mutex<()> = Mutex::new(());
 
 /// La hora del laboratorio. La agenda guarda horas "de reloj" (sin zona horaria), así
