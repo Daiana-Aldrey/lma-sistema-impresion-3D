@@ -369,7 +369,9 @@ mod tests {
 
     #[test]
     fn test_default_config() {
-        unsafe { env::remove_var("DATABASE_URL"); }
+        unsafe {
+            env::remove_var("DATABASE_URL");
+        }
         let dotenv = parse_dotenv("DATABASE_URL=postgres://localhost/test\n");
         let config = ServerConfiguration::load_from_dotenv(&dotenv).unwrap();
         assert_eq!(config.host, "0.0.0.0");

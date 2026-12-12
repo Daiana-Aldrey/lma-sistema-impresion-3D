@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use super::http::{Request, json_error};
+use super::http::{ClientInfo, Request, json_error};
 use crate::config::max_upload_bytes;
 use crate::utils::logger::{log_error, log_info};
 
@@ -140,10 +140,29 @@ where
     };
 
     let headers = collect_headers(tiny_req.headers());
+
+    // Información del cliente extraída de cabeceras de proxy reverso (Traefik).
+    // `X-Forwarded-For` puede contener una lista de IPs separadas por comas; se toma la primera.
+    // `X-Forwarded-Proto` indica si la conexión original fue HTTPS.
+    // Como fallback, se usa `remote_addr()` del socket.
+    let client_ip_from_proxy = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.split(',').next().map(|s| s.trim().to_string()));
+    let is_secure_from_proxy = headers
+        .get("x-forwarded-proto")
+        .map(|v| v == "https")
+        .unwrap_or(false);
+    let remote_addr = tiny_req.remote_addr().map(|addr| addr.ip().to_string());
+
+    let client_info = ClientInfo {
+        ip: client_ip_from_proxy.or(remote_addr),
+        is_secure: is_secure_from_proxy,
+    };
+
     let method = tiny_req.method().as_str().to_string();
     let url = tiny_req.url().to_string();
 
-    let raw_response = match Request::from_parts(&method, &url, headers, body) {
+    let raw_response = match Request::from_parts(&method, &url, headers, body, client_info) {
         Ok(request) => handler(&request),
         Err(err) => json_error(400, &err.to_string()).into_bytes(),
     };

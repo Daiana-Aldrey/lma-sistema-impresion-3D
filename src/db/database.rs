@@ -60,7 +60,7 @@ impl Database {
         let pool = runtime.block_on(
             PgPoolOptions::new()
                 .max_connections(if schema.is_some() { 2 } else { MAX_CONNECTIONS })
-                .min_connections(if schema.is_some() { 0 } else { 0 })
+                .min_connections(0)
                 .acquire_timeout(ACQUIRE_TIMEOUT)
                 .connect_with(options),
         )?;

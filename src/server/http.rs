@@ -3,6 +3,16 @@ use std::collections::HashMap;
 use crate::utils::error::ApplicationError;
 use crate::utils::json::json_escape;
 
+/// Información del cliente extraída de cabeceras de proxy reverso (Traefik) o del socket remoto.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct ClientInfo {
+    /// Dirección IP del cliente. Se extrae de `X-Forwarded-For` (primera IP de la lista) o,
+    /// como fallback, de `remote_addr()` del socket.
+    pub(crate) ip: Option<String>,
+    /// Indica si la conexión original llegó por HTTPS según `X-Forwarded-Proto`.
+    pub(crate) is_secure: bool,
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) struct Request {
     pub(crate) method: String,
@@ -10,6 +20,8 @@ pub(crate) struct Request {
     pub(crate) query: String,
     pub(crate) headers: HashMap<String, String>,
     pub(crate) body: Vec<u8>,
+    /// Información del cliente y protocolo original, extraída de cabeceras de proxy reverso.
+    pub(crate) client_info: ClientInfo,
 }
 
 impl Request {
@@ -18,6 +30,7 @@ impl Request {
         target: &str,
         headers: HashMap<String, String>,
         body: Vec<u8>,
+        client_info: ClientInfo,
     ) -> Result<Self, ApplicationError> {
         if method.is_empty() || !target.starts_with('/') {
             return Err(ApplicationError::BadRequest(
@@ -33,6 +46,7 @@ impl Request {
             query: query.to_string(),
             headers,
             body,
+            client_info,
         })
     }
 
@@ -58,7 +72,13 @@ impl Request {
             .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_string()))
             .collect();
 
-        Self::from_parts(method, target, headers, body.to_vec())
+        Self::from_parts(
+            method,
+            target,
+            headers,
+            body.to_vec(),
+            ClientInfo::default(),
+        )
     }
 
     pub(crate) fn cookie(&self, name: &str) -> Option<&str> {
@@ -111,9 +131,21 @@ pub(crate) fn binary_response(body: &[u8]) -> Vec<u8> {
     response
 }
 
-/// Agrega cabeceras CORS únicamente cuando hay un origen permitido configurado y el `Origin`
-/// de la petición coincide con él. En despliegue detrás del mismo origen (Traefik / proxy) no
-/// se emite ninguna cabecera `Access-Control-Allow-Origin`.
+/// Todas las respuestas del servidor incluyen `Connection: close`. Esto es intencional:
+/// `tiny_http` gestiona el keep-alive a nivel de socket, pero el cierre explícito simplifica
+/// el manejo de conexiones detrás de un proxy reverso (Traefik) que ya reutiliza conexiones
+/// hacia el backend. No hay riesgo de tuberías HTTP (HTTP pipelining) porque cada respuesta
+/// se envía completa antes de leer la siguiente petición.
+///
+/// Cabeceras de proxy reverso (Traefik):
+/// - `X-Forwarded-For`: IP del cliente original. Se toma la primera IP de la lista separada
+///   por comas. Se expone como `Request.client_info.ip`.
+/// - `X-Forwarded-Proto`: `https` o `http`, según el protocolo original del cliente. Se expone
+///   como `Request.client_info.is_secure`.
+///
+/// Estas cabeceras se leen en `server::handle_tiny_request` y se validan solo cuando provienen
+/// de un proxy de confianza (Traefik), nunca se reenvían al cliente.
+///
 pub(crate) fn apply_cors(
     raw_response: Vec<u8>,
     request: &Request,

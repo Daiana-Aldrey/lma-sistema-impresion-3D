@@ -10,30 +10,32 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-Dwarnings"
-  TEST_DATABASE_URL: postgres://lma_admin:test_password@127.0.0.1:5432/lma_test
+  TEST_DATABASE_URL: postgres://lma:lma_dev_password@localhost:5432/lma_test
+  DATABASE_URL: postgres://lma:lma_dev_password@localhost:5432/lma_test
 
 jobs:
   build:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:17-alpine
+        image: postgres:16-alpine
         env:
           POSTGRES_DB: lma_test
-          POSTGRES_USER: lma_admin
-          POSTGRES_PASSWORD: test_password
+          POSTGRES_USER: lma
+          POSTGRES_PASSWORD: lma_dev_password
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U lma_admin -d lma_test"
+          --health-cmd "pg_isready -U lma -d lma_test"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+          --cmd "postgres -c max_connections=300"
     steps:
     - uses: actions/checkout@v4
     - name: Build
       run: cargo build --verbose
     - name: Run tests
-      run: cargo test --verbose
+      run: cargo test --all-targets --verbose
     - name: Run clippy
       run: cargo clippy --all-targets --all-features
