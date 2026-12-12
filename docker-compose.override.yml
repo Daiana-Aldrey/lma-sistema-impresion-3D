@@ -23,13 +23,18 @@ services:
         condition: service_started
     environment:
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
-      DATABASE_URL: postgres://${POSTGRES_USER:-lma_admin}:${POSTGRES_PASSWORD:?Definí POSTGRES_PASSWORD en .env}@postgres:5432/${POSTGRES_DB:-lma}
+      DATABASE_URL: postgres://lma:lma_dev_password@postgres:5432/lma
       FILES_DIR: /app/data/files
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-LMAFIUBA}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-lab.ma@fi.uba.ar}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-***}
       ADMIN_PASSWORD_FILE: ""
+      SESSION_HOURS: ${SESSION_HOURS:-8}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-52428800}
       SMTP_HOST: ${SMTP_HOST:-mailhog}
       SMTP_PORT: ${SMTP_PORT:-1025}
+      SMTP_USER: ${SMTP_USER:-}
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       SMTP_PASSWORD_FILE: ""
       SMTP_TLS: ${SMTP_TLS:-none}
@@ -40,21 +45,22 @@ services:
       - default
 
   postgres:
-    image: postgres:17-alpine
+    image: postgres:16-alpine
+    command: ["postgres", "-c", "max_connections=300"]
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-lma}
-      POSTGRES_USER: ${POSTGRES_USER:-lma_admin}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Definí POSTGRES_PASSWORD en .env}
+      POSTGRES_DB: lma
+      POSTGRES_USER: lma
+      POSTGRES_PASSWORD: lma_dev_password
     volumes:
-      - postgres-data:/var/lib/postgresql/data
+      - lma-pg-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      test: ["CMD-SHELL", "pg_isready -U lma -d lma"]
       interval: 5s
       timeout: 5s
       retries: 10
       start_period: 10s
     ports:
-      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+      - "${POSTGRES_PORT:-5434}:5432"
     networks:
       - default
 
@@ -68,9 +74,9 @@ services:
 
 secrets: !reset {}
 
-volumes: !reset
+volumes:
   lma-dev-data:
-  postgres-data:
+  lma-pg-data:
 
 networks:
   default:
