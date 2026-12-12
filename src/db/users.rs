@@ -666,7 +666,7 @@ mod tests {
         let (expires_at,): (String,) = database
             .runtime
             .block_on(
-                sqlx::query_as("SELECT expires_at FROM sessions WHERE token = ?")
+                sqlx::query_as("SELECT expires_at FROM sessions WHERE token = $1")
                     .bind("token-1")
                     .fetch_one(&database.pool),
             )
