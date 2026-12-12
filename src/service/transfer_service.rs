@@ -5,7 +5,7 @@ use crate::models::print_file::{FileKey, gcode_file_name, model_download_name};
 use crate::models::print_request::validate_new_file;
 use crate::protocol::file_handler::FileHandler;
 use crate::protocol::{
-    Direction, InitialHeader, TransferRegistry, TransferStarted, UploadProgress,
+    Direction, InitialHeader, TransferFile, TransferRegistry, TransferStarted, UploadProgress,
 };
 use crate::slicer::stl_validation::check_model;
 use crate::utils::error::ApplicationError;
@@ -25,13 +25,13 @@ pub(crate) fn start_upload(
     header: &InitialHeader,
 ) -> Result<TransferStarted, ApplicationError> {
     validate_new_file(database.count_files(print_request_id)?, copies)?;
-    let (file_id, _) = database.create_empty_stl_file(
+    let key = database.create_empty_stl_file(
         print_request_id,
         &header.name,
         header.total_size,
         copies,
     )?;
-    Ok(transfers.start(Direction::Upload, file_id, header))
+    Ok(transfers.start(Direction::Upload, TransferFile::model(key), header))
 }
 
 /// Cuando llega el último segmento valida el modelo: si es válido lo encola para laminar,
@@ -43,14 +43,11 @@ pub(crate) fn receive_chunk(
     segment: &FileHandler,
     session_token: &str,
 ) -> Result<UploadProgress, ApplicationError> {
-    let progress =
-        transfers.receive_segment(segment, session_token, |file_id, offset, chunk| {
-            database.append_stl_chunk(file_id, offset, chunk)
-        })?;
-    if progress.finished
-        && let Some(key) = database.mark_stl_ready(progress.db_file_id)?
-    {
-        finish_upload(database, slicer_queue, key)?;
+    let progress = transfers.receive_segment(segment, session_token, |file, offset, chunk| {
+        database.append_stl_chunk(file.key, offset, chunk)
+    })?;
+    if progress.finished && database.mark_stl_ready(progress.file.key)? {
+        finish_upload(database, slicer_queue, progress.file.key)?;
     }
     Ok(progress)
 }
@@ -89,14 +86,9 @@ pub(crate) fn start_download(
     if is_gcode {
         ensure_gcode_is_ready(database, key)?;
     }
-    let (file_id, raw_name, size_bytes) = database
+    let (raw_name, size_bytes) = database
         .get_transfer_download_info(key, is_gcode)?
         .ok_or_else(|| ApplicationError::NotFound("archivo".into()))?;
-    if file_id <= 0 {
-        return Err(ApplicationError::InternalServerError(
-            "identificador de archivo inválido".into(),
-        ));
-    }
     let total_size = u32::try_from(size_bytes)
         .map_err(|_| ApplicationError::BadRequest("archivo > 4GB".into()))?;
     let download_name = if is_gcode {
@@ -111,9 +103,8 @@ pub(crate) fn start_download(
         session_token.to_string(),
     )
     .map_err(ApplicationError::BadRequest)?;
-    let encoded_id = (file_id << 1) | i64::from(is_gcode);
     Ok((
-        transfers.start(Direction::Download, encoded_id, &header),
+        transfers.start(Direction::Download, TransferFile { key, is_gcode }, &header),
         download_name,
     ))
 }
@@ -124,10 +115,8 @@ pub(crate) fn next_chunk(
     transfer_id: &str,
     session_token: &str,
 ) -> Result<FileHandler, ApplicationError> {
-    transfers.next_segment(transfer_id, session_token, |encoded_id, offset, len| {
-        let file_id = encoded_id >> 1;
-        let is_gcode = (encoded_id & 1) == 1;
-        database.get_transfer_chunk(file_id, is_gcode, offset, len)
+    transfers.next_segment(transfer_id, session_token, |file, offset, len| {
+        database.get_transfer_chunk(file.key, file.is_gcode, offset, len)
     })
 }
 

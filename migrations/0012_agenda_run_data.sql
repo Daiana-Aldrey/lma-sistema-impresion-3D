@@ -10,5 +10,5 @@
 -- Los intentos que terminaron antes de esta migración quedan con estas columnas vacías.
 ALTER TABLE agenda_entries ADD COLUMN started_at    TEXT;
 ALTER TABLE agenda_entries ADD COLUMN finished_at   TEXT;
-ALTER TABLE agenda_entries ADD COLUMN filament_mm   REAL CHECK (filament_mm IS NULL OR filament_mm > 0);
+ALTER TABLE agenda_entries ADD COLUMN filament_mm   DOUBLE PRECISION CHECK (filament_mm IS NULL OR filament_mm > 0);
 ALTER TABLE agenda_entries ADD COLUMN notes         TEXT;

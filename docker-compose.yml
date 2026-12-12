@@ -1,3 +1,4 @@
+
 services:
   frontend:
     image: ${LMA_FRONTEND_IMAGE:-registry.fi.uba.ar/lma/proyecto-lma-frontend:0.1.0}

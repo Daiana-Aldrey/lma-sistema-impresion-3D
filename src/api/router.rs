@@ -102,12 +102,7 @@ pub(crate) fn handle_http_request(
         ("POST", path) if path.starts_with(PRINT_REQUEST_PREFIX) && path.ends_with("/reject") => {
             authorize(request, database, STAFF)
                 .and_then(|user| {
-                    print_requests::reject_print_request(
-                        request,
-                        database,
-                        user.id,
-                        email_notifier,
-                    )
+                    print_requests::reject_print_request(request, database, user.id, email_notifier)
                 })
                 .map(String::into_bytes)
         }

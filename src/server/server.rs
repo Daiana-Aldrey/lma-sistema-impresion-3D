@@ -1,7 +1,7 @@
 //! Adaptador del servidor HTTP/1.1 basado en tiny_http.
 //!
 //! Mantiene un pool fijo de workers síncronos y cierre ordenado ante SIGTERM/SIGINT
-//! delegando en la biblioteca estándar todo el framing HTTP/1.1, keep-alive, 
+//! delegando en la biblioteca estándar todo el framing HTTP/1.1, keep-alive,
 //! chunked encoding entrante y lectura de encabezados detrás
 //! del proxy reverso.
 
@@ -30,7 +30,7 @@ fn max_body_size() -> usize {
         .saturating_add(BODY_OVERHEAD)
 }
 
-/// Control para solicitar cierre ordenado del servidor desde otro hilo 
+/// Control para solicitar cierre ordenado del servidor desde otro hilo
 #[derive(Clone)]
 pub(crate) struct ShutdownHandle {
     flag: Arc<AtomicBool>,
@@ -414,7 +414,10 @@ mod tests {
             tiny_http::Header::from_bytes("X-Forwarded-Proto", "https").unwrap(),
         ];
         let parsed = collect_headers(&raw);
-        assert_eq!(parsed.get("host").map(String::as_str), Some("lma.fi.uba.ar"));
+        assert_eq!(
+            parsed.get("host").map(String::as_str),
+            Some("lma.fi.uba.ar")
+        );
         assert_eq!(
             parsed.get("cookie").map(String::as_str),
             Some("a=1; lma_session=xyz")
@@ -430,11 +433,9 @@ mod tests {
         let raw = b"HTTP/1.1 201 Created\r\nSet-Cookie: lma_session=tok; HttpOnly\r\nContent-Type: application/json\r\nContent-Length: 9\r\nConnection: close\r\n\r\n{\"id\":42}";
         let tiny = to_tiny_response(raw);
         assert_eq!(tiny.status_code(), tiny_http::StatusCode(201));
-        assert!(
-            tiny.headers()
-                .iter()
-                .any(|h| h.field.equiv("Set-Cookie") && h.value.as_str() == "lma_session=tok; HttpOnly")
-        );
+        assert!(tiny.headers().iter().any(
+            |h| h.field.equiv("Set-Cookie") && h.value.as_str() == "lma_session=tok; HttpOnly"
+        ));
         assert!(
             !tiny
                 .headers()

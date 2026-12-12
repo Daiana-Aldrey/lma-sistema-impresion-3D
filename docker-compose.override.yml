@@ -16,9 +16,14 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mailhog:
+        condition: service_started
     environment:
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
-      DATABASE_URL: sqlite:///app/data/lma.db
+      DATABASE_URL: postgres://${POSTGRES_USER:-lma_admin}:${POSTGRES_PASSWORD:?Definí POSTGRES_PASSWORD en .env}@postgres:5432/${POSTGRES_DB:-lma}
       FILES_DIR: /app/data/files
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       ADMIN_PASSWORD_FILE: ""
@@ -34,6 +39,25 @@ services:
     networks: !reset
       - default
 
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-lma}
+      POSTGRES_USER: ${POSTGRES_USER:-lma_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Definí POSTGRES_PASSWORD en .env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    networks:
+      - default
+
   mailhog:
     image: mailhog/mailhog:v1.0.1
     ports:
@@ -46,6 +70,7 @@ secrets: !reset {}
 
 volumes: !reset
   lma-dev-data:
+  postgres-data:
 
 networks:
   default:

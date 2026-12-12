@@ -7,7 +7,7 @@ use sqlx::query::QueryAs;
 use std::path::PathBuf;
 
 use super::Database;
-use super::database::Transaction;
+use super::database::{Transaction, begin_write};
 use super::file_store::FileStore;
 #[cfg(test)]
 use super::notifications::insert_notification;
@@ -23,10 +23,10 @@ use crate::models::status::{GcodeOrigin, PieceStatus, PrintRequestStatus, Slicin
 use crate::models::print_request::NewPrintFile;
 use crate::utils::error::ApplicationError;
 
-/// Columnas que se insertan al crear una solicitud (sin id ni created_at, que los pone SQLite).
+/// Columnas que se insertan al crear una solicitud (sin id ni created_at, que genera la base).
 const INSERT_COLUMNS: &str = "name, email, description, material, layer_height, \
      infill_percent, infill_pattern, supports, orientation, quality, params_unknown";
-const INSERT_PLACEHOLDERS: &str = "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?";
+const INSERT_PLACEHOLDERS: &str = "$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11";
 /// Columnas que se leen de vuelta: los campos de `PrintRequestRow`.
 const REQUEST_COLUMNS: &str = "id, name, email, description, created_at, status, material, \
      layer_height, infill_percent, infill_pattern, supports, orientation, quality, params_unknown, \
@@ -258,9 +258,9 @@ impl Database {
         bytes: &[u8],
     ) -> Result<StlFile, ApplicationError> {
         self.runtime.block_on(async {
-            let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+            let mut transaction = begin_write(&self.pool).await?;
             let (file_number,): (i64,) = sqlx::query_as(
-                "SELECT COALESCE(MAX(file_number), 0) + 1 FROM print_files WHERE print_request_id = ?",
+                "SELECT COALESCE(MAX(file_number), 0) + 1 FROM print_files WHERE print_request_id = $1",
             )
             .bind(print_request_id)
             .fetch_one(&mut *transaction)
@@ -284,7 +284,7 @@ impl Database {
         self.files.write(&model_path, bytes)?;
         let query = format!(
             "INSERT INTO print_files (print_request_id, file_number, file_name, model_path, size_bytes) \
-             VALUES (?, ?, ?, ?, ?) RETURNING {FILE_COLUMNS}"
+             VALUES ($1, $2, $3, $4, $5) RETURNING {FILE_COLUMNS}"
         );
         Ok(sqlx::query_as(AssertSqlSafe(query))
             .bind(key.print_request_id)
@@ -298,7 +298,7 @@ impl Database {
 
     pub(crate) fn get_file(&self, key: FileKey) -> Result<Option<StlFile>, ApplicationError> {
         let query = format!(
-            "SELECT {FILE_COLUMNS} FROM print_files WHERE print_request_id = ? AND file_number = ?"
+            "SELECT {FILE_COLUMNS} FROM print_files WHERE print_request_id = $1 AND file_number = $2"
         );
         let row: Option<StlFileRow> = self.runtime.block_on(
             sqlx::query_as(AssertSqlSafe(query))
@@ -315,7 +315,7 @@ impl Database {
     ) -> Result<Option<(String, Option<String>)>, ApplicationError> {
         Ok(self.runtime.block_on(
             sqlx::query_as(
-                "SELECT model_path, gcode_path FROM print_files WHERE print_request_id = ? AND file_number = ?",
+                "SELECT model_path, gcode_path FROM print_files WHERE print_request_id = $1 AND file_number = $2",
             )
             .bind(key.print_request_id)
             .bind(key.file_number)
@@ -355,8 +355,8 @@ impl Database {
     ) -> Result<(), ApplicationError> {
         self.runtime.block_on(
             sqlx::query(
-                "UPDATE print_files SET slicing_status = 'error', slicing_error = ? \
-                    WHERE print_request_id = ? AND file_number = ? AND gcode_origin = 'auto'",
+                "UPDATE print_files SET slicing_status = 'error', slicing_error = $1 \
+                    WHERE print_request_id = $2 AND file_number = $3 AND gcode_origin = 'auto'",
             )
             .bind(message)
             .bind(key.print_request_id)
@@ -391,13 +391,13 @@ impl Database {
         file_name: &str,
         total_size: u32,
         copies: u32,
-    ) -> Result<(i64, FileKey), ApplicationError> {
+    ) -> Result<FileKey, ApplicationError> {
         self.runtime.block_on(async {
-            let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+            let mut tx = begin_write(&self.pool).await?;
 
             let next: Option<(i64,)> = sqlx::query_as(
-                "SELECT COALESCE((SELECT MAX(file_number) FROM print_files WHERE print_request_id = ?1), 0) + 1 \
-                 FROM print_requests WHERE id = ?1",
+                "SELECT COALESCE((SELECT MAX(file_number) FROM print_files WHERE print_request_id = $1), 0) + 1 \
+                 FROM print_requests WHERE id = $1",
             )
                 .bind(print_request_id)
                 .fetch_optional(&mut *tx)
@@ -411,23 +411,23 @@ impl Database {
             };
             let model_path = FileStore::model_path(key, file_name);
 
-            let (id,): (i64,) = sqlx::query_as(
+            sqlx::query(
                 "INSERT INTO print_files (print_request_id, file_number, file_name, model_path, size_bytes) \
-                 VALUES (?, ?, ?, ?, ?) RETURNING rowid",
+                 VALUES ($1, $2, $3, $4, $5)",
             )
                 .bind(print_request_id)
                 .bind(file_number)
                 .bind(file_name)
                 .bind(&model_path)
                 .bind(i64::from(total_size))
-                .fetch_one(&mut *tx)
+                .execute(&mut *tx)
                 .await?;
 
             for _ in 0..copies.max(1) {
                 sqlx::query(
                     "INSERT INTO pieces (print_request_id, piece_number, file_number) \
-                     VALUES (?1, (SELECT COALESCE(MAX(piece_number), 0) + 1 FROM pieces \
-                                  WHERE print_request_id = ?1), ?2)",
+                     VALUES ($1, (SELECT COALESCE(MAX(piece_number), 0) + 1 FROM pieces \
+                                  WHERE print_request_id = $1), $2)",
                 )
                     .bind(print_request_id)
                     .bind(file_number)
@@ -437,38 +437,33 @@ impl Database {
 
             self.files.create(&model_path, u64::from(total_size))?;
             tx.commit().await?;
-            Ok((id, key))
+            Ok(key)
         })
-    }
-
-    fn paths_by_id(&self, id: i64) -> Result<(String, Option<String>), ApplicationError> {
-        let row: Option<(String, Option<String>)> = self.runtime.block_on(
-            sqlx::query_as("SELECT model_path, gcode_path FROM print_files WHERE rowid = ?")
-                .bind(id)
-                .fetch_optional(&self.pool),
-        )?;
-        row.ok_or_else(|| ApplicationError::NotFound(format!("el archivo {}", id)))
     }
 
     /// Escribe `chunk` en `offset` del archivo en disco, sin tocar el resto. No deja
     /// escribir más allá del tamaño que se declaró al crear el archivo.
     pub(crate) fn append_stl_chunk(
         &self,
-        id: i64,
+        key: FileKey,
         offset: u64,
         chunk: &[u8],
     ) -> Result<(), ApplicationError> {
         let row: Option<(String, i64)> = self.runtime.block_on(
-            sqlx::query_as("SELECT model_path, size_bytes FROM print_files WHERE rowid = ?")
-                .bind(id)
-                .fetch_optional(&self.pool),
+            sqlx::query_as(
+                "SELECT model_path, size_bytes FROM print_files \
+                 WHERE print_request_id = $1 AND file_number = $2",
+            )
+            .bind(key.print_request_id)
+            .bind(key.file_number)
+            .fetch_optional(&self.pool),
         )?;
         let (model_path, size_bytes) =
-            row.ok_or_else(|| ApplicationError::NotFound(format!("el archivo {}", id)))?;
+            row.ok_or_else(|| ApplicationError::NotFound(format!("el archivo {}", key)))?;
         if offset + chunk.len() as u64 > size_bytes as u64 {
             return Err(ApplicationError::BadRequest(format!(
                 "el chunk en {} se pasa del tamaño del archivo {}",
-                offset, id
+                offset, key
             )));
         }
         Ok(self.files.write_at(&model_path, offset, chunk)?)
@@ -478,21 +473,21 @@ impl Database {
         &self,
         key: FileKey,
         is_gcode: bool,
-    ) -> Result<Option<(i64, String, i64)>, ApplicationError> {
-        let row: Option<(i64, String, i64, Option<String>)> = self.runtime.block_on(
+    ) -> Result<Option<(String, i64)>, ApplicationError> {
+        let row: Option<(String, i64, Option<String>)> = self.runtime.block_on(
             sqlx::query_as(
-                "SELECT rowid, file_name, size_bytes, gcode_path FROM print_files \
-                 WHERE print_request_id = ? AND file_number = ?",
+                "SELECT file_name, size_bytes, gcode_path FROM print_files \
+                 WHERE print_request_id = $1 AND file_number = $2",
             )
             .bind(key.print_request_id)
             .bind(key.file_number)
             .fetch_optional(&self.pool),
         )?;
-        let Some((id, file_name, size_bytes, gcode_path)) = row else {
+        let Some((file_name, size_bytes, gcode_path)) = row else {
             return Ok(None);
         };
         if !is_gcode {
-            return Ok(Some((id, file_name, size_bytes)));
+            return Ok(Some((file_name, size_bytes)));
         }
         match gcode_path {
             Some(gcode_path) => {
@@ -502,7 +497,7 @@ impl Database {
                         key
                     ))
                 })?;
-                Ok(Some((id, file_name, size)))
+                Ok(Some((file_name, size)))
             }
             None => Ok(None),
         }
@@ -510,15 +505,17 @@ impl Database {
 
     pub(crate) fn get_transfer_chunk(
         &self,
-        id: i64,
+        key: FileKey,
         is_gcode: bool,
         offset: u64,
         len: usize,
     ) -> Result<Vec<u8>, ApplicationError> {
-        let (model_path, gcode_path) = self.paths_by_id(id)?;
+        let (model_path, gcode_path) = self
+            .file_paths(key)?
+            .ok_or_else(|| ApplicationError::NotFound(format!("el archivo {}", key)))?;
         let path = if is_gcode {
             gcode_path.ok_or_else(|| {
-                ApplicationError::NotFound(format!("el G-code del archivo {}", id))
+                ApplicationError::NotFound(format!("el G-code del archivo {}", key))
             })?
         } else {
             model_path
@@ -526,21 +523,18 @@ impl Database {
         Ok(self.files.read_at(&path, offset, len)?)
     }
     ///Indicates the state of the file for the slicer
-    pub(crate) fn mark_stl_ready(&self, id: i64) -> Result<Option<FileKey>, ApplicationError> {
-        let row: Option<(i64, i64)> = self.runtime.block_on(
-            sqlx::query_as(
+    pub(crate) fn mark_stl_ready(&self, key: FileKey) -> Result<bool, ApplicationError> {
+        let result = self.runtime.block_on(
+            sqlx::query(
                 "UPDATE print_files \
                  SET slicing_status = 'pending', slicing_error = NULL \
-                 WHERE rowid = ? \
-                 RETURNING print_request_id, file_number",
+                 WHERE print_request_id = $1 AND file_number = $2",
             )
-            .bind(id)
-            .fetch_optional(&self.pool),
+            .bind(key.print_request_id)
+            .bind(key.file_number)
+            .execute(&self.pool),
         )?;
-        Ok(row.map(|(print_request_id, file_number)| FileKey {
-            print_request_id,
-            file_number,
-        }))
+        Ok(result.rows_affected() > 0)
     }
     #[cfg(test)]
     pub(crate) fn create_print_request(
@@ -564,7 +558,7 @@ impl Database {
         files: &[NewPrintFile],
     ) -> Result<PrintRequestDetail, ApplicationError> {
         let (request_row, file_rows, piece_rows) = self.runtime.block_on(async {
-            let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+            let mut transaction = begin_write(&self.pool).await?;
 
             let insert_request = format!(
                 "INSERT INTO print_requests ({INSERT_COLUMNS}) VALUES ({INSERT_PLACEHOLDERS}) \
@@ -578,7 +572,7 @@ impl Database {
 
             let insert_piece = format!(
                 "INSERT INTO pieces (print_request_id, piece_number, file_number) \
-                 VALUES (?, ?, ?) RETURNING {PIECE_COLUMNS}"
+                 VALUES ($1, $2, $3) RETURNING {PIECE_COLUMNS}"
             );
             let mut file_rows: Vec<StlFileRow> = Vec::with_capacity(files.len());
             let mut piece_rows: Vec<PieceRow> = Vec::new();
@@ -643,7 +637,7 @@ impl Database {
     }
     pub(crate) fn count_files(&self, print_request_id: i64) -> Result<i64, ApplicationError> {
         let (count,): (i64,) = self.runtime.block_on(
-            sqlx::query_as("SELECT COUNT(*) FROM print_files WHERE print_request_id = ?")
+            sqlx::query_as("SELECT COUNT(*) FROM print_files WHERE print_request_id = $1")
                 .bind(print_request_id)
                 .fetch_one(&self.pool),
         )?;
@@ -652,7 +646,7 @@ impl Database {
 
     pub(crate) fn delete_pieces_for_file(&self, key: FileKey) -> Result<(), ApplicationError> {
         self.runtime.block_on(
-            sqlx::query("DELETE FROM pieces WHERE print_request_id = ? AND file_number = ?")
+            sqlx::query("DELETE FROM pieces WHERE print_request_id = $1 AND file_number = $2")
                 .bind(key.print_request_id)
                 .bind(key.file_number)
                 .execute(&self.pool),
@@ -689,8 +683,8 @@ impl Transaction<'_> {
         let updated = self.runtime.block_on(
             sqlx::query(
                 "UPDATE print_files \
-                    SET gcode_path = ?, estimated_minutes = ?, filament_mm = ?, slicing_status = 'done', slicing_error = NULL \
-                    WHERE print_request_id = ? AND file_number = ? AND gcode_origin = 'auto'",
+                    SET gcode_path = $1, estimated_minutes = $2, filament_mm = $3, slicing_status = 'done', slicing_error = NULL \
+                    WHERE print_request_id = $4 AND file_number = $5 AND gcode_origin = 'auto'",
             )
             .bind(&gcode_path)
             .bind(gcode.estimated_minutes)
@@ -722,7 +716,7 @@ impl Transaction<'_> {
         let (started,): (i64,) = self.runtime.block_on(
             sqlx::query_as(
                 "SELECT COUNT(*) FROM pieces \
-                 WHERE print_request_id = ? AND status IN ('en_ejecucion', 'finalizada')",
+                 WHERE print_request_id = $1 AND status IN ('en_ejecucion', 'finalizada')",
             )
             .bind(print_request_id)
             .fetch_one(&mut *self.connection),
@@ -737,10 +731,10 @@ impl Transaction<'_> {
     ) -> Result<(), ApplicationError> {
         self.runtime.block_on(
             sqlx::query(
-                "UPDATE print_requests SET material_updated = ?, layer_height_updated = ?, \
-                    infill_percent_updated = ?, infill_pattern_updated = ?, supports_updated = ?, \
-                    orientation_updated = ?, quality_updated = ? \
-                 WHERE id = ?",
+                "UPDATE print_requests SET material_updated = $1, layer_height_updated = $2, \
+                    infill_percent_updated = $3, infill_pattern_updated = $4, supports_updated = $5, \
+                    orientation_updated = $6, quality_updated = $7 \
+                 WHERE id = $8",
             )
             .bind(updated.material.as_deref())
             .bind(updated.layer_height)
@@ -764,7 +758,7 @@ impl Transaction<'_> {
         let files: Vec<(i64,)> = self.runtime.block_on(
             sqlx::query_as(
                 "UPDATE print_files SET slicing_status = 'pending', slicing_error = NULL \
-                 WHERE print_request_id = ? AND gcode_origin = 'auto' RETURNING file_number",
+                 WHERE print_request_id = $1 AND gcode_origin = 'auto' RETURNING file_number",
             )
             .bind(print_request_id)
             .fetch_all(&mut *self.connection),
@@ -789,7 +783,7 @@ async fn slicing_parameters(
                 COALESCE(infill_pattern_updated, infill_pattern), \
                 COALESCE(supports_updated, supports), \
                 COALESCE(quality_updated, quality) \
-         FROM print_requests WHERE id = ?",
+         FROM print_requests WHERE id = $1",
     )
     .bind(print_request_id)
     .fetch_optional(connection)
@@ -991,7 +985,7 @@ mod tests {
             .block_on(
                 sqlx::query(
                     "UPDATE print_files SET slicing_status = 'done', gcode_origin = 'operador' \
-                     WHERE print_request_id = ? AND file_number = ?",
+                     WHERE print_request_id = $1 AND file_number = $2",
                 )
                 .bind(operator.print_request_id)
                 .bind(operator.file_number)
@@ -1066,12 +1060,23 @@ mod tests {
     fn test_create_print_request_with_files_is_all_or_nothing() {
         let database = test_database();
         // Falla al guardar la segunda pieza: no tiene que quedar ni la solicitud ni los archivos.
+        // En PostgreSQL un trigger llama a una función, así que primero se crea la función que falla.
         database
             .runtime
             .block_on(
                 sqlx::query(
-                    "CREATE TRIGGER fail_pieces BEFORE INSERT ON pieces WHEN NEW.piece_number = 2 \
-                     BEGIN SELECT RAISE(ABORT, 'falla de prueba'); END",
+                    "CREATE FUNCTION fail_for_test() RETURNS trigger LANGUAGE plpgsql \
+                     AS $$ BEGIN RAISE EXCEPTION 'falla de prueba'; END $$",
+                )
+                .execute(&database.pool),
+            )
+            .unwrap();
+        database
+            .runtime
+            .block_on(
+                sqlx::query(
+                    "CREATE TRIGGER fail_pieces BEFORE INSERT ON pieces FOR EACH ROW \
+                     WHEN (NEW.piece_number = 2) EXECUTE FUNCTION fail_for_test()",
                 )
                 .execute(&database.pool),
             )
@@ -1145,7 +1150,7 @@ mod tests {
             .block_on(
                 sqlx::query_as(
                     "SELECT slicing_status, slicing_error FROM print_files \
-                     WHERE print_request_id = ? AND file_number = ?",
+                     WHERE print_request_id = $1 AND file_number = $2",
                 )
                 .bind(key.print_request_id)
                 .bind(key.file_number)
@@ -1271,7 +1276,7 @@ mod tests {
         original.extend((0..140_000u32).map(|i| (i % 251) as u8));
         let total_size = original.len() as u32;
 
-        let (id, file_key) = database
+        let file_key = database
             .create_empty_stl_file(request.id, "pieza.stl", total_size, 2)
             .unwrap();
         assert_eq!(file_key, key(request.id, 1));
@@ -1279,48 +1284,48 @@ mod tests {
         let c0 = &original[..65_536];
         let c1 = &original[65_536..131_072];
         let c2 = &original[131_072..];
-        database.append_stl_chunk(id, 0, c0).unwrap();
-        database.append_stl_chunk(id, 65_536, c1).unwrap();
-        database.append_stl_chunk(id, 131_072, c2).unwrap();
+        database.append_stl_chunk(file_key, 0, c0).unwrap();
+        database.append_stl_chunk(file_key, 65_536, c1).unwrap();
+        database.append_stl_chunk(file_key, 131_072, c2).unwrap();
 
         assert!(
             database
-                .append_stl_chunk(id, total_size as u64, b"x")
+                .append_stl_chunk(file_key, total_size as u64, b"x")
                 .is_err()
         );
-        assert!(database.append_stl_chunk(999_999, 0, b"x").is_err());
+        assert!(database.append_stl_chunk(key(999_999, 1), 0, b"x").is_err());
 
-        assert_eq!(database.mark_stl_ready(id).unwrap(), Some(file_key));
+        assert!(database.mark_stl_ready(file_key).unwrap());
         assert_eq!(database.get_stl(file_key).unwrap().unwrap(), original);
 
         let (_, files, pieces) = &database.list_print_requests_with_files().unwrap()[0];
         assert_eq!(files.len(), 1);
         assert_eq!(pieces.len(), 2);
 
-        let (dl_id, dl_name, dl_size) = database
+        let (dl_name, dl_size) = database
             .get_transfer_download_info(file_key, false)
             .unwrap()
             .unwrap();
         assert_eq!(
-            (dl_id, dl_name.as_str(), dl_size),
-            (id, "pieza.stl", total_size as i64)
+            (dl_name.as_str(), dl_size),
+            ("pieza.stl", total_size as i64)
         );
         assert_eq!(
             database
-                .get_transfer_chunk(dl_id, false, 65_536, c1.len())
+                .get_transfer_chunk(file_key, false, 65_536, c1.len())
                 .unwrap(),
             c1
         );
 
         agenda_operations::save_sliced_gcode(&database, file_key, &read_gcode("G28\nG1 X10\n"))
             .unwrap();
-        let (g_id, _, g_size) = database
+        let (_, g_size) = database
             .get_transfer_download_info(file_key, true)
             .unwrap()
             .unwrap();
         assert_eq!(
             database
-                .get_transfer_chunk(g_id, true, 0, g_size as usize)
+                .get_transfer_chunk(file_key, true, 0, g_size as usize)
                 .unwrap(),
             b"G28\nG1 X10\n"
         );
@@ -1329,18 +1334,20 @@ mod tests {
     fn test_models_and_gcode_live_on_disk_and_the_database_keeps_their_paths() {
         let database = test_database();
         let request = print_requests_service::create_request(&database, &new_request()).unwrap();
-        let (id, file_key) = database
+        let file_key = database
             .create_empty_stl_file(request.id, "Avión.STL", 7, 1)
             .unwrap();
-        database.append_stl_chunk(id, 0, b"solid a").unwrap();
+        database.append_stl_chunk(file_key, 0, b"solid a").unwrap();
         agenda_operations::save_sliced_gcode(&database, file_key, &read_gcode("G28\n")).unwrap();
 
         let (model_path, gcode_path): (String, Option<String>) = database
             .runtime
             .block_on(
-                sqlx::query_as("SELECT model_path, gcode_path FROM print_files WHERE rowid = ?")
-                    .bind(id)
-                    .fetch_one(&database.pool),
+                sqlx::query_as(
+                    "SELECT model_path, gcode_path FROM print_files WHERE print_request_id = $1",
+                )
+                .bind(request.id)
+                .fetch_one(&database.pool),
             )
             .unwrap();
         assert_eq!(model_path, format!("{}/1.stl", request.id));
@@ -1361,8 +1368,11 @@ mod tests {
         let columns: Vec<(String,)> = database
             .runtime
             .block_on(
-                sqlx::query_as("SELECT name FROM pragma_table_info('print_files')")
-                    .fetch_all(&database.pool),
+                sqlx::query_as(
+                    "SELECT column_name::text FROM information_schema.columns \
+                     WHERE table_schema = current_schema() AND table_name = 'print_files'",
+                )
+                .fetch_all(&database.pool),
             )
             .unwrap();
         let columns: Vec<&str> = columns.iter().map(|(name,)| name.as_str()).collect();

@@ -1,6 +1,7 @@
 use std::time::Instant;
 
 use super::initial_header::InitialHeader;
+use crate::models::print_file::FileKey;
 
 pub(crate) const FILE_SEGMENT_BYTES: usize = 64 * 1024; // 64 KB
 
@@ -10,9 +11,25 @@ pub(crate) enum Direction {
     Download,
 }
 
+/// Qué archivo mueve una transferencia: el modelo o su G-code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TransferFile {
+    pub(crate) key: FileKey,
+    pub(crate) is_gcode: bool,
+}
+
+impl TransferFile {
+    pub(crate) fn model(key: FileKey) -> Self {
+        Self {
+            key,
+            is_gcode: false,
+        }
+    }
+}
+
 pub(super) struct TransferSession {
     pub(super) direction: Direction,
-    pub(super) db_file_id: i64,
+    pub(super) file: TransferFile,
     pub(super) session_token: String,
     pub(super) total_size: u32,
     pub(super) total_segments: u16,
@@ -21,12 +38,12 @@ pub(super) struct TransferSession {
 }
 
 impl TransferSession {
-    pub(super) fn new(direction: Direction, db_file_id: i64, header: &InitialHeader) -> Self {
+    pub(super) fn new(direction: Direction, file: TransferFile, header: &InitialHeader) -> Self {
         let total_segments =
             u64::from(header.total_size).div_ceil(FILE_SEGMENT_BYTES as u64) as u16;
         Self {
             direction,
-            db_file_id,
+            file,
             session_token: header.session_token.clone(),
             total_size: header.total_size,
             total_segments,
