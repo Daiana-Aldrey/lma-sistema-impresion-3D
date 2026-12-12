@@ -4,6 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use crate::utils::error::ApplicationError;
+
 /// Tamaño máximo de cualquier archivo subido (STL, OBJ o G-code). Es el mismo valor para el
 /// alta de la subida, para el cuerpo de cada petición y para la validación del modelo.
 pub(crate) const DEFAULT_MAX_UPLOAD_BYTES: u64 = 50 * 1024 * 1024;
@@ -106,15 +108,18 @@ pub(crate) struct ServerConfiguration {
 
 impl ServerConfiguration {
     #[cfg(test)]
-    pub(crate) fn load_from_environment_variables() -> Self {
+    #[allow(dead_code)]
+    pub(crate) fn load_from_environment_variables() -> Result<Self, ApplicationError> {
         Self::from_lookup(|name| lookup_env(&HashMap::new(), name))
     }
 
-    pub(crate) fn load_from_dotenv(dotenv: &HashMap<String, String>) -> Self {
+    pub(crate) fn load_from_dotenv(
+        dotenv: &HashMap<String, String>,
+    ) -> Result<Self, ApplicationError> {
         Self::from_lookup(|name| lookup_env(dotenv, name))
     }
 
-    fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
+    fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self, ApplicationError> {
         let host = get("HOST").unwrap_or_else(|| "0.0.0.0".to_string());
 
         let port = get("PORT")
@@ -122,7 +127,20 @@ impl ServerConfiguration {
             .parse::<u16>()
             .unwrap_or(8080);
 
-        let database_url = get("DATABASE_URL").unwrap_or_default();
+        let database_url = get("DATABASE_URL")
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| {
+                ApplicationError::InternalServerError(
+                    "DATABASE_URL no está definida. Configurá la variable de entorno DATABASE_URL con el esquema postgres:// o postgresql://".to_string(),
+                )
+            })?;
+        if !database_url.starts_with("postgres://") && !database_url.starts_with("postgresql://") {
+            return Err(ApplicationError::InternalServerError(format!(
+                "DATABASE_URL debe usar el esquema postgres:// o postgresql://, se recibió: {}",
+                database_url
+            )));
+        }
 
         let static_dir = get("STATIC_DIR").unwrap_or_else(|| "frontend/dist".to_string());
 
@@ -133,7 +151,7 @@ impl ServerConfiguration {
 
         let max_upload_bytes = parse_max_upload_bytes(get("MAX_UPLOAD_BYTES"));
 
-        ServerConfiguration {
+        Ok(Self {
             host,
             port,
             database_url,
@@ -141,7 +159,7 @@ impl ServerConfiguration {
             files_dir: PathBuf::from(files_dir),
             cors_allowed_origin,
             max_upload_bytes,
-        }
+        })
     }
 
     pub(crate) fn get_address(&self) -> String {
@@ -351,10 +369,12 @@ mod tests {
 
     #[test]
     fn test_default_config() {
-        let config = ServerConfiguration::load_from_environment_variables();
+        unsafe { env::remove_var("DATABASE_URL"); }
+        let dotenv = parse_dotenv("DATABASE_URL=postgres://localhost/test\n");
+        let config = ServerConfiguration::load_from_dotenv(&dotenv).unwrap();
         assert_eq!(config.host, "0.0.0.0");
         assert_eq!(config.port, 8080);
-        assert_eq!(config.database_url, "");
+        assert_eq!(config.database_url, "postgres://localhost/test");
         assert_eq!(config.static_dir, PathBuf::from("frontend/dist"));
         assert_eq!(config.files_dir, PathBuf::from("data/files"));
         assert_eq!(config.cors_allowed_origin, None);
@@ -482,6 +502,7 @@ mod tests {
             EMPTY=
             MALFORMED_LINE
             PORT='9090'
+            DATABASE_URL=postgres://localhost/test
             "#,
         );
         assert_eq!(dotenv.get("SMTP_HOST").map(String::as_str), Some("mock"));
@@ -500,7 +521,7 @@ mod tests {
         let default_from = EmailConfig::load_from_dotenv(&parse_dotenv("SMTP_HOST=mailhog"));
         assert_eq!(default_from.from_address, "lab.ma@fi.uba.ar");
 
-        let server = ServerConfiguration::load_from_dotenv(&dotenv);
+        let server = ServerConfiguration::load_from_dotenv(&dotenv).unwrap();
         assert_eq!(server.port, 9090);
     }
 
