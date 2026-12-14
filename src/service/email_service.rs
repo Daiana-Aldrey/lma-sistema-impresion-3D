@@ -5,6 +5,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::Duration;
@@ -17,10 +18,12 @@ use crate::config::{DEFAULT_PUBLIC_URL, EmailConfig, LAB_EMAIL_FROM, SmtpTlsMode
 use crate::db::Database;
 use crate::models::agenda::{EmailSenderMode, NotificationRecord, PendingNotification};
 use crate::utils::error::ApplicationError;
+use crate::utils::workers::{WorkerSet, catch_panic};
 use crate::utils::{log_error, log_info};
 
 const RETRY_INTERVAL: Duration = Duration::from_secs(60);
 const SMTP_TIMEOUT: Duration = Duration::from_secs(15);
+const MOCK_ACCEPT_POLL: Duration = Duration::from_millis(50);
 
 #[derive(Clone)]
 pub(crate) struct EmailNotifier {
@@ -71,7 +74,11 @@ impl EmailNotifier {
 /// configurado, devuelve un notificador inactivo y los correos solo quedan en la base.
 /// Si `SMTP_HOST=mock`, levanta un servidor SMTP de juguete en `127.0.0.1` que registra
 /// cada correo recibido en la consola.
-pub(crate) fn start_worker(mut config: EmailConfig, database: Arc<Database>) -> EmailNotifier {
+pub(crate) fn start_worker(
+    mut config: EmailConfig,
+    database: Arc<Database>,
+    workers: &mut WorkerSet,
+) -> EmailNotifier {
     if config.smtp_host.is_none() {
         log_info(&format!(
             "Email worker disabled (SMTP_HOST not set; sender configured as {})",
@@ -81,7 +88,7 @@ pub(crate) fn start_worker(mut config: EmailConfig, database: Arc<Database>) -> 
     }
 
     if config.is_mock() {
-        match start_mock_smtp_server() {
+        match start_mock_smtp_server(workers) {
             Ok(mock_port) => {
                 log_info(&format!(
                     "Mock SMTP server listening on 127.0.0.1:{} (from {})",
@@ -115,7 +122,7 @@ pub(crate) fn start_worker(mut config: EmailConfig, database: Arc<Database>) -> 
 
     let (sender, receiver) = mpsc::channel::<()>();
 
-    thread::spawn(move || {
+    let spawned = workers.spawn("email-outbox", move || {
         process_pending(&database, |notification| {
             send_with_transport(&transport, &from_mailbox, notification)
         });
@@ -137,6 +144,10 @@ pub(crate) fn start_worker(mut config: EmailConfig, database: Arc<Database>) -> 
             }
         }
     });
+    if let Err(err) = spawned {
+        log_error(&format!("Could not start the email worker: {}", err));
+        return EmailNotifier::without_worker(config);
+    }
 
     EmailNotifier {
         sender: Some(sender),
@@ -160,7 +171,11 @@ where
     };
 
     for notification in pending {
-        match send_fn(&notification) {
+        // Un pánico en un envío no debe impedir los siguientes: el correo queda pendiente
+        // y se reintenta en la próxima pasada, como cualquier otro fallo.
+        let outcome = catch_panic(|| send_fn(&notification))
+            .unwrap_or_else(|message| Err(format!("pánico durante el envío: {message}")));
+        match outcome {
             Ok(()) => {
                 if let Err(err) = database.mark_notification_sent(notification.id) {
                     log_error(&format!(
@@ -254,21 +269,36 @@ fn send_with_transport(
 
 /// Inicia un receptor SMTP de juguete sobre TCP local (127.0.0.1:0) que acepta correos
 /// enviados por lettre y los muestra en la consola.
-fn start_mock_smtp_server() -> Result<u16, String> {
+fn start_mock_smtp_server(workers: &mut WorkerSet) -> Result<u16, String> {
     let listener =
         TcpListener::bind("127.0.0.1:0").map_err(|err| format!("bind TCP falló: {}", err))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|err| format!("set_nonblocking falló: {}", err))?;
     let port = listener
         .local_addr()
         .map_err(|err| format!("local_addr falló: {}", err))?
         .port();
 
-    thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let _ = serve_smtp_connection(stream, |mail_from, rcpt_to, data| {
-                log_mock_email(mail_from, rcpt_to, data);
-            });
-        }
-    });
+    let stop = workers.stop_flag();
+    workers
+        .spawn("smtp-mock", move || {
+            while !stop.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = serve_smtp_connection(stream, |mail_from, rcpt_to, data| {
+                            log_mock_email(mail_from, rcpt_to, data);
+                        });
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(MOCK_ACCEPT_POLL);
+                    }
+                    Err(_) => break,
+                }
+            }
+        })
+        .map_err(|err| format!("no se pudo iniciar el servidor SMTP mock: {}", err))?;
 
     Ok(port)
 }
@@ -636,6 +666,42 @@ mod tests {
     }
 
     #[test]
+    fn test_process_pending_keeps_sending_after_a_panicking_send() {
+        let database = test_database();
+        for (name, email) in [("Ana", "ana@fi.uba.ar"), ("Beto", "beto@fi.uba.ar")] {
+            database
+                .create_print_request_with_files(
+                    &NewPrintRequest {
+                        name: name.to_string(),
+                        email: email.to_string(),
+                        description: "Engranaje".to_string(),
+                        parameters: unknown_parameters(),
+                    },
+                    &[NewPrintFile {
+                        file_name: "pieza.stl".to_string(),
+                        bytes: b"solid a".to_vec(),
+                        copies: 1,
+                    }],
+                )
+                .unwrap();
+        }
+
+        let mut attempted = Vec::new();
+        process_pending(&database, |item| {
+            attempted.push(item.email.clone());
+            if item.email == "ana@fi.uba.ar" {
+                panic!("SMTP roto");
+            }
+            Ok(())
+        });
+
+        assert_eq!(attempted, vec!["ana@fi.uba.ar", "beto@fi.uba.ar"]);
+        let remaining = database.pending_notifications().unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].email, "ana@fi.uba.ar");
+    }
+
+    #[test]
     fn test_start_worker_without_smtp_host_is_noop() {
         let database = Arc::new(test_database());
         let config = EmailConfig {
@@ -647,7 +713,8 @@ mod tests {
             smtp_tls: SmtpTlsMode::StartTls,
             public_url: DEFAULT_PUBLIC_URL.to_string(),
         };
-        let notifier = start_worker(config, database);
+        let mut workers = WorkerSet::new();
+        let notifier = start_worker(config, database, &mut workers);
         notifier.wake();
     }
 
@@ -671,7 +738,8 @@ mod tests {
             smtp_tls: SmtpTlsMode::None,
             public_url: DEFAULT_PUBLIC_URL.to_string(),
         };
-        let notifier = start_worker(config, Arc::clone(&database));
+        let mut workers = WorkerSet::new();
+        let notifier = start_worker(config, Arc::clone(&database), &mut workers);
 
         database
             .create_print_request_with_files(
@@ -726,7 +794,8 @@ mod tests {
             smtp_tls: SmtpTlsMode::StartTls,
             public_url: DEFAULT_PUBLIC_URL.to_string(),
         };
-        let notifier = start_worker(config, Arc::clone(&database));
+        let mut workers = WorkerSet::new();
+        let notifier = start_worker(config, Arc::clone(&database), &mut workers);
 
         database
             .create_print_request_with_files(

@@ -10,12 +10,12 @@ use std::io::{self, Cursor, Read};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
 use std::time::Duration;
 
 use super::http::{ClientInfo, Request, json_error};
 use crate::config::max_upload_bytes;
 use crate::utils::logger::{log_error, log_info};
+use crate::utils::workers::{catch_panic, supervise};
 
 const BODY_OVERHEAD: usize = 1024 * 1024;
 const WORKER_COUNT: usize = 4;
@@ -92,7 +92,7 @@ impl Server {
             let shutdown = Arc::clone(&self.shutdown);
             let handler = Arc::clone(&handler);
 
-            workers.push(thread::spawn(move || {
+            let spawned = supervise("http-worker", Arc::clone(&self.shutdown), move || {
                 while !shutdown.load(Ordering::SeqCst) {
                     match server.recv_timeout(SHUTDOWN_POLL) {
                         Ok(Some(req)) => handle_tiny_request(req, &*handler),
@@ -104,7 +104,11 @@ impl Server {
                         }
                     }
                 }
-            }));
+            });
+            match spawned {
+                Ok(worker) => workers.push(worker),
+                Err(err) => log_error(&format!("No se pudo iniciar un hilo HTTP: {err}")),
+            }
         }
 
         for worker in workers {
@@ -163,7 +167,13 @@ where
     let url = tiny_req.url().to_string();
 
     let raw_response = match Request::from_parts(&method, &url, headers, body, client_info) {
-        Ok(request) => handler(&request),
+        Ok(request) => match catch_panic(|| handler(&request)) {
+            Ok(bytes) => bytes,
+            Err(message) => {
+                log_error(&format!("Pánico al atender {method} {url}: {message}"));
+                json_error(500, "error interno del servidor").into_bytes()
+            }
+        },
         Err(err) => json_error(400, &err.to_string()).into_bytes(),
     };
 
@@ -254,6 +264,7 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::TcpStream;
     use std::sync::mpsc;
+    use std::thread;
 
     #[test]
     fn test_body_limit_follows_the_upload_limit_plus_overhead() {
@@ -421,6 +432,42 @@ mod tests {
             "respuesta: {resp:?}"
         );
         assert!(resp.contains("request body too large"));
+        shutdown.trigger();
+    }
+
+    fn request_once(address: SocketAddr, path: &str) -> String {
+        let mut client = TcpStream::connect(address).unwrap();
+        client
+            .write_all(
+                format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").as_bytes(),
+            )
+            .unwrap();
+        let mut resp = String::new();
+        client.read_to_string(&mut resp).unwrap();
+        resp
+    }
+
+    #[test]
+    fn test_handler_panics_return_500_and_workers_keep_serving() {
+        let server = Server::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        let shutdown = server.shutdown_handle();
+        thread::spawn(move || {
+            server.listen(|request| {
+                if request.path == "/boom" {
+                    panic!("fallo simulado en el handler");
+                }
+                response(200, "text/plain", "ok").into_bytes()
+            });
+        });
+
+        for _ in 0..(WORKER_COUNT + 2) {
+            let resp = request_once(address, "/boom");
+            assert!(resp.starts_with("HTTP/1.1 500"), "respuesta: {resp:?}");
+        }
+        let resp = request_once(address, "/ok");
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "respuesta: {resp:?}");
+        assert!(resp.ends_with("ok"));
         shutdown.trigger();
     }
 

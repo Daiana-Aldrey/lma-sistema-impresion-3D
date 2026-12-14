@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use uuid::Uuid;
@@ -43,6 +43,12 @@ impl TransferRegistry {
         }
     }
 
+    /// Si un hilo paniqueó con el lock tomado, el mapa sigue siendo utilizable: se recupera
+    /// el guard en vez de propagar el pánico a todas las transferencias siguientes.
+    fn lock_sessions(&self) -> MutexGuard<'_, HashMap<String, TransferSession>> {
+        self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(crate) fn start(
         &self,
         direction: Direction,
@@ -56,7 +62,7 @@ impl TransferRegistry {
             total_segments: session.total_segments,
             total_size: session.total_size,
         };
-        self.sessions.lock().unwrap().insert(transfer_id, session);
+        self.lock_sessions().insert(transfer_id, session);
         started
     }
 
@@ -70,7 +76,7 @@ impl TransferRegistry {
         F: FnOnce(TransferFile, u64, &[u8]) -> Result<(), ApplicationError>,
     {
         let (file, offset, finished, total_segments) = {
-            let sessions = self.sessions.lock().unwrap();
+            let sessions = self.lock_sessions();
             let s = sessions
                 .get(&segment.transfer_id)
                 .ok_or_else(|| ApplicationError::NotFound("Invalid Transference ID".into()))?;
@@ -104,7 +110,7 @@ impl TransferRegistry {
 
         write_chunk(file, offset, &segment.file)?;
 
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = self.lock_sessions();
         if finished {
             sessions.remove(&segment.transfer_id);
         } else if let Some(s) = sessions.get_mut(&segment.transfer_id) {
@@ -130,7 +136,7 @@ impl TransferRegistry {
         F: FnOnce(TransferFile, u64, usize) -> Result<Vec<u8>, ApplicationError>,
     {
         let (file, sqn, offset, len, finished) = {
-            let sessions = self.sessions.lock().unwrap();
+            let sessions = self.lock_sessions();
             let s = sessions
                 .get(transfer_id)
                 .ok_or_else(|| ApplicationError::NotFound("Invalid Transference ID".into()))?;
@@ -159,7 +165,7 @@ impl TransferRegistry {
             )));
         }
 
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = self.lock_sessions();
         if finished {
             sessions.remove(transfer_id);
         } else if let Some(s) = sessions.get_mut(transfer_id) {
@@ -178,9 +184,7 @@ impl TransferRegistry {
     /// since its last call
     pub(crate) fn reap_dead(&self, max_idle: Duration) {
         let now = Instant::now();
-        self.sessions
-            .lock()
-            .unwrap()
+        self.lock_sessions()
             .retain(|_, s| now.duration_since(s.last_seen) < max_idle);
     }
 }
