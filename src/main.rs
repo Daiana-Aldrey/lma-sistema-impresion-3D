@@ -12,12 +12,14 @@ mod utils;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 use config::{AuthConfig, EmailConfig, ServerConfiguration, SlicerConfig};
 use db::Database;
 use server::Server;
 use service::{agenda_service, auth_service, email_service, slicing_service};
+use utils::workers::WorkerSet;
 use utils::{ApplicationError, LogLevel, Logger, log_error, log_info};
 
 /// Cada cuánto se revisa si hay turnos confirmados que ya tienen que empezar.
@@ -103,10 +105,13 @@ fn main() -> Result<(), ApplicationError> {
         err
     })?;
 
+    let mut workers = WorkerSet::new();
     let slicer_config = SlicerConfig::load_from_dotenv(&dotenv);
-    let slicer_queue = slicing_service::start_worker(slicer_config, Arc::clone(&database));
+    let slicer_queue =
+        slicing_service::start_worker(slicer_config, Arc::clone(&database), &mut workers)?;
     let email_config = EmailConfig::load_from_dotenv(&dotenv);
-    let email_notifier = email_service::start_worker(email_config, Arc::clone(&database));
+    let email_notifier =
+        email_service::start_worker(email_config, Arc::clone(&database), &mut workers);
 
     match database.pending_stl_keys() {
         Ok(files) => {
@@ -126,23 +131,27 @@ fn main() -> Result<(), ApplicationError> {
         ));
     }
     let transfers = Arc::new(protocol::TransferRegistry::new());
+    // Hilo de mantenimiento separado del scheduler: el scheduler solo decide turnos,
+    // mientras este hilo dispara los turnos vencidos y limpia transferencias huérfanas.
+    // Espera con recv_timeout sobre un canal de parada: al soltar `maintenance_stop` en el
+    // apagado, el hilo sale sin esperar el intervalo completo.
+    let (maintenance_stop, maintenance_signal) = mpsc::channel::<()>();
     {
-        // Hilo de mantenimiento separado del scheduler: el scheduler solo decide turnos,
-        // mientras este hilo dispara los turnos vencidos y limpia transferencias huérfanas.
-        // Usar sleep en vez de Condvar basta porque la latencia tolerada es de 30 s y evita
-        // coordinar señales entre el servidor y la agenda.
         let database = Arc::clone(&database);
         let transfers = Arc::clone(&transfers);
         let email_notifier = email_notifier.clone();
-        std::thread::spawn(move || {
+        workers.spawn("mantenimiento", move || {
             loop {
-                std::thread::sleep(AUTO_START_INTERVAL);
+                match maintenance_signal.recv_timeout(AUTO_START_INTERVAL) {
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
+                }
                 if let Err(err) = agenda_service::start_due(&database, &email_notifier) {
                     log_error(&format!("Could not start the due agenda entries: {}", err));
                 }
                 transfers.reap_dead(std::time::Duration::from_secs(300));
             }
-        });
+        })?;
     }
 
     let server = Server::bind(&server_address).map_err(|err| {
@@ -168,6 +177,8 @@ fn main() -> Result<(), ApplicationError> {
     let database = Arc::clone(&database);
     let transfers = Arc::clone(&transfers);
     let cors_allowed_origin = configuration.cors_allowed_origin.clone();
+    // `listen` retorna cuando todas las peticiones en curso terminaron. Al salir, la closure
+    // se libera y con ella los `Sender` del slicer y del Outbox.
     server.listen(move |request| {
         api::handle_http_request(
             request,
@@ -180,6 +191,12 @@ fn main() -> Result<(), ApplicationError> {
             cors_allowed_origin.as_deref(),
         )
     });
+
+    // Apagado: primero se corta el mantenimiento, después se señaliza a los workers que
+    // terminen el ítem en curso y, por último, se espera a cada hilo antes de salir.
+    drop(maintenance_stop);
+    workers.request_stop();
+    workers.join_all();
 
     Ok(())
 }
