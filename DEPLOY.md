@@ -15,6 +15,16 @@ Este escenario levanta el backend, el frontend, PostgreSQL 16 y MailHog con un s
 - **Docker Engine** instalado
 - **Docker Compose v2** (`docker compose`) instalado
 
+### Definir la contraseña del superadministrador
+
+Crear un archivo `.env` en la raíz del proyecto (ignorado por git) con una contraseña propia de al menos 12 caracteres:
+
+```bash
+ADMIN_PASSWORD='<TU_CONTRASEÑA>'
+```
+
+Sin esta variable, `docker compose` se detiene con un error. Solo se usa al crear el superadministrador en una base vacía; después, la contraseña se cambia desde **Mi cuenta** en el panel del laboratorio.
+
 ### Levantar el entorno
 
 Desde la raíz del proyecto:
@@ -35,9 +45,10 @@ Esto levanta:
 ### Variables de entorno (desarrollo)
 Configuradas por defecto en `docker-compose.override.yml`:
 - `DATABASE_URL=postgres://lma:lma_dev_password@postgres:5432/lma`
-- `ADMIN_PASSWORD=***` (cambiar en producción real)
 - `COOKIE_SECURE=false` (sin HTTPS en desarrollo local)
 - `SMTP_HOST=mailhog`, `SMTP_PORT=1025`, `SMTP_TLS=none`
+
+La única que hay que definir a mano es `ADMIN_PASSWORD`, en el `.env`.
 
 ### Ejecutar la suite de pruebas (330 tests)
 Con PostgreSQL ya levantado, desde la raíz del proyecto:

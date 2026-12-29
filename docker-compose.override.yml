@@ -27,7 +27,7 @@ services:
       FILES_DIR: /app/data/files
       ADMIN_USERNAME: ${ADMIN_USERNAME:-LMAFIUBA}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-lab.ma@fi.uba.ar}
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-***}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Definila en el archivo .env (ver README.md)}
       ADMIN_PASSWORD_FILE: ""
       SESSION_HOURS: ${SESSION_HOURS:-8}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}

@@ -39,7 +39,17 @@ Backend Rust (tiny_http, 4 workers + PrusaSlicer, puerto 8080, UID 10001)
 
 ## 1. Requisitos y ejecución rápida con Docker Compose
 
-Para levantar todo el entorno de desarrollo local de forma reproducible sin instalar Rust ni PrusaSlicer en el host, solo se requiere **Docker Engine** y **Docker Compose v2**:
+Para levantar todo el entorno de desarrollo local de forma reproducible sin instalar Rust ni PrusaSlicer en el host, solo se requiere **Docker Engine** y **Docker Compose v2**.
+
+**1. Definir la contraseña del superadministrador.** Crear un archivo `.env` en la raíz del proyecto con una contraseña propia de al menos 12 caracteres:
+
+```bash
+ADMIN_PASSWORD='<TU_CONTRASEÑA>'
+```
+
+El archivo `.env` está en `.gitignore` y no debe subirse al repositorio. Si falta la variable, `docker compose` se detiene con un error que lo indica.
+
+**2. Levantar el entorno:**
 
 ```bash
 docker compose up --build
@@ -54,7 +64,8 @@ Docker Compose fusiona automáticamente `docker-compose.yml` con `docker-compose
 | `postgres` | `postgres:16-alpine` (`max_connections=300`) | `localhost:5434` (`5432` interno) | Base de datos PostgreSQL 16 con volumen `lma-pg-data` y *healthcheck* (`pg_isready`) |
 | `mailhog` | `mailhog/mailhog:v1.0.1` | **http://localhost:8025** (UI) / `1025` (SMTP) | Captura los correos emitidos por `lab.ma@fi.uba.ar` sin enviarlos a destinatarios reales |
 
-- **Credenciales iniciales del superadministrador en desarrollo:** usuario `LMAFIUBA` (o `lab.ma@fi.uba.ar`), contraseña por defecto `***` (definida en `docker-compose.override.yml`).
+- **Credenciales iniciales del superadministrador en desarrollo:** usuario `LMAFIUBA` (o `lab.ma@fi.uba.ar`) y la contraseña definida en `ADMIN_PASSWORD`.
+- **Cambiar la contraseña:** `ADMIN_PASSWORD` solo se usa al crear el superadministrador en una base vacía. Si ya existe, se cambia desde **Mi cuenta** en el panel del laboratorio; editar el `.env` no la modifica.
 - **Detener el entorno conservando datos:** `docker compose down`
 - **Detener y limpiar volúmenes locales (`lma-pg-data` y `lma-dev-data`):** `docker compose down -v`
 
@@ -77,6 +88,8 @@ Si se desea compilar y ejecutar el backend y el frontend nativamente fuera de co
 - **Docker Compose** para levantar únicamente PostgreSQL 16 y MailHog.
 
 ### Paso 1: Levantar PostgreSQL 16 y MailHog
+Requiere el archivo `.env` con `ADMIN_PASSWORD` descripto en la [sección 1](#1-requisitos-y-ejecución-rápida-con-docker-compose); el backend lee la contraseña de ese mismo archivo en el paso 2.
+
 ```bash
 docker compose up -d postgres mailhog
 ```
@@ -85,7 +98,6 @@ PostgreSQL queda escuchando en `localhost:5434` (usuario `lma`, contraseña `lma
 ### Paso 2: Ejecutar el backend (Terminal 1)
 ```bash
 export DATABASE_URL=postgres://lma:lma_dev_password@localhost:5434/lma
-export ADMIN_PASSWORD=***
 export SMTP_HOST=127.0.0.1 SMTP_PORT=1025 SMTP_TLS=none
 cargo run
 ```
@@ -107,7 +119,7 @@ El proyecto cuenta con una suite de **335 tests en el backend** (330 activos + 5
 Cada test de base de datos crea un esquema aislado (`CREATE SCHEMA lma_test_<pid>_<n>`) sobre la base indicada en `TEST_DATABASE_URL` y ejecuta las migraciones reales de PostgreSQL.
 
 ```bash
-# 1. Asegurar que el contenedor de PostgreSQL 16 esté corriendo y saludable
+# 1. Asegurar que el contenedor de PostgreSQL 16 esté corriendo y saludable (requiere el .env de la sección 1)
 docker compose up -d postgres
 
 # 2. Ejecutar la suite completa del backend contra PostgreSQL (puerto 5434)
